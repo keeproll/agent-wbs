@@ -29,8 +29,8 @@ export const iso = (kst: string) => new Date(`${kst.replace(' ', 'T')}:00+09:00`
 const day = (n: number) => new Date(n * 86_400_000).toISOString().slice(0, 10);
 const uuid = (key: string) => `00000000-0000-4000-8000-${key.replace(/\D/g, '').padStart(12, '0')}`;
 const SPEC_KEYS = ['req', 'work', 'steps', 'inputs', 'outputs', 'files', 'constraints', 'errors', 'docs', 'verify'] as const;
-const KIND: Record<string, string> = { 개발: 'dev', QA: 'qa', 재작업: 'rework', 재검증: 'reverify' };
-const ATT_ST: Record<string, string> = { 완료: 'completed', 실패: 'failed', '실행 중': 'running', 중단: 'interrupted' };
+const KIND: Record<string, Attempt['kind']> = { 개발: 'dev', QA: 'qa', 재작업: 'rework', 재검증: 'reverify' };
+const ATT_ST: Record<string, Attempt['status']> = { 완료: 'completed', 실패: 'failed', '실행 중': 'running', 중단: 'interrupted' };
 const STARTED = (s: string) => !['planning', 'approval', 'ready', 'cancelled'].includes(s);
 
 export interface TaskStore {
@@ -116,7 +116,7 @@ export function summary(s: TaskStore, key: string): Summary {
 export function detail(s: TaskStore, key: string): Detail {
   const t = s.tasks.get(key);
   const spec = Object.fromEntries(SPEC_KEYS.map((k) => [k, (t.spec?.[k] ?? []) as string[]])) as Detail['spec']['spec'];
-  const dep = (d: { id: string; pred: string; succ: string; type: string }) => ({ id: d.id, pred: d.pred, succ: d.succ, type: d.type });
+  const dep = (d: { id: string; pred: string; succ: string; type: string }) => ({ id: d.id, pred: d.pred, succ: d.succ, type: d.type as 'FS' | 'SS' });
   const grade = (r: any) => (r ? { modelId: r.model, effort: r.effort, reason: r.basis ?? '', locked: !!r.locked } : null);
   return {
     ...summary(s, key),
@@ -131,6 +131,8 @@ export function detail(s: TaskStore, key: string): Detail {
     predecessors: s.deps.filter((d) => d.succ === key).map(dep),
     successors: s.deps.filter((d) => d.pred === key).map(dep),
     planningApprovedAt: t.approved ? iso('2026-10-27 10:20') : null,
+    // 서버 후속(#5)이 더한 작업량·실제 일정 칸. M3-03 화면은 아직 읽지 않아 빈 값으로 둔다.
+    estimate: null, fixStart: null, actStart: null, actEnd: null, actualHours: 0,
     conflictGroup: t.cg ?? null,
     srcInputVersion: t.srcV ?? null,
     grades: { dev: grade(t.run), qa: grade(t.vrun) },
