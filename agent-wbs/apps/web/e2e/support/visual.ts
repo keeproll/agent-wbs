@@ -23,7 +23,7 @@ function crop(png: PNG, box: Box): PNG {
 export interface VisualResult { name: string; ratio: number; diffPixels: number; size: string; file: string }
 
 /** baselineBox와 actualBox는 크기가 달라도 된다(겹치는 왼쪽 위 기준 최소 크기로 비교). */
-/** out: 결과 폴더(기본 OUT). 마일스톤마다 다른 보관 폴더에 남길 때 준다. */
+/** out: 결과 폴더(기본 OUT). 마일스톤마다 자기 폴더를 쓴다(M3-03 추가, 기존 호출은 그대로). */
 export function compareRegion(name: string, baselineFile: string, baselineBox: Box, actual: Buffer, actualBox: Box, out = OUT): VisualResult {
   const base = PNG.sync.read(readFileSync(join(BASELINE, baselineFile)));
   const ours = PNG.sync.read(actual);

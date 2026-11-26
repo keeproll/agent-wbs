@@ -252,6 +252,7 @@ function WbsBody({ projectId }: { projectId: string }) {
           <WbsTaskDetail
             key={selKey}
             taskKey={selKey}
+            projectId={projectId}
             nav={{
               pos: pos >= 0 ? `${String(pos + 1)} / ${String(railKeys.length)}` : '', prev, next, outside: pos < 0,
               back: backTo ? { taskKey: backTo, go: () => { void navigate(-1); } } : null,

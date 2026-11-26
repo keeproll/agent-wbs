@@ -30,7 +30,7 @@ WBS(Work Breakdown Structure, 일을 Phase → Work Package → Task로 나눈 �
 | `WbsGantt.tsx` | Gantt + 가상 스크롤 |
 | `TaskRail.tsx` | 260px 레일 |
 | `detail-slot.tsx` | 상세 자리(slot). M3-03 연결 지점(§5) |
-| `TaskDetailPane.tsx` | M3-02의 임시 상세(머리·요약만). M3-03 연결 뒤에는 쓰지 않는다 |
+| `TaskDetailPane.tsx` | M3-02의 임시 상세(머리·요약만). M3 통합에서 M3-03 `<TaskDetail>`로 바꿔 지금은 쓰지 않는다 |
 | `TaskWizard.tsx` | Task 생성 3단계 Wizard |
 | `cells.tsx` | 상태 표시·아이콘 같은 작은 조각 |
 | `wbs.css` | WBS 화면에만 필요한 추가 CSS(이유를 규칙마다 적음) |
@@ -79,13 +79,14 @@ WBS(Work Breakdown Structure, 일을 Phase → Work Package → Task로 나눈 �
    - `nav.back`: 다른 Task 링크로 왔으면 `{ taskKey, go }`(「← TASK-xxxx로 돌아가기」), 아니면 `null`.
    - `nav.outside`: 열린 Task가 지금 필터에 맞지 않으면 `true`(「목록 밖 (필터에 맞지 않음)」).
    - `onOpenTask(taskKey)`: 상세 안의 Task 링크를 열 때 부른다. WBS 화면이 주소를 바꾸고 「돌아가기」 기록을 남긴다.
-2. 병합 때 `detail-slot.tsx`의 마지막 줄을 아래로 바꾼다.
-   ```ts
-   export { TaskDetail as WbsTaskDetail } from '../task/TaskDetail.tsx';
-   ```
+2. M3 통합(m3-preview)에서 연결을 마쳤다.
+   - 계획은 `detail-slot.tsx` 마지막 줄을 `export { TaskDetail as WbsTaskDetail } from '../task/TaskDetail.tsx';`로 바꾸는 것이었다.
+   - 그런데 M3-03 `<TaskDetail>`은 `projectId`·`tab`·`onTab`을 더 받고, 위치 문구 이름(`nav.posLabel`)도 다르다.
+   - 그래서 한 줄 대신 작은 연결 함수 `WbsTaskDetail`을 두었다. 하는 일은 이름 바꾸기뿐이다.
+   - 탭은 주소 `?tab=`에 둔다(M3-03 규칙 그대로). 왜: 새로고침·공유해도 같은 탭이 열리게 하려고.
+   - `nav.outside`가 `true`면 위치 문구를 「목록 밖 (필터에 맞지 않음)」으로 바꾼다(P L5100).
 3. 라우터: WBS 메뉴 줄이 `/wbs`와 자식 `:taskKey`를 모두 `WbsPage`로 받는다(`src/app/router.tsx`).
-   - 따로 있는 `{ path: '/wbs/:taskKey', element: <PendingPage …/> }` 줄은 M3-02가 건드리지 않았다(coordinator 지시).
-   - WBS 메뉴 줄의 자식 경로가 먼저 맞으므로 그 줄은 쓰이지 않는다. 병합 때 지우거나 `WbsPage`로 바꾼다.
+   - 따로 있던 `/wbs/:taskKey` 줄(PendingPage, M3-03의 임시 TaskDetailPage)은 통합 때 지웠다. 왜: 자식 경로가 먼저 맞아 쓰이지 않기 때문이다.
 - 상세 데이터는 `useApiQuery('getTask', { params: { taskKey } })`로 읽는다. WBS 화면도 같은 query key로 읽으므로 요청은 한 번이다.
 
 ## 6. Task 생성 Wizard
