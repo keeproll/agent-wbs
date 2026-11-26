@@ -183,8 +183,17 @@ const page = <T>(items: T[]) => ({ items, nextCursor: null });
  */
 export function mountTasks(api: FakeApi, s: TaskStore = newStore()): TaskStore {
   const keys = () => [...s.tasks.keys()];
-  api.on('GET /api/projects/p1/tasks', (route) => json(route, 200, { nodes: nodes(), tasks: keys().map((k) => summary(s, k)) }));
+  // 서버처럼 q(Task ID·제목)·status를 거른다. M3 통합 뒤 WBS 화면(WbsPage)이 검색어를 서버 조회 조건으로 보내기 때문이다.
+  api.on('GET /api/projects/p1/tasks', (route, req) => {
+    const url = new URL(req.url());
+    const q = url.searchParams.get('q')?.toLowerCase();
+    const status = url.searchParams.get('status');
+    const tasks = keys().map((k) => summary(s, k)).filter((t) => (!status || t.lifecycleStatus === status) && (!q || t.title.toLowerCase().includes(q) || t.taskKey.toLowerCase().includes(q)));
+    return json(route, 200, { nodes: nodes(), tasks });
+  });
   for (const k of keys()) mountOne(api, s, k);
+  // 없는 Task는 서버처럼 404 TASK_NOT_FOUND다(UAT-WBS-05).
+  api.on('GET /api/tasks/TASK-0999', (route) => json(route, 404, errorBody('TASK_NOT_FOUND', { message: 'Task를 찾을 수 없습니다.' })));
   api.on('GET /api/evidence', (route, req) => {
     const key = new URL(req.url()).searchParams.get('taskKey') ?? '';
     return json(route, 200, page(s.tasks.has(key) ? verifications(s, key).ev : []));

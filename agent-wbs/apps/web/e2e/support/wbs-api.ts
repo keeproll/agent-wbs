@@ -16,11 +16,19 @@ export interface WbsApi extends FakeApi {
   serveList: Handler;
 }
 
-const detailOf = (t: TaskSummary) => ({
+const SPEC_KEYS = ['req', 'work', 'steps', 'inputs', 'outputs', 'files', 'constraints', 'errors', 'docs', 'verify'] as const;
+const detailOf = (t: TaskSummary): ResponseOf<'getTask'> => ({
   ...t,
-  spec: { overview: { purpose: '', background: '', scope: [], out: [], precond: '', doneCond: '' }, spec: {}, ac: [] },
+  spec: { overview: { purpose: '', background: '', scope: [], out: [], precond: '', doneCond: '' }, spec: Object.fromEntries(SPEC_KEYS.map((k) => [k, []])) as unknown as ResponseOf<'getTask'>['spec']['spec'], ac: [] },
   outputs: [], designs: [], checklistItems: [], predecessors: [], successors: [], planningApprovedAt: null, conflictGroup: null,
+  estimate: null, fixStart: null, actStart: null, actEnd: null, actualHours: 0,
   srcInputVersion: null, grades: { dev: null, qa: null }, subagents: { dev: [], qa: [] }, split: null,
+});
+/** M3 통합 뒤 WBS 상세 자리에 M3-03 상세(9탭)가 들어가 하위 조회도 부른다. WBS 시험은 빈 기록으로 답한다. */
+const EMPTY_PAGE = { items: [], nextCursor: null };
+const gateOf = (t: TaskSummary) => ({
+  taskKey: t.taskKey, passed: false,
+  conditions: (['checklist', 'outputs', 'verification', 'defects', 'approval'] as const).map((key) => ({ key, result: 'BLOCKED' as const, reason: '' })),
 });
 
 export async function wbsApi(page: Page, options: { list?: TaskList; schedule?: ScheduleData | null } = {}): Promise<WbsApi> {
@@ -38,6 +46,8 @@ export async function wbsApi(page: Page, options: { list?: TaskList; schedule?: 
   api.on(`GET /api/projects/${PROJECT_ID}/tasks`, serveList);
   const onTask = (t: TaskSummary) => {
     api.on(`GET /api/tasks/${t.taskKey}`, (route) => json(route, 200, detailOf(t)));
+    api.on(`GET /api/tasks/${t.taskKey}/gate`, (route) => json(route, 200, gateOf(t)));
+    for (const sub of ['history', 'attempts', 'verifications', 'messages']) api.on(`GET /api/tasks/${t.taskKey}/${sub}`, (route) => json(route, 200, EMPTY_PAGE));
     api.on(`POST /api/tasks/${t.taskKey}/dependencies`, async (route, request) => {
       const body = request.postDataJSON() as { predTaskKey: string };
       t.preds = [...t.preds, body.predTaskKey].sort();
@@ -47,6 +57,7 @@ export async function wbsApi(page: Page, options: { list?: TaskList; schedule?: 
     });
   };
   list.tasks.forEach(onTask);
+  api.on('GET /api/evidence', (route) => json(route, 200, EMPTY_PAGE));
   api.on('GET /api/tasks/TASK-9999', (route) => json(route, 404, errorBody('TASK_NOT_FOUND', { message: 'Task를 찾을 수 없습니다.' })));
   api.on(`POST /api/projects/${PROJECT_ID}/tasks`, async (route, request) => {
     const body = request.postDataJSON() as { title: string; wbsNodeId: string; workType: string; primaryDomain: string; relatedDomains: string[]; priority: number; assigneeAgent: string; verifierAgent: string };
