@@ -9,6 +9,7 @@
 #   /home/keeproll/awbs-tls → 시험 인증서, 127.0.0.1:5173 → 127.0.0.1:<OLD_PORT>, clip.exe → 가짜(받은 내용을 0600 파일로),
 #   「sudo 」 → 없음(systemctl은 가짜 fixtures/fake-bin/systemctl, 시스템 유닛·실제 sudo를 쓰지 않는다).
 # 바꾼 뒤 awbs-prod·/home/keeproll/·/opt/·/mnt/c·sudo가 하나라도 남으면 실행하지 않고 멈춘다.
+# 칸은 HOME=<작업 폴더>/home 으로 실행한다. 칸 안의 기본 경로(${HOME}/.agentwbs/prod 등)가 실제 홈의 비밀을 가리키지 않게 하려는 것이다.
 # 쓰지 않는 것: awbs-prod, ~/.agentwbs, /home/keeproll/awbs-tls, 실제 /opt·/etc·시스템 유닛, sudo, docker volume prune, 유료 CLI.
 # 끝나면 그 구성만 compose down -v 로 지운다.
 set -euo pipefail
@@ -52,6 +53,11 @@ AWBS_PROD_HOME="$oldprod" bash "$S/old/set-image.sh" "$OLD_IMAGE_TAG" >/dev/null
 mkdir -p "$mig/old" && cp "$S/old/compose.prod.yaml" "$mig/old/compose.prod.yaml" && cp "$oldprod/deploy.env" "$mig/old/deploy.env"
 # 칸 안의 compose는 -p만 주므로 컨테이너 이름·포트는 compose 파일의 환경 변수로 정해진다. 시험 이름·포트로 고정한다.
 export AWBS_STACK="$stack" AWBS_WEB_PORT="$OLD_PORT"
+# 칸은 HOME을 시험 폴더로 두고 실행한다. 옛 compose는 AWBS_PROD_HOME이 없으면 ${HOME}/.agentwbs/prod 의 비밀을 붙이므로,
+# 시험 HOME 아래 .agentwbs/prod 를 시험 옛 폴더로 연결해 두면 운영 명령서와 같은 기본 경로 풀이를 시험하면서 실제 ~/.agentwbs에는 닿지 않는다.
+real_home="$HOME"
+mkdir -p "$S/home/.agentwbs" && ln -sfn "$oldprod" "$S/home/.agentwbs/prod"
+unset AWBS_PROD_HOME
 export PATH="$S/bin:$PATH" FAKE_STATE="$S/state" AWBS_TEST_SYSTEMD_DIR="$S/state/systemd"
 old_dc() { AWBS_PROD_HOME="$oldprod" docker compose -p "$stack" -f "$S/old/compose.prod.yaml" --env-file "$oldprod/deploy.env" "$@"; }
 psql_owner() { docker exec "$stack-postgres" psql -X -tA -U awbs_owner -d awbs -c "$1" 2>/dev/null; }
@@ -85,7 +91,7 @@ run_block() { # $1 칸 머리 $2 기록 이름
   # 허용한 시험 경로(이 작업 트리·작업 폴더)를 지운 뒤에도 운영 이름·경로가 남으면 실행하지 않는다.
   if sed -e "s#$src_repo#<SRC>#g" -e "s#$S#<WORK>#g" "$code" | grep -nE 'awbs-prod|/home/keeproll/|/opt/|/mnt/c|sudo' >&2; then echo "운영 이름·경로가 남아 실행하지 않음: $1" >&2; exit 3; fi
   bash -n "$code" || return 1
-  bash "$code" > "$S/$2.out" 2>&1 || true
+  env HOME="$S/home" DOCKER_CONFIG="${DOCKER_CONFIG:-$real_home/.docker}" bash "$code" > "$S/$2.out" 2>&1 || true
   tail -n1 "$S/$2.out"
 }
 ok_line() { [[ "$1" == "exit=0 tee=0" ]]; }
