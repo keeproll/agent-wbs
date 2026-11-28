@@ -1,8 +1,8 @@
 import { homedir } from 'node:os';
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
 import { agentIsolationConfig } from './cli/dedicated-user.ts';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseRepoUrl, type GithubMode, type RepoRef } from './github/client.ts';
 import { Secret } from './security/secret.ts';
 import { PaidCalls } from './exec/paid-calls.ts';
@@ -94,13 +94,17 @@ export function loadConfig(env: NodeJS.ProcessEnv, development = false): Config 
       if (!isAbsolute(tokenFile)) throw new Error();
       fd = openSync(tokenFile, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
       const stat = fstatSync(fd);
-      // systemd LoadCredential은 실행 사용자 소유 0400으로 전달한다.
-      if (!stat.isFile() || stat.uid !== process.getuid?.() || ![0o400, 0o600].includes(stat.mode & 0o7777) || stat.size > 4096) throw new Error();
+      const privateFile = stat.uid === process.getuid?.() && [0o400, 0o600].includes(stat.mode & 0o7777);
+      const credentials = env.CREDENTIALS_DIRECTORY;
+      // 시스템 systemd는 root 소유 0440과 서비스 사용자 읽기 ACL로 전달한다.
+      const systemCredential = stat.uid === 0 && (stat.mode & 0o7777) === 0o440 && credentials && isAbsolute(credentials) &&
+        dirname(tokenFile) === resolve(credentials) && realpathSync(credentials) === resolve(credentials) && realpathSync(tokenFile) === tokenFile;
+      if (!stat.isFile() || (!privateFile && !systemCredential) || stat.size > 4096) throw new Error();
       const bytes = Buffer.alloc(4097);
       const size = readSync(fd, bytes, 0, bytes.length, 0);
       if (size > 4096) throw new Error();
       token = bytes.subarray(0, size).toString('utf8').trim();
-    } catch { problems.push(`${tokenSource}의 토큰 파일은 실행 사용자 소유의 일반 파일(0600 또는 0400, 4 KiB 이하)이어야 하며 읽을 수 있어야 합니다.`); }
+    } catch { problems.push(`${tokenSource}의 토큰 파일은 실행 사용자 소유의 일반 파일(0600 또는 0400, 4 KiB 이하)이어야 합니다. CREDENTIALS_DIRECTORY 바로 아래의 링크 없는 root 소유 0440 자격 증명도 읽을 수 있을 때만 허용합니다.`); }
     finally { if (fd !== undefined) closeSync(fd); }
   } else if (production) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN_FILE 또는 CREDENTIALS_DIRECTORY가 필요합니다.');
   else token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
