@@ -3,21 +3,23 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 
+const developmentConfig = (env: NodeJS.ProcessEnv) => loadConfig(env, true);
+
 const AWBS_RUNNER_TOKEN = 'x'.repeat(43);
 
 test('Planning은 별도 opt-in과 모델 설정이 필요하고, 유료 호출은 기본 0·최대 30회와 high 이하다', () => {
   const base = { AWBS_RUNNER_TOKEN };
-  expect(loadConfig(base)).toMatchObject({ planningAuto: false, agentCallLimit: 0, agentMaxEffort: 'high' });
-  expect(() => loadConfig({ ...base, AWBS_PLANNING_AUTO: '1' })).toThrow('Planning');
-  expect(loadConfig({ ...base, AWBS_PLANNING_AUTO: '1', AWBS_GITHUB_REPO: 'https://github.com/o/r', AWBS_PLANNING_CODEX_MODEL: 'fake', AWBS_PLANNING_CLAUDE_MODEL: 'fake', AWBS_AGENT_CALL_LIMIT: '30' })).toMatchObject({ planningAuto: true, agentCallLimit: 30 });
-  for (const limit of ['31', '-1', '1.5', '', 'NaN']) expect(() => loadConfig({ ...base, AWBS_AGENT_CALL_LIMIT: limit })).toThrow('AWBS_CALL_LIMIT');
-  expect(loadConfig({ ...base, AWBS_CALL_LIMIT: '30' }).agentCallLimit).toBe(30);
-  expect(() => loadConfig({ ...base, AWBS_CALL_LIMIT: '30', AWBS_AGENT_CALL_LIMIT: '0' })).toThrow('AWBS_CALL_LIMIT');
-  expect(() => loadConfig({ ...base, AWBS_AGENT_MAX_EFFORT: 'xhigh' })).toThrow('AWBS_AGENT_MAX_EFFORT');
+  expect(developmentConfig(base)).toMatchObject({ planningAuto: false, agentCallLimit: 0, agentMaxEffort: 'high' });
+  expect(() => developmentConfig({ ...base, AWBS_PLANNING_AUTO: '1' })).toThrow('Planning');
+  expect(developmentConfig({ ...base, AWBS_PLANNING_AUTO: '1', AWBS_GITHUB_REPO: 'https://github.com/o/r', AWBS_PLANNING_CODEX_MODEL: 'fake', AWBS_PLANNING_CLAUDE_MODEL: 'fake', AWBS_AGENT_CALL_LIMIT: '30' })).toMatchObject({ planningAuto: true, agentCallLimit: 30 });
+  for (const limit of ['31', '-1', '1.5', '', 'NaN']) expect(() => developmentConfig({ ...base, AWBS_AGENT_CALL_LIMIT: limit })).toThrow('AWBS_CALL_LIMIT');
+  expect(developmentConfig({ ...base, AWBS_CALL_LIMIT: '30' }).agentCallLimit).toBe(30);
+  expect(() => developmentConfig({ ...base, AWBS_CALL_LIMIT: '30', AWBS_AGENT_CALL_LIMIT: '0' })).toThrow('AWBS_CALL_LIMIT');
+  expect(() => developmentConfig({ ...base, AWBS_AGENT_MAX_EFFORT: 'xhigh' })).toThrow('AWBS_AGENT_MAX_EFFORT');
 });
 
 test('기본값', () => {
-  const config = loadConfig({ AWBS_RUNNER_TOKEN, AWBS_URL: '', AWBS_HOME: '' });
+  const config = developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_URL: '', AWBS_HOME: '' });
   expect(config).toMatchObject({
     wbsUrl: 'http://127.0.0.1:3100',
     home: join(homedir(), '.agentwbs'),
@@ -40,7 +42,7 @@ test.each([
 ])('%s은 거부하고 입력값을 노출하지 않는다', (_label, env) => {
   const error = (() => {
     try {
-      loadConfig(env);
+      developmentConfig(env);
       return undefined;
     } catch (caught) {
       return caught as Error;
@@ -51,25 +53,25 @@ test.each([
 });
 
 test('전용 계정 격리: AWBS_AGENT_USER=awbs-agent면 agentRoot는 고정 /srv/agentwbs, 없으면 null, 다른 값은 설정 오류', () => {
-  expect(loadConfig({ AWBS_RUNNER_TOKEN }).agentRoot).toBeNull();
-  expect(loadConfig({ AWBS_RUNNER_TOKEN, AWBS_AGENT_USER: 'awbs-agent' }).agentRoot).toBe('/srv/agentwbs');
-  expect(() => loadConfig({ AWBS_RUNNER_TOKEN, AWBS_AGENT_USER: 'root' })).toThrow('AWBS_AGENT_USER');
+  expect(developmentConfig({ AWBS_RUNNER_TOKEN }).agentRoot).toBeNull();
+  expect(developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_AGENT_USER: 'awbs-agent' }).agentRoot).toBe('/srv/agentwbs');
+  expect(() => developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_AGENT_USER: 'root' })).toThrow('AWBS_AGENT_USER');
 });
 
 test('조정자 결정 7: CI 실행기(AWBS_CI_AUTO)는 기본 꺼짐, 1일 때만 켜짐, 다른 값은 설정 오류', () => {
   const base = { AWBS_WBS_URL: 'http://127.0.0.1:3100', AWBS_RUNNER_TOKEN: 'awbs_rt_' + 'a'.repeat(40) };
-  expect(loadConfig(base).ciAuto).toBe(false);
-  expect(loadConfig({ ...base, AWBS_CI_AUTO: '0' }).ciAuto).toBe(false);
-  expect(loadConfig({ ...base, AWBS_CI_AUTO: '1' }).ciAuto).toBe(true);
-  expect(() => loadConfig({ ...base, AWBS_CI_AUTO: 'yes' })).toThrow('AWBS_CI_AUTO');
+  expect(developmentConfig(base).ciAuto).toBe(false);
+  expect(developmentConfig({ ...base, AWBS_CI_AUTO: '0' }).ciAuto).toBe(false);
+  expect(developmentConfig({ ...base, AWBS_CI_AUTO: '1' }).ciAuto).toBe(true);
+  expect(() => developmentConfig({ ...base, AWBS_CI_AUTO: 'yes' })).toThrow('AWBS_CI_AUTO');
 });
 
 test('시도 흐름(AWBS_ATTEMPT_AUTO)은 기본 꺼짐, 1일 때만 켜짐(GitHub 저장소 설정 필요), 다른 값은 설정 오류', () => {
   const base = { AWBS_WBS_URL: 'http://127.0.0.1:3100', AWBS_RUNNER_TOKEN: 'awbs_rt_' + 'a'.repeat(40) };
   const github = { ...base, AWBS_GITHUB_REPO: 'https://github.com/o/r' };
-  expect(loadConfig(github).attemptAuto).toBe(false);
-  expect(loadConfig({ ...github, AWBS_ATTEMPT_AUTO: '0' }).attemptAuto).toBe(false);
-  expect(loadConfig({ ...github, AWBS_ATTEMPT_AUTO: '1' }).attemptAuto).toBe(true);
-  expect(() => loadConfig({ ...github, AWBS_ATTEMPT_AUTO: 'on' })).toThrow('AWBS_ATTEMPT_AUTO');
-  expect(() => loadConfig({ ...base, AWBS_ATTEMPT_AUTO: '1' })).toThrow('AWBS_GITHUB_REPO');
+  expect(developmentConfig(github).attemptAuto).toBe(false);
+  expect(developmentConfig({ ...github, AWBS_ATTEMPT_AUTO: '0' }).attemptAuto).toBe(false);
+  expect(developmentConfig({ ...github, AWBS_ATTEMPT_AUTO: '1' }).attemptAuto).toBe(true);
+  expect(() => developmentConfig({ ...github, AWBS_ATTEMPT_AUTO: 'on' })).toThrow('AWBS_ATTEMPT_AUTO');
+  expect(() => developmentConfig({ ...base, AWBS_ATTEMPT_AUTO: '1' })).toThrow('AWBS_GITHUB_REPO');
 });

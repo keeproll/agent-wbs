@@ -11,6 +11,8 @@ import { verifiedFromPolicy } from '../src/readiness/checks.ts';
 import type { RunCommand } from '../src/readiness/command.ts';
 import { tlsFixture } from './helpers/tls.ts';
 
+const developmentConfig = (env: NodeJS.ProcessEnv) => loadConfig(env, true);
+
 const ok = (stdout: string): ReturnType<RunCommand> => Promise.resolve({ code: 0, stdout, stderr: '' });
 
 test('M-1: 준비 점검·업데이트·세션이 같은 전용 설치 경로를 쓴다', () => {
@@ -56,27 +58,27 @@ test('결과 SHA push refspec: 결과 SHA를 원격 Agent 브랜치로만 보낸
 
 test('설정: GitHub 저장소·방식과 CLI 업데이트 끄기', () => {
   const AWBS_RUNNER_TOKEN = 'x'.repeat(43);
-  expect(loadConfig({ AWBS_RUNNER_TOKEN })).toMatchObject({ github: null, cliUpdates: true });
-  expect(loadConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_MODE: 'token', AWBS_CLI_UPDATE: '0' }))
+  expect(developmentConfig({ AWBS_RUNNER_TOKEN })).toMatchObject({ github: null, cliUpdates: true });
+  expect(developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_MODE: 'token', AWBS_CLI_UPDATE: '0' }))
     .toMatchObject({ github: { repo: { owner: 'acme', repo: 'app' }, mode: 'token' }, cliUpdates: false });
-  expect(() => loadConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app/tree/main' })).toThrow();
-  expect(() => loadConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_MODE: 'pat' })).toThrow();
-  expect(loadConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_API_URL: 'http://127.0.0.1:9/' }).github)
+  expect(() => developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app/tree/main' })).toThrow();
+  expect(() => developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_MODE: 'pat' })).toThrow();
+  expect(developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_API_URL: 'http://127.0.0.1:9/' }).github)
     .toMatchObject({ baseUrl: 'http://127.0.0.1:9' });
-  expect(() => loadConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_API_URL: 'http://u:hunter2@x/' })).toThrow();
+  expect(() => developmentConfig({ AWBS_RUNNER_TOKEN, AWBS_GITHUB_REPO: 'https://github.com/acme/app', AWBS_GITHUB_API_URL: 'http://u:hunter2@x/' })).toThrow();
 });
 
 test('M4-06: 시스템 키 번호·소켓·서버 키 목록을 함께 받고, 비밀키 파일 설정은 만들지 않는다', () => {
   const base = { AWBS_RUNNER_TOKEN: 'x'.repeat(43), AWBS_GITHUB_REPO: 'https://github.com/acme/app' };
   const fields = { AWBS_SYSTEM_DEPLOY_KEY_ID: '7', AWBS_SYSTEM_SSH_AUTH_SOCK: '/run/user/1000/system.sock',
     AWBS_SYSTEM_SSH_KNOWN_HOSTS: '/home/user/github-known-hosts' };
-  expect(loadConfig({ ...base, ...fields }).github).toMatchObject({ systemKey: {
+  expect(developmentConfig({ ...base, ...fields }).github).toMatchObject({ systemKey: {
     id: 7, socket: fields.AWBS_SYSTEM_SSH_AUTH_SOCK, knownHosts: fields.AWBS_SYSTEM_SSH_KNOWN_HOSTS,
   } });
-  expect(() => loadConfig({ ...base, AWBS_SYSTEM_DEPLOY_KEY_ID: '7' })).toThrow(/시스템/);
-  expect(() => loadConfig({ ...base, ...fields, AWBS_SYSTEM_DEPLOY_KEY_ID: '0' })).toThrow(/시스템/);
-  expect(() => loadConfig({ ...base, ...fields, AWBS_SYSTEM_SSH_AUTH_SOCK: 'relative.sock' })).toThrow(/절대 경로/);
-  expect(() => loadConfig({ ...fields, AWBS_RUNNER_TOKEN: 'x'.repeat(43) })).toThrow(/AWBS_GITHUB_REPO/);
+  expect(() => developmentConfig({ ...base, AWBS_SYSTEM_DEPLOY_KEY_ID: '7' })).toThrow(/시스템/);
+  expect(() => developmentConfig({ ...base, ...fields, AWBS_SYSTEM_DEPLOY_KEY_ID: '0' })).toThrow(/시스템/);
+  expect(() => developmentConfig({ ...base, ...fields, AWBS_SYSTEM_SSH_AUTH_SOCK: 'relative.sock' })).toThrow(/절대 경로/);
+  expect(() => developmentConfig({ ...fields, AWBS_RUNNER_TOKEN: 'x'.repeat(43) })).toThrow(/AWBS_GITHUB_REPO/);
 });
 
 test('W5 E2: 운영 GitHub API override는 HTTPS만 허용한다', () => {
@@ -87,7 +89,7 @@ test('W5 E2: 운영 GitHub API override는 HTTPS만 허용한다', () => {
   try {
     expect(() => loadConfig({ ...base, AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' })).toThrow(/AWBS_GITHUB_API_URL/);
     expect(loadConfig({ ...base, AWBS_GITHUB_API_URL: 'https://api.github.com' }).github).toMatchObject({ baseUrl: 'https://api.github.com' });
-    expect(loadConfig({ ...base, NODE_ENV: 'test', AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' }).github).toMatchObject({ baseUrl: 'http://127.0.0.1:9' });
+    expect(loadConfig({ ...base, NODE_ENV: 'test', AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' }, true).github).toMatchObject({ baseUrl: 'http://127.0.0.1:9' });
   } finally { rmSync(tls.root, { recursive: true, force: true }); }
 });
 

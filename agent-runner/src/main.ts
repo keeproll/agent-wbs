@@ -11,7 +11,7 @@ import { createRedactor } from './security/redact.ts';
 import { State, StateLockError, StateStorageError } from './state/state.ts';
 
 try {
-  const config = loadConfig(process.env);
+  const config = loadConfig(process.env, process.argv.includes('--development'));
   const log = createLogger(config.logLevel, createRedactor([config.token.reveal()]));
 
   const controller = new AbortController();

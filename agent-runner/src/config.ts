@@ -1,11 +1,12 @@
 import { homedir } from 'node:os';
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
 import { agentIsolationConfig } from './cli/dedicated-user.ts';
 import { isAbsolute, join } from 'node:path';
 import { parseRepoUrl, type GithubMode, type RepoRef } from './github/client.ts';
 import { Secret } from './security/secret.ts';
 import { PaidCalls } from './exec/paid-calls.ts';
+import { requiresSecureRunner } from './security/mode.ts';
 
 export interface GithubSettings {
   repo: RepoRef;
@@ -52,9 +53,9 @@ export class ConfigError extends Error {
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
 
 /** 오류 메시지에 입력값을 넣지 않는다(비밀값이 섞였을 수 있다). */
-export function loadConfig(env: NodeJS.ProcessEnv): Config {
+export function loadConfig(env: NodeJS.ProcessEnv, development = false): Config {
   const problems: string[] = [];
-  const production = env.NODE_ENV === 'production';
+  const production = requiresSecureRunner(env, development);
 
   const url = URL.parse(env.AWBS_URL || 'http://127.0.0.1:3100');
   if (
@@ -84,12 +85,23 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
 
   const tokenFile = env.AWBS_RUNNER_TOKEN_FILE || (env.CREDENTIALS_DIRECTORY ? join(env.CREDENTIALS_DIRECTORY, 'runner-token') : undefined);
+  const tokenSource = env.AWBS_RUNNER_TOKEN_FILE ? 'AWBS_RUNNER_TOKEN_FILE' : 'CREDENTIALS_DIRECTORY/runner-token';
+  if (production && env.AWBS_RUNNER_TOKEN !== undefined) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN 환경 변수를 둘 수 없습니다. 토큰 파일만 사용하세요.');
   let token = '';
   if (tokenFile) {
+    let fd: number | undefined;
     try {
       if (!isAbsolute(tokenFile)) throw new Error();
-      token = readFileSync(tokenFile, 'utf8').trim();
-    } catch { problems.push('AWBS_RUNNER_TOKEN_FILE의 토큰 파일을 읽을 수 없습니다.'); }
+      fd = openSync(tokenFile, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      const stat = fstatSync(fd);
+      // systemd LoadCredential은 실행 사용자 소유 0400으로 전달한다.
+      if (!stat.isFile() || stat.uid !== process.getuid?.() || ![0o400, 0o600].includes(stat.mode & 0o7777) || stat.size > 4096) throw new Error();
+      const bytes = Buffer.alloc(4097);
+      const size = readSync(fd, bytes, 0, bytes.length, 0);
+      if (size > 4096) throw new Error();
+      token = bytes.subarray(0, size).toString('utf8').trim();
+    } catch { problems.push(`${tokenSource}의 토큰 파일은 실행 사용자 소유의 일반 파일(0600 또는 0400, 4 KiB 이하)이어야 하며 읽을 수 있어야 합니다.`); }
+    finally { if (fd !== undefined) closeSync(fd); }
   } else if (production) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN_FILE 또는 CREDENTIALS_DIRECTORY가 필요합니다.');
   else token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
   if (!/^[\x21-\x7e]{32,}$/.test(token)) {
@@ -113,7 +125,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (env.AWBS_GITHUB_API_URL && (!api || !/^https?:$/.test(api.protocol) || api.username || api.password || api.search || api.hash)) {
       problems.push('AWBS_GITHUB_API_URL은 계정·질의 문자열이 없는 http(s) 주소여야 합니다.');
     }
-    if (api && env.NODE_ENV === 'production' && api.protocol !== 'https:') {
+    if (api && production && api.protocol !== 'https:') {
       problems.push('운영 AWBS_GITHUB_API_URL은 https 주소여야 합니다.');
     }
     if (repo && (mode === 'gh' || mode === 'token')) github = { repo, mode, ...(api && { baseUrl: api.href.replace(/\/+$/, '') }) };

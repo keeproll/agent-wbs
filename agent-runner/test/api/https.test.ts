@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
 import { createServer as httpServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -36,7 +36,7 @@ test('운영: 파일 토큰·CA를 읽고 systemd 자격 증명과 명시 파일
   expect(loadConfig(production).token.reveal()).toBe(token.reveal());
   expect(loadConfig(production).ca).toBe(tls.ca);
   expect(loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: '', CREDENTIALS_DIRECTORY: tls.root }).token.reveal()).toBe(token.reveal());
-  expect(loadConfig({ ...production, AWBS_RUNNER_TOKEN: '무시' }).token.reveal()).toBe(token.reveal());
+  expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN: '무시' })).toThrow('AWBS_RUNNER_TOKEN 환경 변수');
   expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: '', AWBS_RUNNER_TOKEN: token.reveal() })).toThrow('AWBS_RUNNER_TOKEN_FILE');
 });
 
@@ -74,6 +74,38 @@ test('PEM 오류·파일 권한 오류·잘못된 토큰은 fallback 없이 거�
     writeFileSync(bad, text);
     expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: bad, AWBS_RUNNER_TOKEN: token.reveal() })).toThrow('AWBS_RUNNER_TOKEN');
   }
+});
+
+test('토큰은 실행 사용자 소유의 작은 일반 파일 0600/0400만 받는다', () => {
+  const file = join(tls.root, 'checked-token');
+  writeFileSync(file, token.reveal(), { mode: 0o600 });
+  for (const mode of [0o644, 0o640, 0o660, 0o700]) {
+    chmodSync(file, mode);
+    expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: file })).toThrow('0600');
+  }
+  for (const mode of [0o600, 0o400]) {
+    chmodSync(file, mode);
+    expect(loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: file }).token.reveal()).toBe(token.reveal());
+  }
+  const uid = process.getuid?.() ?? -1;
+  const getuid = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+  try { expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: file })).toThrow('실행 사용자 소유'); }
+  finally { getuid.mockRestore(); }
+  const link = join(tls.root, 'token-link'); symlinkSync(file, link);
+  const directory = join(tls.root, 'token-directory'); mkdirSync(directory);
+  for (const path of [link, directory, '/dev/zero']) expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: path })).toThrow('일반 파일');
+  chmodSync(file, 0o600); writeFileSync(file, 'x'.repeat(4097));
+  expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: file })).toThrow('4 KiB');
+  expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN_FILE: '', CREDENTIALS_DIRECTORY: join(tls.root, 'missing') })).toThrow('CREDENTIALS_DIRECTORY/runner-token');
+  expect(() => loadConfig({ ...production, AWBS_RUNNER_TOKEN: '' })).toThrow('AWBS_RUNNER_TOKEN 환경 변수');
+});
+
+test('FIFO 토큰을 읽으며 멈추지 않는다', { timeout: 15_000 }, () => {
+  const fifo = join(tls.root, 'token-fifo'); execFileSync('mkfifo', ['-m', '600', fifo]);
+  const code = `import assert from 'node:assert/strict'; import {loadConfig} from ${JSON.stringify(new URL('../../src/config.ts', import.meta.url).href)};
+    assert.throws(() => loadConfig(${JSON.stringify({ ...production, AWBS_RUNNER_TOKEN_FILE: fifo })}), /일반 파일/);`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: {}, encoding: 'utf8', timeout: 10_000 });
+  expect(result.status, result.stderr).toBe(0);
 });
 
 test.each(['good', 'wrong-name', 'expired', 'other-ca', 'plain'])('실제 API TLS: %s', async name => {
@@ -169,5 +201,40 @@ test.each(['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS'])('T-9: %s가 �
   try {
     expect((await once(child, 'close'))[0]).toBe(2);
     expect(output).toContain(name); expect(output).not.toContain(token.reveal()); expect(received).toBe(0);
+  } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
+});
+
+test('main은 NODE_ENV가 development여도 서비스에서는 CA 고정 fetch로 첫 heartbeat를 보낸다', { timeout: 20_000 }, async () => {
+  let heartbeat = false;
+  const url = await listen(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    if (req.url === '/api/runner/heartbeat') { heartbeat = true; res.writeHead(204, { 'x-current-epoch': '0' }).end(); }
+    else if (req.url === '/api/runner/sessions') res.writeHead(204).end();
+    else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(req.url === '/api/runner/commands' ? { currentEpoch: 0, commands: [] }
+      : req.url === '/api/runner/policy' ? { heartbeatSeconds: 60 } : { messages: [], nextCursor: null }));
+  });
+  const child = spawn(process.execPath, [new URL('../../src/main.ts', import.meta.url).pathname, '--development'], { env: { ...production,
+    PATH: process.env.PATH, NODE_ENV: 'development', AWBS_HOME: join(tls.root, 'main-home'), AWBS_URL: url, CREDENTIALS_DIRECTORY: tls.root } });
+  const closed = once(child, 'close');
+  let output = ''; child.stdout.on('data', data => { output += String(data); }); child.stderr.on('data', data => { output += String(data); });
+  try {
+    await vi.waitFor(() => { expect(heartbeat).toBe(true); }, { timeout: 10_000 });
+    child.kill('SIGTERM');
+    expect((await closed)[0]).toBe(0);
+    expect(output).not.toContain(token.reveal());
+  } finally { if (child.exitCode === null) { child.kill('SIGKILL'); await closed; } }
+});
+
+test.each(['', 'development', 'test', 'prod', 'Production'])('실제 서비스에서 개발 인자·NODE_ENV=%s로 TLS 거부를 끌 수 없다', async NODE_ENV => {
+  let received = 0;
+  const url = await listen((_req, res) => { received++; res.writeHead(204).end(); });
+  const child = spawn(process.execPath, [new URL('../../src/main.ts', import.meta.url).pathname, '--development'], { env: {
+    ...production, NODE_ENV, CREDENTIALS_DIRECTORY: '', AWBS_URL: url, NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_EXTRA_CA_CERTS: production.AWBS_CA_FILE,
+  } });
+  let output = ''; child.stderr.on('data', data => { output += String(data); });
+  try {
+    expect((await once(child, 'close'))[0]).toBe(2);
+    expect(output).toContain('NODE_EXTRA_CA_CERTS'); expect(received).toBe(0);
+    expect(output).not.toContain(token.reveal());
   } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
 });
