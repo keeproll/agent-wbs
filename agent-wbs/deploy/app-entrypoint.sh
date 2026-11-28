@@ -44,7 +44,7 @@ load_secret_key() {
 }
 
 db_url() { # $1 사용자, $2 비밀번호
-  export DATABASE_URL="postgres://$1:$2@${AWBS_DB_HOST:-postgres}:5432/${AWBS_DB_NAME:-awbs}"
+  export DATABASE_URL="postgres://$1:$2@${AWBS_DB_HOST:-postgres}:5432/${AWBS_DB_NAME:-awbs}?sslmode=verify-full&sslrootcert=/run/secrets/ca_crt"
 }
 
 as_app() {
@@ -77,6 +77,6 @@ case "$command" in
     node packages/db/dist/seed-cli.js system
     AWBS_APP_DB_PASSWORD="$app_password" exec node packages/db/dist/app-login-cli.js ensure ;;
   # 복원 리허설 전용 시험 자료. seed-cli가 DB 이름이 awbs_test_로 시작하지 않으면 거부하므로 운영 DB에는 들어가지 않는다.
-  seed-demo) as_admin; TEST_DATABASE_URL="$DATABASE_URL" exec node packages/db/dist/seed-cli.js demo ;;
+  seed-demo) as_admin; TEST_DATABASE_URL="$DATABASE_URL" exec node packages/db/dist/seed-cli.js demo --stack-tls ;;
   *) echo "알 수 없는 명령: $command (api | worker | migrate | auth | db-check | seed-demo)" >&2; exit 64 ;;
 esac

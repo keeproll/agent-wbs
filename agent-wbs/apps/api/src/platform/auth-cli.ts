@@ -7,7 +7,7 @@ import { jobsCommand } from './jobs-cli.ts';
 import { JobsError } from './jobs.ts';
 import { runnerPublicKey } from './runner-key.ts';
 
-const config = loadConfig(process.env);
+const config = loadConfig(process.env, false);
 const pool = createPool(config.databaseUrl, { onError: () => undefined });
 try {
   const [command, runnerId, publicKeyPath] = process.argv.slice(2);
@@ -19,7 +19,7 @@ try {
     case 'login-link': {
       const token = await issueLoginLink(pool);
       // fragment는 HTTP 요청과 서버 접근 로그로 전송되지 않는다. M3 화면이 읽고 즉시 지운다.
-      const origin = config.lan ? `http://127.0.0.1:${String(config.port)}` : config.origin;
+      const origin = config.lan ? `${new URL(config.origin).protocol}//127.0.0.1:${String(config.port)}` : config.origin;
       process.stdout.write(`${origin}/#login-token=${token}\n`);
       break;
     }

@@ -7,8 +7,9 @@
 #
 # 바꿀 수 있는 값(셸 환경 변수 또는 --env-file). 비밀값은 여기 넣지 않는다.
 #   AWBS_STACK      이름 앞부분. 기본 awbs-prod. 복원 리허설은 다른 값을 써서 운영과 겹치지 않게 한다. -p 값과 같게 둔다.
-#   AWBS_PROD_HOME  비밀 파일·백업을 두는 폴더. 기본 $HOME/.agentwbs/prod (deploy/prod-init.sh가 만든다)
-#   AWBS_WEB_PORT   화면 주소의 포트. 기본 5173. 127.0.0.1에만 연다.
+#   AWBS_PROD_HOME  설치 설정 폴더(<prefix>/agent-wbs/etc): secrets/·tls/가 있다. 기본 $HOME/.agentwbs/prod
+#   AWBS_SECRET_GID 비밀 파일을 읽는 awbs-secret의 숫자 그룹 번호. 필수.
+#   AWBS_WEB_PORT   화면 주소의 포트. 기본 8443. 127.0.0.1에만 연다.
 #   AWBS_DB_NAME    DB 이름. 기본 awbs
 #   AWBS_IMAGE_TAG  이미지 꼬리표. **꼭 정한다(기본값 없음).** 보통 $AWBS_PROD_HOME/deploy.env에 적어 두고 --env-file로 넘긴다.
 #
@@ -23,11 +24,15 @@ x-app: &app
   image: awbs-app:${AWBS_IMAGE_TAG:?AWBS_IMAGE_TAG(이미지 꼬리표)를 정하세요. docs/ops/operations.md 4장}
   pull_policy: never
   environment: &app-env
+    AWBS_ORIGIN: https://127.0.0.1:${AWBS_WEB_PORT:-8443}
     AWBS_DB_HOST: postgres
     AWBS_DB_NAME: ${AWBS_DB_NAME:-awbs}
     LOG_LEVEL: ${LOG_LEVEL:-info}
     AWBS_PIN_TIME_ZONE: ${AWBS_PIN_TIME_ZONE:-Asia/Seoul}
+  group_add:
+    - ${AWBS_SECRET_GID:?AWBS_SECRET_GID(비밀 파일 그룹 번호)를 정하세요}
   secrets:
+    - ca_crt
     - db_app_password
     - secret_key
   volumes:
@@ -44,7 +49,13 @@ services:
     # 개발 구성과 같은 Debian postgres:16 이미지(digest 고정). alpine은 C.UTF-8 정렬 결과가 달라 쓰지 않는다(compose.yaml 주석).
     image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
     # 보고서 상태 이력(M6-01)이 실제 커밋 시각을 쓴다(pg_xact_commit_timestamp). 서버 시작 때만 바꿀 수 있는 설정이다.
-    command: ['postgres', '-c', 'track_commit_timestamp=on']
+    user: '999:999'
+    group_add:
+      - ${AWBS_SECRET_GID:?AWBS_SECRET_GID를 정하세요}
+    command: ['postgres', '-c', 'track_commit_timestamp=on',
+      '-c', 'ssl=on', '-c', 'ssl_cert_file=/run/secrets/db_crt',
+      '-c', 'ssl_key_file=/run/secrets/db_key', '-c', 'ssl_min_protocol_version=TLSv1.3',
+      '-c', 'hba_file=/etc/awbs/pg_hba.conf']
     environment:
       LANG: C.UTF-8
       POSTGRES_USER: awbs_owner
@@ -52,14 +63,17 @@ services:
       # 비밀번호는 파일로만 받는다. 처음 볼륨을 만들 때만 쓰인다.
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
     secrets:
+      - db_crt
+      - db_key
       - db_password
     # 호스트 포트를 열지 않는다. 백업·점검은 `docker compose exec`로 한다. 왜: 열지 않은 포트는 다른 프로그램이 접속할 수 없다.
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./pg_hba.conf:/etc/awbs/pg_hba.conf:ro
     networks:
       - net
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U awbs_owner -d "$${POSTGRES_DB}"']
+      test: ['CMD-SHELL', 'pg_isready -U awbs_owner -d "$${POSTGRES_DB}"']
       interval: 2s
       timeout: 3s
       retries: 30
@@ -73,6 +87,7 @@ services:
     container_name: ${AWBS_STACK:-awbs-prod}-migrate
     command: ['migrate']
     secrets:
+      - ca_crt
       - db_password
       - db_app_password
     restart: 'no'
@@ -89,13 +104,19 @@ services:
     container_name: ${AWBS_STACK:-awbs-prod}-web
     image: awbs-web:${AWBS_IMAGE_TAG:?AWBS_IMAGE_TAG(이미지 꼬리표)를 정하세요}
     pull_policy: never
+    group_add:
+      - ${AWBS_SECRET_GID:?AWBS_SECRET_GID를 정하세요}
+    secrets:
+      - ca_crt
+      - web_crt
+      - web_key
     ports:
-      - '127.0.0.1:${AWBS_WEB_PORT:-5173}:8080'
+      - '127.0.0.1:${AWBS_WEB_PORT:-8443}:8443'
     networks:
       - net
     healthcheck:
       # 화면 → nginx → API → DB까지 한 번에 확인한다.
-      test: ['CMD', 'curl', '-fsS', '-o', '/dev/null', 'http://127.0.0.1:8080/health/db']
+      test: ['CMD', 'curl', '-fsS', '-o', '/dev/null', '--cacert', '/run/secrets/ca_crt', 'https://127.0.0.1:8443/health/db']
       interval: 10s
       timeout: 5s
       retries: 6
@@ -113,10 +134,19 @@ services:
       AWBS_HOST: 127.0.0.1
       AWBS_PORT: '3100'
       # 브라우저 주소의 Origin. 화면 포트와 반드시 같아야 변경 요청이 통과한다.
-      AWBS_ORIGIN: http://127.0.0.1:${AWBS_WEB_PORT:-5173}
+      AWBS_ORIGIN: https://127.0.0.1:${AWBS_WEB_PORT:-8443}
+      AWBS_TLS_CERT_FILE: /run/secrets/api_crt
+      AWBS_TLS_KEY_FILE: /run/secrets/api_key
+      NODE_EXTRA_CA_CERTS: /run/secrets/ca_crt
+    secrets:
+      - ca_crt
+      - api_crt
+      - api_key
+      - db_app_password
+      - secret_key
     network_mode: service:web
     healthcheck:
-      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3100/health/db').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      test: ['CMD', 'node', '-e', "fetch('https://127.0.0.1:3100/health/db').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -139,6 +169,20 @@ services:
         condition: service_completed_successfully
 
 secrets:
+  ca_crt:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/ca.crt
+  web_crt:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/web.crt
+  web_key:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/web.key
+  api_crt:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/api.crt
+  api_key:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/api.key
+  db_crt:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/db.crt
+  db_key:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/db.key
   # 관리자(awbs_owner, superuser) 비밀번호. postgres·migrate만 쓴다.
   db_password:
     file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/secrets/db-password
