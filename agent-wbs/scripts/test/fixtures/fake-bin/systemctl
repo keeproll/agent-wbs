@@ -8,6 +8,9 @@ s="${FAKE_STATE:?FAKE_STATE}"; mkdir -p "$s/enabled" "$s/active"
 echo "systemctl $*" >> "$s/calls"
 args=(); for a in "$@"; do [[ "$a" == --quiet || "$a" == --now || "$a" == -q || "$a" == --user ]] || args+=("$a"); done
 now=0; for a in "$@"; do [[ "$a" == --now ]] && now=1; done
+quiet=0; for a in "$@"; do [[ "$a" == --quiet || "$a" == -q ]] && quiet=1; done
+# is-active·is-enabled는 진짜처럼 상태 글자를 찍는다(--quiet면 찍지 않음). 종료 코드도 진짜와 같게: inactive 3, disabled 1
+say_state() { ((quiet)) || echo "$1"; }
 verb="${args[0]:-}"; unit="${args[1]:-}"
 count() { local f="$s/count-$1"; local n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"; echo "$n"; }
 if [[ -n "${FAKE_SYSTEMCTL_FAIL:-}" && "${FAKE_SYSTEMCTL_FAIL%%:*}" == "$verb" ]]; then
@@ -16,8 +19,8 @@ fi
 run_bin() { [[ "${FAKE_SYSTEMCTL_EXEC:-}" == 1 && "$unit" == agent-wbs.service ]] || return 0; RUNTIME_DIRECTORY= "${FAKE_AWBS_BIN:?}" "$@"; }
 case "$verb" in
   cat) [[ "$unit" != docker.service && -e "${AWBS_TEST_SYSTEMD_DIR:-/nonexistent}/$unit" ]] ;;
-  is-enabled) [[ -e "$s/enabled/$unit" ]] ;;
-  is-active) [[ -e "$s/active/$unit" ]] ;;
+  is-enabled) if [[ -e "$s/enabled/$unit" ]]; then say_state enabled; else say_state disabled; exit 1; fi ;;
+  is-active) if [[ -e "$s/active/$unit" ]]; then say_state active; else say_state inactive; exit 3; fi ;;
   enable) touch "$s/enabled/$unit"; ((now)) && touch "$s/active/$unit"; exit 0 ;;
   disable) rm -f "$s/enabled/$unit"; ((now)) && rm -f "$s/active/$unit"; exit 0 ;;
   start) run_bin preflight && run_bin start && touch "$s/active/$unit" ;;

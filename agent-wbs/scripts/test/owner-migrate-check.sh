@@ -12,7 +12,13 @@
 #     (fixtures/patch-compose-nonroot.py). systemctl은 가짜(fixtures/fake-bin/systemctl, agent-wbs.service 동작은 실제 bin/agent-wbs).
 #   - Runner 시스템 서비스 대신, 설치된 서비스 파일의 [Service] 줄(User·Group 제외)을 그대로 사용자 transient 유닛으로 띄운다(진짜 systemd·LoadCredential).
 #   - 이미지는 미리 만든 것(--image-tag)을 쓰고, node·pnpm은 미리 받아 둔 공식 파일(--node-tarball 등)을 쓴다. PIN은 입력 대신 파일(--login-pin-file).
-#   - Agent 계정 전체 점검은 가짜(실제 점검은 sudo 비밀번호를 묻는다). 래퍼 check는 실제.
+#   - Agent 계정 전체 점검은 가짜(실제 점검은 sudo 비밀번호를 묻는다). 실제 sudo는 한 번도 부르지 않는다:
+#     · 설치기의 래퍼 check는 PATH의 sudo를 부르므로 가짜 sudo($S/bin/sudo)가 「ok」만 답한다(다른 호출은 거부·기록).
+#     · Runner는 Agent 격리에 절대 경로 /usr/bin/sudo를 쓴다(src/cli/dedicated-user.ts). 그래서 시험 Runner 유닛에서만
+#       AWBS_AGENT_USER 줄을 빼 격리 계층을 끈다(sudo 호출 0). heartbeat·토큰 파일·CA 고정은 그대로 시험한다.
+#       운영 코드에 sudo 경로를 바꾸는 설정은 두지 않는다(바꿀 수 있으면 그 자체가 우회로가 된다).
+#     · 끝에 이 실행 동안의 실제 sudo 기록(journalctl _COMM=sudo, awbs-agent-exec)이 0건인지 본다.
+#       같은 PC의 다른 작업이 그 사이 같은 래퍼를 sudo로 부르면 이 칸이 실패할 수 있다(그때는 시각을 대조한다).
 # 쓰지 않는 것: awbs-prod 이름, ~/.agentwbs, /home/keeproll/awbs-tls, 실제 /opt·/etc·시스템 유닛, sudo, docker volume prune, 유료 CLI.
 # 끝나면 그 구성만 compose down -v 로 지우고 transient 유닛을 멈춘다. 작업 폴더(기록)는 남긴다(비밀 값은 기록에 넣지 않는다).
 set -euo pipefail
@@ -54,6 +60,15 @@ gitc init -q && gitc add -A && gitc commit -qm "release $(git -C "$src_repo" rev
 mkdir -p "$S/bin" "$S/state/systemd" "$S/home"
 cp "$src_repo/agent-wbs/scripts/test/fixtures/fake-bin/systemctl" "$S/bin/systemctl"
 certs="$S/awbs-tls"; OUT="$certs" bash "$src_repo/agent-wbs/scripts/test/fixtures/make-test-certs.sh" >/dev/null
+# 가짜 sudo: 설치기 래퍼 check(-n -u awbs-agent -- <래퍼> check)만 ok. 나머지는 실행하지 않고 거부한다. 모든 호출을 기록한다.
+cat > "$S/bin/sudo" <<'SUDO'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_STATE:?}/sudo-calls"
+if [[ "$1 $2 $3 $4" == "-n -u awbs-agent --" && "${*: -1}" == check ]]; then echo ok; exit 0; fi
+echo "가짜 sudo: 시험에서는 실제 sudo를 쓰지 않습니다($1 …)" >&2; exit 1
+SUDO
+chmod 0755 "$S/bin/sudo"
+sudo_since="$(date '+%Y-%m-%d %H:%M:%S')"
 cat > "$S/fake-agent-check.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "PASS  Agent 계정 awbs-agent 있음(시험용 가짜 전체 점검)"; echo; echo "결과: FAIL 0개"
@@ -193,7 +208,7 @@ step "8. Runner 시작(사용자 transient 유닛 $unit)"
 props=()
 while IFS= read -r line; do
   case "$line" in
-    ''|'#'*|'['*|User=*|Group=*|Type=*|ExecStart=*) ;;
+    ''|'#'*|'['*|User=*|Group=*|Type=*|ExecStart=*|Environment=AWBS_AGENT_USER=*) ;;
     *) props+=(-p "$line") ;;
   esac
 done < <(sed -n '/^\[Service\]/,/^\[/p' "$S/state/systemd/agent-wbs-runner.service")
@@ -216,6 +231,7 @@ sed 's/^/   /' "$S/9-heartbeat.log" | tee -a "$result" >&2
 check "heartbeat-check 통과(종료 0, 「heartbeat 확인」)" bash -c '[[ "$2" == 0 ]] && grep -q "heartbeat 확인:" "$1"' _ "$S/9-heartbeat.log" "$rc"
 journalctl --user -u "$unit" --no-pager -o cat > "$S/8-runner-journal.log" 2>&1 || true
 check "Runner 로그에 설정 오류 없음" bash -c '! grep -q "설정 오류" "$1"' _ "$S/8-runner-journal.log"
+check "Runner 유닛에 AWBS_AGENT_USER 없음(시험 전용, 실제 sudo 없음)" bash -c '! /usr/bin/systemctl --user show -p Environment --value "$1" | grep -q AWBS_AGENT_USER' _ "$unit"
 check "Runner 로그에 토큰 값 없음" bash -c '! grep -qF "$(cat "$1")" "$2"' _ "$R/etc/secrets/runner-token" "$S/8-runner-journal.log"
 
 # ---------- R. 되돌리기 리허설(7일 안) ----------
@@ -234,5 +250,7 @@ check "옛 http 판 health" curl -fsS -o /dev/null "http://127.0.0.1:$OLD_PORT/h
 check "되돌린 DB 표식 그대로" test "$(psql_owner 'select v from public.mig_marker')" == "$marker"
 check "되돌린 데이터 파일 표식 그대로" test "$(docker exec "$stack-worker" sha256sum /home/node/.agentwbs/wbs/mig/m.bin 2>/dev/null | cut -d' ' -f1)" == "$data_marker"
 check "되돌린 뒤 이미지 = 옛 꼬리표" test "$(docker inspect -f '{{.Config.Image}}' "$stack-api")" == "awbs-app:$OLD_IMAGE_TAG"
+check "가짜 sudo 호출은 래퍼 check뿐" bash -c '[[ -s "$1" ]] && ! grep -qv -- "^-n -u awbs-agent -- .* check$" "$1"' _ "$S/state/sudo-calls"
+check "이 실행 동안 실제 sudo(awbs-agent-exec) 기록 0건" bash -c '[[ $(journalctl _COMM=sudo --since "$1" --no-pager -o cat 2>/dev/null | grep -c awbs-agent-exec) == 0 ]]' _ "$sudo_since"
 check "새 https 포트 닫힘" bash -c '! curl -fsS -o /dev/null --max-time 3 --cacert "$2" "https://127.0.0.1:$1/health/db"' _ "$PORT" "$P/share/ca.crt"
 ((fails == 0))

@@ -121,7 +121,7 @@ sudo /opt/agent-wbs/bin/agent-wbs devices revoke <관리 ID|all>   # 하나 또�
 ```
 
 - 어느 명령도 PIN·세션·Runner 토큰은 바꾸지 않는다.
-- 백업을 복원한 뒤에는 `unlock-login --forget-devices`를 한 번 한다. 예전에 폐기한 브라우저 표식이 백업과 함께 되살아나지 않게 하려는 것이다.
+- 백업을 복원한 뒤에는 서버를 켠 다음(api가 떠 있어야 한다) 브라우저로 로그인하기 **전에** `unlock-login --forget-devices`를 한 번 한다. 예전에 폐기한 브라우저 표식이 백업과 함께 되살아나지 않게 하려는 것이다(7.2).
 - 자세한 규칙은 [PIN 파일 계약](pin-only-interface.md)과 security-review를 따른다.
 
 ### 1.5 worker
@@ -523,8 +523,10 @@ sudo /opt/agent-wbs/bin/agent-wbs restore <백업 폴더>
   - `manifest.txt`의 `image_tag`와 두 이미지 ID(`image_id`, `web_image_id`)가 이 PC의 이미지와 같아야 한다. 다르거나 없으면 아무것도 만들기 전에 멈춘다(종료 코드 6).
   - ID가 없는 예전 백업이나 다시 빌드해 ID가 달라진 경우는 owner가 쓸 이미지를 확인한 뒤 꼬리표를 직접 정한다.
   - 왜: DB를 백업 시점으로 되돌리면서 새 프로그램을 띄우면, 새 프로그램이 새 마이그레이션을 실행해 「되돌림」이 깨진다.
-- 복원 뒤 `sudo /opt/agent-wbs/bin/agent-wbs unlock-login --forget-devices`를 한 번 한다(1.4.1).
-- 마지막에 보여 주는 기동 명령을 그대로 실행한다.
+- 복원은 postgres와 데이터만 되살리고 api·worker는 켜지 않는다. 그래서 복원 뒤 순서는 이렇다.
+  1. 서버를 켠다(마지막에 보여 주는 기동 명령, 운영 이름이면 `sudo systemctl start agent-wbs.service`).
+  2. `sudo /opt/agent-wbs/bin/agent-wbs unlock-login --forget-devices` → 종료 코드 0을 확인한다(1.4.1). 이 명령은 api 컨테이너 안에서 돌기 때문에 1번 전에는 실패한다.
+  3. 그다음에 브라우저로 PIN 로그인하고, Runner를 켠다(`sudo systemctl start agent-wbs-runner.service`).
 
 순서와 이유
 
@@ -547,7 +549,9 @@ sudo /opt/agent-wbs/bin/agent-wbs restore <백업 폴더>
 2. `sudo systemctl stop agent-wbs-runner.service` → `sudo systemctl stop agent-wbs.service`
 3. `docker volume rm awbs-prod-pgdata awbs-prod-data`로 옛 볼륨을 지운다. **되돌릴 수 없다.** owner가 직접 판단해서 실행한다.
 4. `sudo /opt/agent-wbs/bin/agent-wbs restore <백업 폴더>`
-5. 백업의 꼬리표가 지금과 다르면 `sudo /opt/agent-wbs/bin/agent-wbs use <꼬리표>` → `sudo systemctl start agent-wbs.service`
+5. 백업의 꼬리표가 지금과 다르면 `sudo /opt/agent-wbs/bin/agent-wbs use <꼬리표>`
+6. `sudo systemctl start agent-wbs.service` → `curl -fsS --cacert /opt/agent-wbs/share/ca.crt https://127.0.0.1:8443/health/db`
+7. `sudo /opt/agent-wbs/bin/agent-wbs unlock-login --forget-devices`(종료 코드 0 확인) → 브라우저 PIN 로그인 → `sudo systemctl start agent-wbs-runner.service`
 
 ### 7.3 복원 리허설
 
@@ -568,7 +572,8 @@ sudo /opt/agent-wbs/bin/agent-wbs rehearsal tls     # 지금 판(TLS)으로
   5. 원본·대상 모두 api·worker가 `awbs_app_login`으로 TLS 접속하는지, 관리자가 아니고 이력을 지울 수 없는지, 관리자 비밀 파일이 컨테이너에 없는지
   6. 없는 이미지 꼬리표나 이미지 ID가 빠진 manifest로 복원하면 아무것도 만들기 전에 멈추는지
   7. 그 Runner의 ID로 발급한 토큰의 heartbeat가 204인지, 설치된 Runner 프로그램을 https·CA 고정으로 띄웠을 때 서버에 세션이 기록되는지
-- `rehearsal http --compose <옛 compose> --image-tag <옛 꼬리표>`는 이행 전 http 판 백업을 그 판의 옛 이미지·옛 compose로 되살리는 리허설이다(되돌리기 대비).
+- `rehearsal http --compose <compose> --image-tag <꼬리표>`는 **PIN을 지원하는 HTTP 시험 구성**(compose에 `login_pin`이 있는 판)에만 쓴다. PIN이 없는 이행 전 판(로그인 링크 판, 예: `827b06c`)의 compose를 주면 아무것도 띄우기 전에 거부한다(종료 코드 2).
+- 이행 전 http 판으로 되돌리는 확인은 리허설이 아니라 owner 이행 명령서의 되돌리기 칸(`restore.sh` + 옛 compose + 옛 이미지)으로 한다.
 - 끝나면 임시 구성의 컨테이너와 볼륨만 지운다.
 - 업그레이드로 DB 구조가 크게 바뀐 뒤에는 리허설을 다시 한다.
 
