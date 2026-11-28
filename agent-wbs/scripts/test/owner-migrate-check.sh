@@ -3,8 +3,8 @@
 #   IMAGE_TAG=<지금 판으로 만든 시험 이미지 꼬리표> bash agent-wbs/scripts/test/owner-migrate-check.sh
 #   선택: OLD_REF=827b06c(옛 http 판 커밋) OLD_IMAGE_TAG=827b06c RT_NAME=awbs-int PORT=25471 OLD_PORT=25470 WORK=<작업 폴더>
 #
-# 흐름(명령서 칸 번호): 옛 http 판 기동·표식(0) → 이행 전 백업(2) → 옛 판 down, 볼륨 남김(3) → install.sh(서버+Runner, 4)
-#   → systemctl start(5) → https /health/db·표식 그대로·PIN 로그인(6) → runner-enroll(7) → Runner 시작(8) → heartbeat-check(9)
+# 흐름(명령서 칸 번호): 옛 http 판 기동·표식(0) → 옛 compose 사본(1) → 이행 전 백업(2) → 옛 판 down, 볼륨 남김(3) → install.sh --only=server(4)
+#   → systemctl start(5) → https /health/db·표식 그대로·PIN 로그인(6) → install.sh --only=runner, 토큰 자동 등록(7) → Runner 시작(8) → heartbeat-check(9)
 #   → 되돌리기 리허설(R): 새 서비스 멈춤 → 새 상태 백업 → 볼륨 지움 → 이행 전 백업을 옛 판으로 복원 → 옛 http 판 기동·표식
 #
 # 시험이라 바꾼 것(명령서와 다른 점):
@@ -70,6 +70,9 @@ git -C "$src_repo" show "$OLD_REF:agent-wbs/deploy/set-image.sh" > "$S/old/set-i
 AWBS_PROD_HOME="$oldprod" bash "$S/old/prod-init.sh" >/dev/null
 AWBS_PROD_HOME="$oldprod" bash "$S/old/set-image.sh" "$OLD_IMAGE_TAG" >/dev/null
 old_dc() { AWBS_STACK="$stack" AWBS_WEB_PORT="$OLD_PORT" AWBS_PROD_HOME="$oldprod" docker compose -p "$stack" -f "$oldcompose" --env-file "$oldprod/deploy.env" "$@"; }
+# 명령서 1칸: 옛 compose·deploy.env 사본(awbs-migrate/old). 2칸 이후는 운영이 띄울 때 쓴 파일이 아니라 이 사본으로 백업·down·복원·다시 켜기를 한다.
+mig="$S/awbs-migrate"; migold="$mig/old/compose.prod.yaml"
+mig_dc() { AWBS_STACK="$stack" AWBS_WEB_PORT="$OLD_PORT" AWBS_PROD_HOME="$oldprod" docker compose -p "$stack" -f "$migold" --env-file "$oldprod/deploy.env" "$@"; }
 project_count() { docker ps -aq --filter "label=com.docker.compose.project=$stack" | wc -l; }
 psql_owner() { docker exec "$stack-postgres" psql -X -tA -U awbs_owner -d awbs -c "$1" 2>/dev/null; }
 
@@ -94,11 +97,12 @@ marker="mig-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 psql_owner "create table public.mig_marker(v text); insert into public.mig_marker values ('$marker')" >/dev/null
 data_marker="$(old_dc exec -T worker sh -c 'umask 077; d=/home/node/.agentwbs/wbs/mig; mkdir -p "$d"; head -c 4096 /dev/urandom > "$d/m.bin"; sha256sum "$d/m.bin" | cut -d" " -f1')"
 check "옛 판 http health" curl -fsS -o /dev/null "http://127.0.0.1:$OLD_PORT/health/db"
+mkdir -p "$mig/old" && cp "$oldcompose" "$migold" && cp "$oldprod/deploy.env" "$mig/old/deploy.env"
 
 # ---------- 2. 이행 전 백업(새 backup.sh + 옛 compose + 옛 폴더) ----------
 step "2. 이행 전 백업"
 premig="$S/premig-backups"
-if AWBS_STACK="$stack" AWBS_COMPOSE_FILE="$oldcompose" AWBS_PROD_HOME="$oldprod" AWBS_BACKUP_DIR="$premig" \
+if AWBS_STACK="$stack" AWBS_COMPOSE_FILE="$migold" AWBS_PROD_HOME="$oldprod" AWBS_BACKUP_DIR="$premig" \
     bash "$repo/agent-wbs/deploy/backup.sh" > "$S/2-backup.log" 2>&1; then pass "이행 전 백업 성공"; else bad "이행 전 백업 실패($S/2-backup.log)"; fi
 bdir="$(find "$premig" -mindepth 1 -maxdepth 1 -type d | sort | tail -n1)"
 check "백업 manifest에 옛 이미지 꼬리표" grep -q "^image_tag=$OLD_IMAGE_TAG$" "$bdir/manifest.txt"
@@ -106,7 +110,7 @@ check "백업 뒤 옛 판 api·worker 다시 켜짐" bash -c '[[ $(docker ps -q 
 
 # ---------- 3. 옛 판 down(-v 없음) ----------
 step "3. 옛 판 down(볼륨 남김)"
-old_dc down >&2
+mig_dc down >&2
 check "down 뒤 컨테이너 0" test "$(project_count)" == 0
 check "down 뒤 볼륨 남음" docker volume inspect "$stack-pgdata" "$stack-data" >/dev/null
 check "옛 http 포트 닫힘" bash -c '! curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:$1/health/db"' _ "$OLD_PORT"
@@ -127,19 +131,22 @@ open(sys.argv[1], "w").write(p + "\n")
 EOF
 chmod 0600 "$pinfile"
 pin_args=(); grep -q login_pin "$repo/agent-wbs/deploy/compose.prod.yaml" && pin_args=(--login-pin-file="$pinfile")
-inst() {
-  bash "$repo/install.sh" --prefix="$prefix" --tls-from="$certs" --import-secrets="$oldprod" --stack="$stack" --web-port="$PORT" \
-    --image-tag="$IMAGE_TAG" "${pin_args[@]}" \
+inst_server() {
+  bash "$repo/install.sh" --prefix="$prefix" --only=server --tls-from="$certs" --import-secrets="$oldprod" --stack="$stack" --web-port="$PORT" \
+    --image-tag="$IMAGE_TAG" "${pin_args[@]}" "$@"
+}
+inst_runner() {
+  bash "$repo/install.sh" --prefix="$prefix" --only=runner --web-port="$PORT" \
     --node-tarball="$cache/node-v26.13.0-linux-x64.tar.xz" --node-shasums="$cache/SHASUMS256.txt" --pnpm-tarball="$cache/pnpm-12.16.1.tgz" "$@"
 }
-rc=0; inst > "$S/4-install.log" 2>&1 || rc=$?
-check "install.sh 성공(서버+Runner, 종료 0)" test "$rc" == 0
+rc=0; inst_server > "$S/4-install.log" 2>&1 || rc=$?
+check "install.sh --only=server 성공(종료 0)" test "$rc" == 0
 check "옛 비밀 복사(secret-key 내용 같음, 원본 그대로)" cmp -s "$oldprod/secrets/secret-key" "$P/etc/secrets/secret-key"
-check "서버·Runner 서비스 파일 설치" test -s "$S/state/systemd/agent-wbs.service" -a -s "$S/state/systemd/agent-wbs-runner.service"
+check "서버 서비스 파일 설치" test -s "$S/state/systemd/agent-wbs.service"
 check "share/ca.crt = 인증서 폴더 ca.crt" cmp -s "$certs/ca.crt" "$P/share/ca.crt"
-check "runner.env AWBS_URL https 포트" grep -qx "AWBS_URL=https://127.0.0.1:$PORT" "$R/etc/runner.env"
 check "설치 출력에 PIN·비밀 값 없음" bash -c '! grep -qF "$(head -c 6 "$1")" "$2" && ! grep -qF "$(cat "$3")" "$2"' _ "$pinfile" "$S/4-install.log" "$oldprod/secrets/secret-key"
-rc=0; inst > "$S/4-install-2.log" 2>&1 || rc=$?
+check "설치 출력 끝: 시작 명령 안내" grep -q "시작: sudo systemctl start agent-wbs.service" "$S/4-install.log"
+rc=0; inst_server > "$S/4-install-2.log" 2>&1 || rc=$?
 check "같은 명령 두 번째: 종료 0·바뀐 것 0" bash -c '[[ "$2" == 0 ]] && grep -q "바뀐 것 0 개" "$1"' _ "$S/4-install-2.log" "$rc"
 
 # ---------- 5. systemctl start agent-wbs.service ----------
@@ -167,12 +174,19 @@ else
   log "   (이 판의 compose에는 login_pin이 없어 PIN 로그인 칸은 건너뜀)"
 fi
 
-# ---------- 7. Runner 토큰 등록 ----------
-step "7. agent-wbs runner-enroll"
-rc=0; "$P/bin/agent-wbs" runner-enroll > "$S/7-enroll.log" 2>&1 || rc=$?
-check "runner-enroll 종료 0" test "$rc" == 0
-check "토큰 파일 0600" test "$(stat -c %a "$R/etc/secrets/runner-token" 2>/dev/null)" == 600
-check "enroll 출력에 토큰 값 없음" bash -c '! grep -qF "$(cat "$1")" "$2"' _ "$R/etc/secrets/runner-token" "$S/7-enroll.log"
+# ---------- 7. Runner 설치(서버가 켜져 있어 토큰 등록까지) ----------
+step "7. install.sh --only=runner"
+rc=0; inst_runner > "$S/7-runner-install.log" 2>&1 || rc=$?
+check "install.sh --only=runner 성공(종료 0)" test "$rc" == 0
+check "Runner 서비스 파일 설치" test -s "$S/state/systemd/agent-wbs-runner.service"
+check "runner.env AWBS_URL https 포트" grep -qx "AWBS_URL=https://127.0.0.1:$PORT" "$R/etc/runner.env"
+check "Runner CA = share/ca.crt" cmp -s "$P/share/ca.crt" "$R/etc/ca.crt"
+check "토큰 등록됨(토큰 파일 0600)" test "$(stat -c %a "$R/etc/secrets/runner-token" 2>/dev/null)" == 600
+check "Runner 설치 출력에 토큰 값 없음" bash -c '! grep -qF "$(cat "$1")" "$2"' _ "$R/etc/secrets/runner-token" "$S/7-runner-install.log"
+rc=0; inst_runner > "$S/7-runner-install-2.log" 2>&1 || rc=$?
+check "Runner 같은 명령 두 번째: 종료 0·바뀐 것 0" bash -c '[[ "$2" == 0 ]] && grep -q "바뀐 것 0 개" "$1"' _ "$S/7-runner-install-2.log" "$rc"
+rc=0; "$P/bin/agent-wbs" runner-enroll > "$S/7-enroll-again.log" 2>&1 || rc=$?
+check "runner-enroll 다시: 토큰 있으면 그대로(종료 0)" test "$rc" == 0
 
 # ---------- 8. Runner 시작(설치된 서비스 파일의 [Service] 줄 그대로, User·Group만 뺌) ----------
 step "8. Runner 시작(사용자 transient 유닛 $unit)"
@@ -212,10 +226,10 @@ check "Runner 멈춤" bash -c '! /usr/bin/systemctl --user is-active --quiet "$1
 rc=0; systemctl stop agent-wbs.service > "$S/R-stop.log" 2>&1 || rc=$?
 check "서버 stop 종료 0·컨테이너 0" bash -c '[[ "$1" == 0 && "$2" == 0 ]]' _ "$rc" "$(project_count)"
 docker volume rm "$stack-pgdata" "$stack-data" >/dev/null
-rc=0; AWBS_STACK="$stack" AWBS_COMPOSE_FILE="$oldcompose" AWBS_PROD_HOME="$oldprod" AWBS_WEB_PORT="$OLD_PORT" \
+rc=0; AWBS_STACK="$stack" AWBS_COMPOSE_FILE="$migold" AWBS_PROD_HOME="$oldprod" AWBS_WEB_PORT="$OLD_PORT" \
   bash "$repo/agent-wbs/deploy/restore.sh" "$bdir" > "$S/R-restore.log" 2>&1 || rc=$?
 check "이행 전 백업 복원(옛 이미지 ID 대조 포함) 종료 0" test "$rc" == 0
-old_dc up -d --wait >&2
+mig_dc up -d --wait >&2
 check "옛 http 판 health" curl -fsS -o /dev/null "http://127.0.0.1:$OLD_PORT/health/db"
 check "되돌린 DB 표식 그대로" test "$(psql_owner 'select v from public.mig_marker')" == "$marker"
 check "되돌린 데이터 파일 표식 그대로" test "$(docker exec "$stack-worker" sha256sum /home/node/.agentwbs/wbs/mig/m.bin 2>/dev/null | cut -d' ' -f1)" == "$data_marker"
