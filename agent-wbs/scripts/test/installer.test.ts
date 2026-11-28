@@ -316,7 +316,7 @@ describe('T-16 설치기 안전장치', () => {
     await writeFile(composeFile, `${await readFile(composeFile, 'utf8')}\n# login_pin 시험 표식\n`);
     execFileSync('git', ['-C', repo2, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'pin compose']);
     const prefix = join(root, 'ppinneed');
-    const run2 = (extra: string[]) => sh('bash', [join(repo2, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', ...extra], baseEnv(state));
+    const run2 = (extra: string[]) => sh('bash', [join(repo2, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', ...extra], baseEnv(state));
     const no = await run2([]);
     expect(no.code).toBe(3);
     expect(no.out).toContain('--ask-login-pin');
