@@ -217,10 +217,10 @@ test.each([lanOrigin, lanOrigin.replace('http:', 'https:')])('M1·L4: LAN %s 기
       body: JSON.stringify({ method: 'pin', pin }) });
     expect(pinLogin.status).toBe(204);
     expect(output).not.toContain(pin);
-    const login = await fetch(`${localOrigin}/api/auth/session`, { method: 'POST', headers: { origin: localOrigin, 'content-type': 'application/json' },
+    const login = await fetch(`${localOrigin}/api/auth/session`, { method: 'POST', headers: { origin: `${new URL(origin).protocol}//127.0.0.1:${String(port)}`, 'content-type': 'application/json' },
       body: JSON.stringify({ method: 'link', token: await issueLoginLink(pool) }) });
     expect(login.status).toBe(204);
-    expect(login.headers.get('set-cookie')).not.toContain('Secure');
+    expect(login.headers.get('set-cookie')?.includes('; Secure')).toBe(origin.startsWith('https:'));
   } finally { child.kill('SIGTERM'); await closed; }
 });
 

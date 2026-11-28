@@ -7,7 +7,8 @@
 #
 # 바꿀 수 있는 값(셸 환경 변수 또는 --env-file). 비밀값은 여기 넣지 않는다.
 #   AWBS_STACK      이름 앞부분. 기본 awbs-prod. 복원 리허설은 다른 값을 써서 운영과 겹치지 않게 한다. -p 값과 같게 둔다.
-#   AWBS_PROD_HOME  비밀 파일·백업을 두는 폴더. 기본 $HOME/.agentwbs/prod (deploy/prod-init.sh가 만든다)
+#   AWBS_PROD_HOME  설치 설정 폴더(<prefix>/agent-wbs/etc): secrets/·tls/가 있다. 기본 $HOME/.agentwbs/prod
+#   AWBS_SECRET_GID 비밀 파일을 읽는 awbs-secret의 숫자 그룹 번호. 필수.
 #   AWBS_WEB_PORT   화면 주소의 포트. 기본 8443. 127.0.0.1에만 연다.
 #   AWBS_DB_NAME    DB 이름. 기본 awbs
 #   AWBS_IMAGE_TAG  이미지 꼬리표. **꼭 정한다(기본값 없음).** 보통 $AWBS_PROD_HOME/deploy.env에 적어 두고 --env-file로 넘긴다.
