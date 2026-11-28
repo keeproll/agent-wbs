@@ -117,8 +117,9 @@ describe('실행할 수 없는 이유(P capReason L6097, 보고값 기반)', () 
     expect(runnerReason(runner({ connection: { online: false } }), 'Claude', 'TASK-0006')).toBe('Runner 연결 끊김 — 재연결 후 실행합니다.');
   });
   it('Agent 준비 실패', () => {
-    const r = runner({ readiness: { items: [{ key: 'codex', status: 'fail', detail: 'codex 로그인 필요', fix: 'codex login 실행' }] } });
-    expect(runnerReason(r, 'Codex', 'T')).toBe('Codex 실행 준비 안 됨 — codex 로그인 필요. codex login 실행');
+    // Runner의 detail·fix 원문(예: spawn … ENOENT)은 쓰지 않고 key별 문구 표(error-copy, Codex 3차 리뷰 2)
+    const r = runner({ readiness: { items: [{ key: 'codex', status: 'fail', detail: 'codex 실행 불가: spawn codex ENOENT', fix: 'codex login 실행' }] } });
+    expect(runnerReason(r, 'Codex', 'T')).toBe('Codex 실행 준비 안 됨 — Codex CLI를 실행하지 못했거나 로그인되어 있지 않습니다. Runner PC에서 `codex --version`·`codex login status`를 확인하세요.');
     expect(runnerReason(r, 'Claude', 'T')).toBe('');
   });
   it('사용량 0%', () => {

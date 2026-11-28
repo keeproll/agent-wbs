@@ -150,7 +150,10 @@ owner 지시(2026-11-28): 「완성된 화면에서 404 PROJECT_NOT_FOUND 같은
   - Telegram 전송 이력 오류는 저장된 코드 머리(`rate_limited:`)만 보고 연결 화면의 문구 표로 바꾼다.
   - 서버 파일 링크(Evidence 원본·데이터 내보내기)는 `shared/ui/FileLink.tsx`로만 만든다. 실패하면 오류 JSON 화면 대신 오류 막대.
   - 모르는 원인은 단정하지 않는다(예: PDF 실패를 시간 초과라고 쓰지 않는다).
-  - 범위 밖(오류 표시가 아닌 서버 상태 설명): Runner 준비 점검 detail·fix, 정합성 점검 detail, CI 다시 실행 불가·자동 재통합 사유(retryBlockedReason 등)는 원본 화면의 값 칸이라 그대로 둔다. 계약에 이유 코드가 없어 바꾸려면 계약 추가가 필요하다.
+  - 서버 문자열로 표를 찾을 때는 `lookup()`(자기 키만)을 쓴다. `__proto__`·`constructor` 같은 값이 와도 일반 안내가 나온다(Codex 3차).
+  - 오류 막대 「고칠 항목」은 서버 path 대신 알려진 칸 이름(`fieldLabel`, 나머지 「입력 항목」), 순환 경로는 `TASK-n` 모양 키만(`taskKeysOf`).
+  - `ExternalRaw`는 컴포넌트 안에서 항상 `maskSecrets`를 거친다. 규칙은 서버 `redactText`와 같고 시험이 같은 입력으로 대조한다.
+  - 상태 설명 칸 판단(Codex 3차 2): **Runner 준비 점검**은 warn·fail detail에 명령 stderr·예외 원문(ENOENT 등)이 붙으므로 key별 문구 표(`readinessText`)로 바꿨다. ok의 버전·로그인 상태와 고정 문장만 만드는 경고(disk 여유, paid_calls)는 그대로. **정합성 점검 detail·CI 다시 실행 불가/자동 재통합 사유**는 서버가 Task 키·개수·고정 문장으로만 만들고 예외 원문·HTTP 상태를 붙이는 경로가 없음을 생성 코드에서 확인(apps/api changes/integrity.ts, ci/decisions.ts, execution/gate.ts)해 그대로 둔다. 이 칸에 원문을 붙이는 서버 변경이 생기면 같은 원칙(구조화 값 → 표)으로 바꾼다.
 - 「을(를)」 대신 받침에 맞는 조사를 붙인다(`withObject`).
 - 시험: `W e2e -- error-copy`(대표 코드 주입 후 화면 글자 검사), `W --filter @awbs/web e2e:api-empty`(빈 DB 첫 화면에 오류 0개, 실제 API).
 

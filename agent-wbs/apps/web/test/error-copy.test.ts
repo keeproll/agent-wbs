@@ -158,3 +158,84 @@ describe('조사 을/를', () => {
     expect(withObject('작업 목록')).toBe('작업 목록을');
   });
 });
+
+/* ---------------- Codex 3차 리뷰 ---------------- */
+import { errorCopy, fieldLabel, lookup, readinessText, taskKeysOf } from '../src/shared/ui/errors.ts';
+import { holdReasonText, issueText } from '../src/features/change/model.ts';
+import { deliveryError } from '../src/features/settings/notify/NotifyTab.tsx';
+import { errorText } from '../src/features/settings/notify/Connection.tsx';
+import { redactText } from '../../api/src/platform/redact.ts';
+
+const PROTO_KEYS = ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf'];
+
+describe('3차 4: 문구 표 조회는 자기 키만(프로토타입 키로 객체·함수가 나오지 않음)', () => {
+  it.each(PROTO_KEYS)('%s', (key) => {
+    const str = (v: unknown) => { expect(typeof v).toBe('string'); return v as string; };
+    expect(lookup({ a: 'x' }, key)).toBeUndefined();
+    str(fieldText({ path: 'title', rule: key }));
+    str(fieldText({ path: key, rule: key }));
+    str(fieldLabel(key));
+    str(errorCopy({ code: key as ApiError['code'], kind: 'validation' }).what);
+    str(errorCopy({ code: key as ApiError['code'], kind: key as ErrorKind }).what);
+    str(readinessText({ key, status: 'fail', detail: 'x' }).result);
+    str(issueText({ code: key }));
+    str(holdReasonText({ code: key, rule: key, message: '' }));
+    str(deliveryError(`${key}:x`));
+    str(errorText(key));
+    const e = new ApiError('validation', 400, 'VALIDATION_FAILED', { error: { code: 'VALIDATION_FAILED', message: '', fix: '', action: '', requestId: '', details: {}, errors: [{ path: key, rule: key, message: '' }] } } as unknown as ErrorBody);
+    str(e.fieldErrors[0]?.message);
+    expect(fieldText({ path: 'title', rule: key })).toBe('이 항목을 확인하세요.');
+  });
+});
+
+describe('3차 1: 필드 경로·의존성 경로의 서버 문자열은 화면에 쓰지 않는다', () => {
+  const S = 'q7-sentinel 오류 PROJECT_NOT_FOUND HTTP 404';
+  it('필드 이름은 알려진 칸만, 나머지는 「입력 항목」', () => {
+    expect(fieldLabel('title')).toBe('제목');
+    expect(fieldLabel('/body/overview.doneCond')).toBe('완료 조건');
+    expect(fieldLabel(S)).toBe('입력 항목');
+    expect(fieldLabel(`ops.0.${S}`)).toBe('입력 항목');
+  });
+  it('의존성 경로는 Task 키 모양만', () => {
+    expect(taskKeysOf(['TASK-0010', S, 'TASK-0011', 7, null])).toEqual(['TASK-0010', 'TASK-0011']);
+    expect(taskKeysOf(S)).toEqual([]);
+  });
+});
+
+describe('3차 2: 준비 점검 warn·fail은 key별 문구 표(원문 ENOENT 등은 화면에 없음)', () => {
+  it('실제 Runner 문장 모양 그대로 넣어도 결과·조치는 표 문구', () => {
+    const r = readinessText({ key: 'claude', status: 'fail', detail: 'Claude Code CLI 실행 불가: spawn /tmp/x ENOENT', fix: '설치하세요' });
+    expect(r).toEqual({ result: 'Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', fix: 'Runner PC에서 `claude --version`·`claude auth status`를 확인하세요.' });
+    expect(readinessText({ key: 'pg', status: 'warn', detail: 'pg_isready를 실행하지 못함: spawn pg_isready ENOENT' }).result).not.toContain('ENOENT');
+    expect(readinessText({ key: 'disk', status: 'fail', detail: '점검 중 오류: EACCES' }).result).toBe('worktree 디스크 여유 공간이 부족합니다.');
+    expect(readinessText({ key: 'unknown_key', status: 'fail', detail: 'ENOENT' }).result).toBe('점검을 통과하지 못했습니다.');
+  });
+  it('정상(ok)의 버전·여유 공간, 고정 문장만 만드는 경고(disk·paid_calls)는 그대로', () => {
+    expect(readinessText({ key: 'claude', status: 'ok', detail: '버전 2.1.3 · 로그인됨' }).result).toBe('버전 2.1.3 · 로그인됨');
+    expect(readinessText({ key: 'disk', status: 'warn', detail: '/home/a 여유 30.0GB', fix: '50GB 이상 확보를 권장합니다.' })).toEqual({ result: '/home/a 여유 30.0GB', fix: '50GB 이상 확보를 권장합니다.' });
+  });
+});
+
+describe('3차 3: 외부 응답 원문 가림은 서버 redactText와 같은 규칙', () => {
+  const REVIEW = [
+    ['{"password":"review-secret"}', 'review-secret'], ['{"api_key":"review-key-123"}', 'review-key-123'],
+    ['password="review alpha beta" failed', 'alpha beta'], ['--password review-cli-secret', 'review-cli-secret'],
+    ['Cookie: session=review-cookie-secret', 'review-cookie-secret'], ['sk-review123456789012345678901', 'sk-review123456789012345678901'],
+  ] as const;
+  it.each(REVIEW)('%s', (text, secret) => { expect(maskSecrets(text)).not.toContain(secret); });
+
+  it('서버가 가리는 값은 화면에서도 가린다(같은 입력 대조)', () => {
+    const corpus = [
+      ...REVIEW.map(([t]) => t), 'Authorization: Bearer abc.def.ghi', 'https://u:p4ss@host/x', 'GET /x?token=abc123&y=1', '/bot123456:AAAAAAAAAAAAAAAAAAAAAAAA/send',
+      'AWBS_SECRET_KEY=zz9', "secret='quoted value'", 'ghp_abcdefghijklmnopqrstuvwxyz0123', '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+      'refresh_token: r-tok-1', 'db_password=pw1 ok', '"x-api-key": "k1"',
+    ];
+    for (const text of corpus) {
+      const server = redactText(text);
+      // 서버가 지운 원문 조각(토큰 단위)은 화면 가림 결과에도 없어야 한다
+      const removed = text.split(/[\s"'=:&?,;{}/]+/).filter((tok) => tok.length >= 3 && !server.includes(tok));
+      const ours = maskSecrets(text);
+      for (const tok of removed) expect(ours, `${text} → ${tok}`).not.toContain(tok);
+    }
+  });
+});

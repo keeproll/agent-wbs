@@ -8,6 +8,7 @@
  */
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { formatDateTime } from '../../shared/format.ts';
+import { readinessText } from '../../shared/ui/errors.ts';
 
 export type ExecAttempt = ResponseOf<'getTaskAttempts'>['items'][number];
 export type ExecVerification = ResponseOf<'getTaskVerifications'>['items'][number];
@@ -175,7 +176,7 @@ export interface RunnerSlice {
 export function runnerReason(runner: RunnerSlice, agent: string, taskKey: string): string {
   if (!runner.connection.online) return 'Runner 연결 끊김 — 재연결 후 실행합니다.';
   const ready = runner.readiness?.items.find((x) => x.key === agent.toLowerCase());
-  if (ready?.status === 'fail') return `${agent} 실행 준비 안 됨 — ${ready.detail}.${ready.fix ? ` ${ready.fix}` : ''}`;
+  if (ready?.status === 'fail') { const r = readinessText(ready); return `${agent} 실행 준비 안 됨 — ${r.result} ${r.fix}`; }
   const usage = runner.usage.find((u) => u.agent === agent);
   if (usage && usage.remainPct <= 0) return `${agent} 사용량 한도 — ${usage.resetAt ? formatDateTime(usage.resetAt) : '리셋 시각 미보고'} 리셋 후 실행합니다.`;
   if (runner.unconfirmedHolds.some((h) => h.taskKey === taskKey)) {

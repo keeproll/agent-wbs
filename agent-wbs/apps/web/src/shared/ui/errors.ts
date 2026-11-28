@@ -17,6 +17,16 @@
  * - 문구 톤은 원본 errFlags(P L6846–6851)·불러오기 실패 카드(P L695–697)와 같다: 「…하지 못했습니다」 + 「…하세요」.
  */
 import type { ApiError, ErrorKind } from '../api/client.ts';
+
+/**
+ * 문구 표 조회. 서버가 준 문자열(코드·rule·key)로 표를 찾을 때는 반드시 이것을 쓴다.
+ * 왜: 일반 객체는 `__proto__`·`constructor`·`toString` 같은 키를 상속해, 모르는 값이 일반 안내 대신
+ * 객체·함수를 돌려줘 React가 그리다 앱 오류 화면이 됐다(Codex 3차 리뷰 4). 자기 키이고 문자열일 때만 돌려준다.
+ */
+export function lookup<T = string>(table: Readonly<Record<string, T>>, key: unknown): T | undefined {
+  if (typeof key !== 'string' || !Object.hasOwn(table, key)) return undefined;
+  return table[key];
+}
 import type { ErrorCode } from '../api/contract.ts';
 
 /** 한 오류의 화면 문구. title: 짧은 원인(오류 막대 제목 뒷부분), what: 무엇이 안 됐는지, todo: 할 수 있는 일 */
@@ -97,7 +107,7 @@ const BY_KIND: Readonly<Record<ErrorKind, ErrorCopy>> = {
 };
 
 export function errorCopy(error: Pick<ApiError, 'code' | 'kind'>): ErrorCopy {
-  return (ERROR_COPY as Partial<Record<string, ErrorCopy>>)[error.code] ?? BY_KIND[error.kind];
+  return lookup<ErrorCopy>(ERROR_COPY, error.code) ?? lookup<ErrorCopy>(BY_KIND, error.kind) ?? ERROR_COPY.INTERNAL;
 }
 
 /**
@@ -117,6 +127,45 @@ export const RESULT_COPY = {
 } as const;
 export function reportResult(target: string, raw: unknown): void {
   console.warn(`[Agent WBS] ${target} 실패`, raw);
+}
+
+/** Task 키 목록(details.path 등). 모양이 맞는 키만, 아니면 빈 목록 — 서버 문자열이 섞이지 않게(Codex 3차 리뷰 1). */
+export function taskKeysOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string' && /^TASK-\d{1,6}$/.test(x)) : [];
+}
+
+/**
+ * Runner 준비 점검 한 줄(설정 → Runner 준비 상태, 작업 실행 「실행할 수 없는 이유」).
+ * Runner는 실패·경고의 detail에 명령 stderr·예외 원문(예: 「spawn … ENOENT」)을 붙인다(agent-runner readiness/checks.ts reason()·runCheck).
+ * 그래서 warn·fail은 key별 문구 표로 결과·조치를 만들고 원문은 콘솔에만 남긴다(Codex 3차 리뷰 2).
+ * ok의 detail(버전·로그인됨·여유 GB)과, 원문을 붙이지 않는 고정 문장만 만드는 경고(disk 여유·paid_calls 정책 설명)는 그대로 보인다.
+ */
+const READINESS_FAIL: Readonly<Record<string, [string, string]>> = {
+  claude: ['Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', 'Runner PC에서 `claude --version`·`claude auth status`를 확인하세요.'],
+  codex: ['Codex CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', 'Runner PC에서 `codex --version`·`codex login status`를 확인하세요.'],
+  git: ['git을 실행하지 못했습니다.', 'Runner PC에 git을 설치하세요.'],
+  node: ['Node.js 버전이 맞지 않거나 실행하지 못했습니다.', '`nvm install`(.nvmrc)로 맞추세요.'],
+  pnpm: ['pnpm을 실행하지 못했습니다.', '`corepack enable`로 pnpm을 준비하세요.'],
+  pg: ['PostgreSQL에 연결하지 못했습니다.', 'DB 컨테이너가 떠 있는지, postgresql-client가 설치됐는지 확인하세요.'],
+  repo: ['작업 저장소에 접근하지 못했습니다.', '저장소 경로와 GitHub 권한을 확인하세요.'],
+  disk: ['worktree 디스크 여유 공간이 부족합니다.', '디스크 공간을 확보하세요.'],
+  subs: ['하위 Agent 정의를 동기화하지 못했습니다.', 'Runner를 다시 시작한 뒤 다시 점검하세요.'],
+  obs: ['CLI 버전의 하위 Agent 관측 검증을 확인하지 못했습니다.', '설정의 실행 조합과 관측 검증 목록을 확인하세요.'],
+  gh: ['GitHub 인증을 확인하지 못했습니다.', 'Runner PC에서 `gh auth status`를 확인하세요.'],
+  lfs: ['git LFS를 실행하지 못했습니다.', 'Runner PC에 git-lfs를 설치하세요.'],
+  reports: ['보고서 저장 공간을 확인하지 못했습니다.', '서버의 보고서 저장 폴더를 확인하세요.'],
+  paid_calls: ['유료 AI 호출 한도를 확인하지 못했습니다.', '설정의 한도를 확인하세요.'],
+  font: ['화면 비교 고정 글꼴을 확인하지 못했습니다.', 'Runner PC에 화면 비교용 글꼴을 설치하세요.'],
+  render: ['화면 비교 렌더러의 네트워크 차단을 확인하지 못했습니다.', 'Runner PC의 렌더러 설정을 확인하세요.'],
+};
+/** 경고여도 detail을 보여도 되는 key(고정 문장·숫자만 만든다는 것을 checks.ts에서 확인) */
+const READINESS_WARN_DETAIL: ReadonlySet<string> = new Set(['disk', 'paid_calls']);
+export function readinessText(item: { key: unknown; status: unknown; detail?: string | null; fix?: string | null }): { result: string; fix: string } {
+  if (item.status === 'ok') return { result: item.detail ?? '', fix: '' };
+  const key = String(item.key);
+  if (item.status === 'warn' && READINESS_WARN_DETAIL.has(key)) return { result: item.detail ?? '', fix: item.fix ?? '' };
+  const [result, fix] = lookup(READINESS_FAIL, key) ?? ['점검을 통과하지 못했습니다.', 'Runner 기록에서 원인을 확인한 뒤 다시 점검하세요.'];
+  return { result, fix };
 }
 
 /** 입력 칸(path:rule)별 안내. path는 마지막 이름만 본다(예: `/body/email` → email). */
@@ -139,7 +188,17 @@ const FIELD_RULE: Readonly<Record<string, string>> = {
 const fieldName = (path: string | undefined) => (path ?? '').split(/[/.]/).filter(Boolean).at(-1) ?? '';
 /** 입력 칸 하나의 화면 문장. 서버의 message는 쓰지 않고 path·rule로만 만든다. */
 export function fieldText(field: { path?: string; rule?: string }): string {
-  return FIELD_COPY[`${fieldName(field.path)}:${field.rule ?? ''}`] ?? FIELD_RULE[field.rule ?? ''] ?? '이 항목을 확인하세요.';
+  return lookup(FIELD_COPY, `${fieldName(field.path)}:${String(field.rule)}`) ?? lookup(FIELD_RULE, field.rule) ?? '이 항목을 확인하세요.';
+}
+
+/** 입력 칸 이름(오류 막대 「고칠 항목」). 서버 path 원문은 쓰지 않고 알려진 칸만 이름으로, 나머지는 「입력 항목」(Codex 3차 리뷰 1). */
+const FIELD_LABEL: Readonly<Record<string, string>> = {
+  title: '제목', url: '저장소 주소', email: '이메일 주소', name: '이름', purpose: '작업 목적', doneCond: '완료 조건',
+  ac: 'Acceptance Criteria', checklist: '체크리스트', outputs: '산출물', driftId: '연결할 불일치', path: '경로',
+  choice: '선택', reason: '이유', host: 'SMTP 서버', port: '포트', from: '보내는 주소', target: '목표일',
+};
+export function fieldLabel(path: unknown): string {
+  return lookup(FIELD_LABEL, fieldName(typeof path === 'string' ? path : '')) ?? '입력 항목';
 }
 
 /** details 안의 키 목록. 모양이 맞는 값만(자유 글이 섞이지 않게) */
@@ -159,7 +218,7 @@ const REASON_FROM_DETAILS: Partial<Record<string, (details: Record<string, unkno
 export function reasonOf(error: ApiError): string {
   if (error.localReason) return error.localReason;
   const details = error.body?.error.details;
-  const make = REASON_FROM_DETAILS[error.code];
+  const make = lookup(REASON_FROM_DETAILS as Readonly<Record<string, (details: Record<string, unknown>) => string>>, error.code);
   return make && details && typeof details === 'object' ? make(details as Record<string, unknown>) : '';
 }
 

@@ -6,6 +6,7 @@
  * (shared/README §8). 그래서 읽을 때만 느슨한 모양(LooseOp)으로 본다.
  */
 import type { HoldReason, Impact, Proposal, ProposalOp, DiffEntry } from './types.ts';
+import { lookup } from '../../shared/ui/errors.ts';
 
 export interface TaskInfo { title: string; status: string }
 
@@ -162,7 +163,8 @@ const RULE: Record<string, string> = {
   revert: '규칙 5 revert', contract: '규칙 7 contract', refactor: '규칙 9 refactor',
   ac_meaning: 'AC 의미 ac_meaning', layer_order: '계층 순서 layer_order', test_included: '테스트 포함 test_included',
 };
-const ruleLabel = (rule: string | number) => RULE[String(rule)] ?? String(rule);
+// 모르는 규칙 값은 원문 대신 일반 이름(서버 문자열을 그대로 쓰지 않기, Codex 3차 리뷰 1·4)
+const ruleLabel = (rule: string | number) => lookup(RULE, String(rule)) ?? '판단 규칙';
 
 /** 보류 코드별 할 일. 서버 message(자유 글)는 쓰지 않는다(error-copy, Codex 재리뷰 2). */
 const HOLD_TODO: Record<string, string> = {
@@ -172,10 +174,10 @@ const HOLD_TODO: Record<string, string> = {
 /** 보류 사유 한 줄: 코드 → 뜻·할 일(표), 구조화 값(taskKey·rule)만 덧붙인다. 코드와 서버 문장은 화면에 쓰지 않는다. 모르는 코드는 「보류」. */
 export function holdReasonText(reason: Pick<HoldReason, 'message'> & { code: string | number; taskKey?: string; rule?: string | number }): string {
   const code = String(reason.code);
-  const parts = [HOLD[code] ?? '보류'];
+  const parts = [lookup(HOLD, code) ?? '보류'];
   if (reason.taskKey) parts.push(reason.taskKey);
   if (reason.rule !== undefined) parts.push(ruleLabel(reason.rule));
-  return `${parts.join(' · ')} — ${HOLD_TODO[code] ?? '변경 제안을 다시 판정하세요.'}`;
+  return `${parts.join(' · ')} — ${lookup(HOLD_TODO, code) ?? '변경 제안을 다시 판정하세요.'}`;
 }
 
 /** 미리보기 문제 코드(ProposalIssueCode, packages/shared proposal/types.ts)별 문구 */
@@ -188,7 +190,7 @@ const ISSUE: Record<string, string> = {
 };
 /** 미리보기 문제 한 줄: 코드 → 표 문구 + 구조화 값(taskKey). 서버 message는 쓰지 않는다. */
 export function issueText(issue: { taskKey?: string | null; code: string | number }): string {
-  return `${issue.taskKey ? `${issue.taskKey} · ` : ''}${ISSUE[String(issue.code)] ?? '이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.'}`;
+  return `${issue.taskKey ? `${issue.taskKey} · ` : ''}${lookup(ISSUE, String(issue.code)) ?? '이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.'}`;
 }
 
 export interface JudgementRow { target: string; rule: string; result: string; met: boolean; agreedBy: string; basis: string; judgedAt: string }

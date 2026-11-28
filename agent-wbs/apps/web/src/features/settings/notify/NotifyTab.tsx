@@ -9,6 +9,7 @@ import { TableScroll } from '../../../shared/ui/TableScroll.tsx';
 import { CardHead, QueryGate, Row, useSettingQuery } from '../ui.tsx';
 import { useSettingForm } from '../useSettingForm.tsx';
 import { Connection, ERRORS } from './Connection.tsx';
+import { lookup } from '../../../shared/ui/errors.ts';
 import './notify.css';
 
 const EVENTS = {
@@ -30,7 +31,7 @@ const LOG_EVENTS: Record<Event | 'serviceDown', string> = { ...Object.fromEntrie
  */
 export function deliveryError(text: string): string {
   const code = /^([a-z_]+):/.exec(text)?.[1];
-  const base = (code && (ERRORS as Record<string, string>)[code]) || (text === '중복 도착 가능' ? '' : '전송 실패');
+  const base = (code ? lookup(ERRORS, code) : undefined) ?? (text === '중복 도착 가능' ? '' : '전송 실패');
   const dup = text.includes('중복 도착 가능') ? '중복 도착 가능 — 같은 메시지가 두 번 도착했을 수 있습니다' : '';
   return [base, dup].filter(Boolean).join(' · ');
 }

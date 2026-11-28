@@ -7,7 +7,7 @@
 import { useRef, useState } from 'react';
 import { ApiError } from '../../../shared/api/client.ts';
 import { useConfirm } from '../../../shared/ui/feedback.tsx';
-import { errorCopy } from '../../../shared/ui/errors.ts';
+import { errorCopy, taskKeysOf } from '../../../shared/ui/errors.ts';
 
 import { useEditSlot } from '../edit-slot.tsx';
 import { DEP_LABEL, statusOf, type TaskDetailData, type TaskSummaryData } from '../labels.ts';
@@ -50,8 +50,9 @@ export function DepsTab({ task: t, tasks, byKey, blocked, onOpenTask }: {
     run: ({ idempotencyKey, updatedAt, payload }) => client.call('addDependency', { params: { taskKey: t.taskKey }, body: { updatedAt, predTaskKey: payload.pred, depType: payload.type }, idempotencyKey }),
     onSuccess: () => { setBlockErr(null); setQ(''); slot.close(); },
     onRejected: (error: ApiError) => {
-      const path = (error.body?.error.details as { path?: string[] } | undefined)?.path;
-      setBlockErr({ t: causeText(error), path: path?.length ? path.join(' → ') : '' });
+      // 순환 경로는 모양을 확인한 Task 키만 잇는다(서버 문자열이 섞이지 않게, Codex 3차 리뷰 1).
+      const path = taskKeysOf((error.body?.error.details as { path?: unknown } | undefined)?.path);
+      setBlockErr({ t: causeText(error), path: path.length ? path.join(' → ') : '' });
     },
     notice: (p) => `선행 관계 ${p.pred} → ${t.taskKey}를 추가했습니다.`,
   });

@@ -24,12 +24,17 @@ export const STATUS_PATTERN = /(?<![\d.,])(?:400|401|403|404|409|422|429|500|502
 /**
  * 화면 글자(외부 응답 원문 줄 제외)를 읽는다. 외부 응답 원문(ExternalRaw, data-external-raw)은 원본에 자리가 있는 외부 시스템 문구라
  * 이 검사의 대상이 아니다 — 대신 우리 문구에 원문이 섞이지 않는지 따로 본다(error-copy.spec).
+ * **DOM 영역으로 뺀다**: 그 요소들만 잠깐 숨기고 innerText를 읽는다. 같은 글자가 다른 곳(우리 문구)에 있으면 그대로 남아 걸린다.
+ * (이전에는 원문 글자를 화면 전체에서 지워, 우리 문구에 같은 코드가 있어도 거짓 통과했다 — Codex 3차 리뷰 5)
  */
 export async function screenText(target: Page | Locator): Promise<string> {
   const root = 'goto' in target ? target.locator('body') : target;
-  let text = await root.innerText();
-  for (const raw of await root.locator('[data-external-raw]').allInnerTexts()) text = text.split(raw).join(' ');
-  return text;
+  return root.evaluate((el) => {
+    const raws = [...el.querySelectorAll<HTMLElement>('[data-external-raw]')];
+    const saved = raws.map((r) => r.style.display);
+    raws.forEach((r) => { r.style.display = 'none'; });
+    try { return (el as HTMLElement).innerText; } finally { raws.forEach((r, n) => { r.style.display = saved[n] ?? ''; }); }
+  });
 }
 
 export async function expectNoErrorCodes(target: Page | Locator, label = ''): Promise<void> {

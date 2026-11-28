@@ -24,7 +24,7 @@ import { githubOk } from './githubOk.ts';
 import { CardHead, QueryGate, Row, Seg, useSettingQuery } from './ui.tsx';
 import { DirtyContext, useSettingForm } from './useSettingForm.tsx';
 import { LINK } from '../../shared/links.ts';
-import { RESULT_COPY } from '../../shared/ui/errors.ts';
+import { readinessText, RESULT_COPY } from '../../shared/ui/errors.ts';
 
 type RunnerState = ResponseOf<'getRunnerState'>;
 const at = (value: string | null | undefined) => (value ? formatDateTime(value) : '—');
@@ -274,13 +274,14 @@ function ReadinessCard({ runner }: { runner: ReturnType<typeof useApiQuery<'getR
           <div className="gtb" style={{ margin: 0 }}>
             <div className="gtr h" style={{ gridTemplateColumns: '180px 70px minmax(160px,1fr) minmax(200px,1.4fr)', minWidth: 0 }}><span className="gc">항목</span><span className="gc">상태</span><span className="gc">결과</span><span className="gc">조치</span></div>
             {items.map((item) => {
+              const shown = readinessText(item);
               const st = READINESS_STATUS[String(item.status)] ?? { label: String(item.status), cls: 'sc sc-none' };
               return (
                 <div key={String(item.key)} className="gtr" style={{ gridTemplateColumns: '180px 70px minmax(160px,1fr) minmax(200px,1.4fr)', minWidth: 0 }}>
                   <span className="gc">{READINESS_LABEL[String(item.key)] ?? String(item.key)}</span>
                   <span className="gc"><span className={st.cls}>{st.label}</span></span>
-                  <span className="gc mono" style={item.key === 'paid_calls' ? { whiteSpace: 'pre-wrap' } : undefined}>{item.detail}</span>
-                  <span className="gc">{item.fix ?? ''}</span>
+                  <span className="gc mono" style={item.key === 'paid_calls' ? { whiteSpace: 'pre-wrap' } : undefined}>{shown.result}</span>
+                  <span className="gc">{shown.fix}</span>
                 </div>
               );
             })}

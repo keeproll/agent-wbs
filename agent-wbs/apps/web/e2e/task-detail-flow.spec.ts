@@ -24,10 +24,10 @@ test('UAT-APPROVE-01 명세 미완료면 요청 거부(고칠 항목), 채우면
   const err = page.getByRole('alert');
   await expect(err).toContainText('서버 검증 실패');
   const fix = err.getByRole('list', { name: '고칠 항목' });
-  await expect(fix).toContainText('overview.doneCond — 완료 조건이 필요합니다.');
-  await expect(fix).toContainText('ac — Acceptance Criteria가 1개 이상 필요합니다.');
-  await expect(fix).toContainText('checklist — 체크리스트가 1개 이상 필요합니다.');
-  await expect(fix).toContainText('outputs — 필수 산출물이 1개 이상 필요합니다.');
+  await expect(fix).toContainText('완료 조건 — 완료 조건이 필요합니다.');
+  await expect(fix).toContainText('Acceptance Criteria — Acceptance Criteria가 1개 이상 필요합니다.');
+  await expect(fix).toContainText('체크리스트 — 체크리스트가 1개 이상 필요합니다.');
+  await expect(fix).toContainText('산출물 — 필수 산출물이 1개 이상 필요합니다.');
   await expect(page.locator('.summary .st')).toHaveText('계획 중');
 
   Object.assign(s.tasks.get('TASK-0009'), {

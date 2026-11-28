@@ -11,7 +11,7 @@ import type { ErrorCode } from '../src/shared/api/contract.ts';
 import { errorBody, fakeApi, json, NO_PROJECT } from './support/fake-api.ts';
 import { expectNoErrorCodes, screenText } from './support/no-error-codes.ts';
 import { fillPin } from './support/pin.ts';
-import { settingsApi } from './support/settings-fixtures.ts';
+import { RUNNER_FULL, settingsApi } from './support/settings-fixtures.ts';
 import { GITHUB_OK, REPO_OK } from './support/project-fixtures.ts';
 import { mountTasks, newStore } from './support/task-api.ts';
 
@@ -130,7 +130,7 @@ test('리뷰 1: 입력 칸 오류에 섞인 코드·상태 숫자는 화면에 �
   await page.getByLabel('제목').fill(' ');
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const bar = page.locator('.errbar');
-  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 제목을 입력하세요.');
+  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('제목 — 제목을 입력하세요.');
   await expect(page.locator('#sb-title-err')).toHaveText('제목을 입력하세요.');
   await expectNoErrorCodes(page, '입력 칸 오류');
 });
@@ -293,4 +293,95 @@ test('일반화: 서버가 어떤 문자열을 보내도(오류 본문 모든 �
       await expect(page.locator('body')).not.toContainText('Xx_Yy9');
     });
   }
+});
+
+/* ---------------- Codex 3차 리뷰 1~5 ---------------- */
+
+const Q7 = 'q7-sentinel 오류 PROJECT_NOT_FOUND HTTP 404';
+
+test('3차 1-A: 필드 path에 든 서버 문자열은 오류 막대에 나오지 않고 「입력 항목」으로', async ({ page }) => {
+  const api = await fakeApi(page);
+  api.on('GET /api/tasks/TASK-0001', (route) => json(route, 200, { taskKey: 'TASK-0001', title: '원래 제목', updatedAt: '2026-11-26T01:00:00.000000Z' }));
+  api.on('PATCH /api/tasks/TASK-0001', (route) => json(route, 400, errorBody('VALIDATION_FAILED', { message: Q7, fix: Q7, errors: [{ path: Q7, rule: 'required', message: Q7 }, { path: 'title', rule: 'required', message: Q7 }] })));
+  await page.goto('/_states');
+  await page.getByRole('button', { name: '편집' }).click();
+  await page.getByLabel('제목').fill('새 제목');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  const list = page.locator('.errbar').getByRole('list', { name: '고칠 항목' });
+  await expect(list).toContainText('입력 항목 — 값을 입력하세요.');
+  await expect(list).toContainText('제목 — 제목을 입력하세요.');
+  await expect(page.locator('body')).not.toContainText('q7-sentinel');
+  await expectNoErrorCodes(page, '필드 path');
+});
+
+test('3차 1-B: 순환 경로의 서버 문자열은 「저장 차단」에 나오지 않고 Task 키만 잇는다', async ({ page }) => {
+  const api = await fakeApi(page);
+  mountTasks(api, newStore());
+  await page.goto('/wbs/TASK-0010?tab=deps');
+  await expect(page.getByRole('heading', { level: 2 })).toBeVisible();
+  api.on('POST /api/tasks/TASK-0010/dependencies', (route) => json(route, 409, errorBody('DEPENDENCY_CYCLE', { message: Q7, fix: Q7, details: { path: ['TASK-0010', Q7, 'TASK-0011'] } })));
+  await page.getByRole('button', { name: '+ 선행 Task 추가' }).click();
+  await page.getByRole('searchbox', { name: '선행 Task 검색' }).fill('TASK-0011');
+  await page.getByRole('listitem').filter({ hasText: 'TASK-0011' }).click();
+  const block = page.locator('.addbox').getByRole('alert');
+  await expect(block).toContainText('TASK-0010 → TASK-0011');
+  await expect(page.locator('body')).not.toContainText('q7-sentinel');
+  await expectNoErrorCodes(page, '순환 경로');
+});
+
+test('3차 2: 실제 Runner 준비 점검 문장(spawn … ENOENT)은 표 문구로, 원문은 화면에 없다', async ({ page }) => {
+  const api = await fakeApi(page);
+  settingsApi(api, {
+    ...RUNNER_FULL,
+    readiness: { at: '2026-11-03T10:58:00.000Z', items: [
+      { key: 'claude', status: 'fail', detail: 'Claude Code CLI 실행 불가: spawn /tmp/error-copy-review-missing-tool ENOENT', fix: 'Claude Code CLI를 설치하세요.' },
+      { key: 'pg', status: 'warn', detail: 'pg_isready를 실행하지 못함: spawn pg_isready ENOENT', fix: 'postgresql-client를 설치하세요.' },
+      { key: 'git', status: 'ok', detail: 'git 2.47.0', fix: null },
+    ] },
+  } as typeof RUNNER_FULL);
+  await page.goto('/settings/runner');
+  const table = page.getByRole('region', { name: 'Runner 준비 상태', exact: true });
+  await expect(table).toContainText('Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.');
+  await expect(table).toContainText('PostgreSQL에 연결하지 못했습니다.');
+  await expect(table).toContainText('git 2.47.0');
+  await expect(page.locator('body')).not.toContainText('ENOENT');
+  await expectNoErrorCodes(page, '준비 점검');
+});
+
+test('3차 3: 외부 응답 원문 줄은 컴포넌트 안에서 비밀을 가린다(JSON·인용·CLI 인자·Cookie·토큰)', async ({ page }) => {
+  const api = await fakeApi(page);
+  settingsApi(api);
+  const raw = 'SMTP 연결 실패 {"password":"review-secret"} --password review-cli-secret Cookie: session=review-cookie-secret';
+  api.on('GET /api/settings/mail/smtp', (r) => json(r, 200, { host: 'smtp.invalid', port: 587, sec: 'starttls', from: 'wbs@example.com', user: 'u', pwSet: true, updatedAt: '2026-11-27T00:00:00.000000Z', check: { ok: false, checkedAt: '2026-11-27T00:00:00.000000Z', error: raw } }));
+  api.on('GET /api/settings/mail/recipients', (r) => json(r, 200, { items: [] }));
+  api.on('GET /api/mail/log', (r) => json(r, 200, { items: [], nextCursor: null }));
+  api.on('GET /api/reports', (r) => json(r, 200, { items: [], nextCursor: null }));
+  await page.goto('/settings/report');
+  await expect(page.locator('[data-external-raw]').first()).toContainText('SMTP 연결 실패');
+  for (const secret of ['review-secret', 'review-cli-secret', 'review-cookie-secret']) await expect(page.locator('body')).not.toContainText(secret);
+});
+
+test('3차 4: 모르는 규칙 이름(__proto__·constructor)이 와도 앱 오류 화면이 아니라 일반 안내', async ({ page }) => {
+  const api = await fakeApi(page);
+  api.on('GET /api/tasks/TASK-0001', (route) => json(route, 200, { taskKey: 'TASK-0001', title: '원래 제목', updatedAt: '2026-11-26T01:00:00.000000Z' }));
+  api.on('PATCH /api/tasks/TASK-0001', (route) => json(route, 400, errorBody('VALIDATION_FAILED', { errors: [{ path: 'title', rule: '__proto__', message: 'x' }, { path: '__proto__', rule: 'constructor', message: 'x' }] })));
+  await page.goto('/_states');
+  await page.getByRole('button', { name: '편집' }).click();
+  await page.getByLabel('제목').fill('새 제목');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  const list = page.locator('.errbar').getByRole('list', { name: '고칠 항목' });
+  await expect(list).toContainText('제목 — 이 항목을 확인하세요.');
+  await expect(list).toContainText('입력 항목 — 이 항목을 확인하세요.');
+  await expect(page.getByText('Unexpected Application Error')).toHaveCount(0);
+});
+
+test('3차 5: 검사기는 외부 원문 DOM만 빼고, 같은 코드가 우리 문구에 있으면 잡는다', async ({ page }) => {
+  await page.setContent('<body><div id="ours">PROJECT_NOT_FOUND 실패 HTTP 404.</div><span data-external-raw>PROJECT_NOT_FOUND 실패 HTTP 404.</span></body>');
+  const text = await screenText(page);
+  expect(text).toContain('PROJECT_NOT_FOUND');
+  expect(text.match(/PROJECT_NOT_FOUND/g)?.length).toBe(1);
+  await page.setContent('<body><div>정상 안내</div><span data-external-raw>PROJECT_NOT_FOUND</span></body>');
+  expect(await screenText(page)).not.toContain('PROJECT_NOT_FOUND');
+  // 외부 원문 요소는 검사 뒤 다시 보인다
+  await expect(page.locator('[data-external-raw]')).toBeVisible();
 });
