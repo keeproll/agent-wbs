@@ -15,9 +15,10 @@
 #   --web-port=<포트>          기본 8443(O-1)
 #   --stack=<이름>             compose project 이름. 기본 awbs-prod(바꾸지 않는다. 시험·리허설 전용)
 #   --image-tag=<꼬리표>        이미 있는 이미지를 쓰고 빌드하지 않는다(판 이름도 이 꼬리표)
-#   --login-pin-file=<파일>    owner 로그인 PIN(숫자 6자리) 파일을 etc/secrets/login-pin 으로 복사한다(값은 출력하지 않음)
-#   --ask-login-pin           PIN을 화면에 보이지 않게 두 번 입력받아 etc/secrets/login-pin 에 둔다
-#                             ※ PIN 로그인 인터페이스(서버 쪽 파일 이름·compose secret)는 아직 확정 전이다. 확정되면 그 이름에 맞춘다
+#   --ask-login-pin           owner 로그인 PIN을 화면에 보이지 않게 두 번 입력받아 etc/secrets/login-pin 에 둔다
+#   --login-pin-file=<파일>    PIN 파일을 etc/secrets/login-pin 으로 복사한다(입력 대신. 값은 출력하지 않음)
+#                             PIN 계약: docs/ops/pin-only-interface.md — 숫자 6자리, 쉬운 번호 거부, API 실행 계정(uid 1000) 소유 0600.
+#                             설치하는 compose가 login_pin을 쓰면 처음 설치 때 둘 중 하나가 꼭 있어야 한다. 이미 있으면 바꾸지 않는다
 #
 # 규칙(설계 2.6 공통 원칙)
 #   - etc/ 아래 파일은 없을 때만 만든다. 비밀 값은 읽어 보이지 않고 권한·형식만 확인한다.
@@ -186,7 +187,13 @@ fi
 installed=0; [[ -e "$ENV_FILE" ]] && installed=1
 current_rel=""; [[ -L "$P/current" ]] && current_rel="$(basename "$(readlink "$P/current")")"
 upgrade=0; ((installed)) && [[ -n "$current_rel" && "$current_rel" != "$tag" ]] && upgrade=1
-say "  상태: $( ((installed)) && echo "이미 설치됨(지금 판 ${current_rel:-없음})" || echo '처음 설치')$( ((upgrade)) && echo " → 업그레이드 $tag")"
+# 적용 대기 표식: 업그레이드에서 current를 바꾼 뒤 reload·health 확인까지 끝나야 지운다.
+# 왜: 링크만 보고 「이미 이 판」이라고 판단하면, reload가 실패한 뒤 다시 실행했을 때 적용을 건너뛰고 성공으로 끝난다.
+pending_file="$P/var/apply-pending" pending=0 pending_from=""
+if [[ -r "$pending_file" ]] && [[ "$(sed -n 's/^to=//p' "$pending_file")" == "$tag" && "$current_rel" == "$tag" ]]; then
+  pending=1; pending_from="$(sed -n 's/^from=//p' "$pending_file")"
+fi
+say "  상태: $( ((installed)) && echo "이미 설치됨(지금 판 ${current_rel:-없음})" || echo '처음 설치')$( ((upgrade)) && echo " → 업그레이드 $tag")$( ((pending)) && echo " — 지난 실행의 적용($pending_from → $tag)이 끝나지 않아 reload·health 확인을 다시 함")"
 
 # 비밀: 이미 있으면 그대로. 없으면 가져오기(세 파일 모두, 형식 맞아야 함) 또는 새로 만들기.
 secret_files=(db-password db-app-password secret-key)
@@ -263,14 +270,31 @@ if ((upgrade)) && [[ -n "$commit" ]]; then
 fi
 
 # owner 로그인 PIN(선택). 이미 있으면 그대로 둔다. 값은 읽어 형식(숫자 6자리)만 보고 출력하지 않는다.
-pin_ok() { local v; v="$(cat "$1")"; [[ "$v" =~ ^[0-9]{6}$ ]]; }
+# PIN 규칙은 서버(apps/api/src/platform/login-pin.ts validateLoginPin)와 같다. 서버가 거부할 PIN을 설치하지 않는다.
+pin_strong() { # $1 PIN → 0이면 받을 수 있음. 값은 출력하지 않는다.
+  local p="$1" a
+  [[ "$p" =~ ^[0-9]{6}$ ]] || return 1
+  a="${p:0:1}"; [[ "$p" == "$a$a$a$a$a$a" ]] && return 1
+  [[ "$p" == "${p:0:2}${p:0:2}${p:0:2}" || "$p" == "${p:0:3}${p:0:3}" ]] && return 1
+  [[ "012345678901234" == *"$p"* || "987654321098765" == *"$p"* ]] && return 1
+  case "$p" in 121212|112233|123123|123321|654321) return 1 ;; esac
+  return 0
+}
+pin_file_ok() { local v; v="$(cat "$1")"; pin_strong "$v"; }
+# API 실행 계정: 앱 이미지의 node(uid 1000). PIN 파일은 이 계정 소유 0600이어야 API가 읽는다(PIN 계약).
+API_UID="${AWBS_TEST_API_UID:-1000}"
+((test_mode)) && API_UID="$(id -u "$OWNER")"
+needs_pin=0
+if [[ -n "$commit" ]] && as_user git -C "$repo" show HEAD:agent-wbs/deploy/compose.prod.yaml 2>/dev/null | grep -q 'login_pin'; then needs_pin=1; fi
 if [[ -e "$P/etc/secrets/login-pin" ]]; then
-  [[ -n "$pin_file" || $ask_pin == 1 ]] && ok "로그인 PIN 이미 있음(그대로 둠, 바꾸지 않음)"
+  ok "로그인 PIN 이미 있음(그대로 둠, 바꾸지 않음. 바꾸려면 파일을 직접 교체한 뒤 서비스 restart)"
 elif [[ -n "$pin_file" ]]; then
-  if [[ -r "$pin_file" ]] && pin_ok "$pin_file"; then ok "로그인 PIN 파일 형식(숫자 6자리)"; else fail "로그인 PIN 파일이 없거나 숫자 6자리가 아닙니다: $pin_file (값은 보이지 않음)"; fi
-fi
-if ((ask_pin)) && [[ ! -e "$P/etc/secrets/login-pin" && $dry_run == 0 ]]; then
-  [[ -t 0 ]] || fail "--ask-login-pin 은 터미널에서만 쓸 수 있습니다(파일은 --login-pin-file)"
+  if [[ -r "$pin_file" ]] && pin_file_ok "$pin_file"; then ok "로그인 PIN 파일 형식(숫자 6자리, 쉬운 번호 아님)"
+  else fail "로그인 PIN 파일이 없거나, 숫자 6자리가 아니거나, 쉬운 번호(반복·연속)입니다: $pin_file (값은 보이지 않음)"; fi
+elif ((ask_pin)); then
+  ((dry_run)) || [[ -t 0 ]] || fail "--ask-login-pin 은 터미널에서만 쓸 수 있습니다(파일은 --login-pin-file)"
+elif ((needs_pin)); then
+  fail "이 판의 서버는 owner 로그인 PIN이 있어야 시작합니다. --ask-login-pin(화면에 보이지 않게 입력) 또는 --login-pin-file=<파일>을 붙이세요."
 fi
 
 if ((${#fails[@]})); then
@@ -305,29 +329,47 @@ mkdir_mode "$P" "$OWNER:$OWNER_GROUP" 755
 for d in bin share releases etc; do mkdir_mode "$P/$d" "$OWNER:$OWNER_GROUP" 755; done
 mkdir_mode "$P/var" "$OWNER:$OWNER_GROUP" 700
 mkdir_mode "$P/var/backups" "$OWNER:$OWNER_GROUP" 700
-mkdir_mode "$P/etc/secrets" "$OWNER:$SECRET_GROUP" 750
-mkdir_mode "$P/etc/tls" "$OWNER:$SECRET_GROUP" 750
+# 비밀·인증서 폴더는 이미 있을 때만 권한을 맞춘다. 새로 만들 때는 아래 3·4단계가 준비 폴더에 다 만든 뒤 이름을 바꿔 넣는다.
+((have_secrets)) && mkdir_mode "$P/etc/secrets" "$OWNER:$SECRET_GROUP" 750
+((have_tls)) && mkdir_mode "$P/etc/tls" "$OWNER:$SECRET_GROUP" 750
+# 지난 실행이 중간에 멈춰 남긴 준비 폴더(이 설치기가 만든 이름)만 지운다.
+rm -rf "$P/etc/.secrets.new."* "$P/etc/.tls.new."*
 
 say "3. 비밀(etc/secrets) — 있으면 덮어쓰지 않는다"
-put_file() { # $1 원본 $2 대상 $3 그룹 $4 권한. 임시 파일 → mv(이미 있으면 거부)
-  install -o "$OWNER" -g "$3" -m "$4" "$1" "$2.new.$$"
-  mv -n "$2.new.$$" "$2"; [[ ! -e "$2.new.$$" ]] || { rm -f "$2.new.$$"; die "이미 생긴 파일이 있어 멈춤: $2"; }
+# 묶음 넣기: 준비 폴더에 파일을 모두 쓰고 확인한 뒤 폴더 이름을 한 번에 바꾼다. 중간에 실패하면 준비 폴더만 지우고 끝난다
+# (일부만 들어간 폴더가 남지 않으므로 고친 뒤 같은 명령으로 다시 할 수 있다).
+put_set() { # $1 대상 폴더, $2 준비 폴더(파일이 다 들어 있음)
+  if ! mv -T "$2" "$1"; then rm -rf "$2"; die "$1 넣기 실패. 아무것도 남기지 않았습니다. 원인을 고친 뒤 같은 명령으로 다시 실행하세요."; fi
 }
+new_stage() { # $1 이름 → 준비 폴더 경로
+  local d="$P/etc/.$1.new.$$"
+  install -d -o "$OWNER" -g "$SECRET_GROUP" -m 0750 "$d" || die "준비 폴더를 만들 수 없습니다: $d"
+  echo "$d"
+}
+stage_fail() { rm -rf "$1"; die "$2. 아무것도 남기지 않았습니다. 원인을 고친 뒤 같은 명령으로 다시 실행하세요."; }
 if ((have_secrets)); then
   for f in "${secret_files[@]}"; do kept "etc/secrets/$f (값은 보지 않음)"; done
 elif [[ -n "$import_dir" ]]; then
+  st="$(new_stage secrets)"
   for f in "${secret_files[@]}"; do
-    put_file "$import_dir/secrets/$f" "$P/etc/secrets/$f" "$SECRET_GROUP" 0640
-    cmp -s "$import_dir/secrets/$f" "$P/etc/secrets/$f" || die "복사한 비밀이 원본과 다릅니다: $f"
-    changed "etc/secrets/$f ← 옛 파일 복사(원본과 같음, 옛 파일은 그대로 둠)"
+    install -o "$OWNER" -g "$SECRET_GROUP" -m 0640 "$import_dir/secrets/$f" "$st/$f" || stage_fail "$st" "비밀 복사 실패: $f"
+    cmp -s "$import_dir/secrets/$f" "$st/$f" || stage_fail "$st" "복사한 비밀이 원본과 다릅니다: $f"
   done
+  put_set "$P/etc/secrets" "$st"
+  for f in "${secret_files[@]}"; do changed "etc/secrets/$f ← 옛 파일 복사(원본과 같음, 옛 파일은 그대로 둠)"; done
 else
+  st="$(new_stage secrets)"
   gen="$(mktemp -d)"
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$gen/db-password"
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$gen/db-app-password"
   od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$gen/secret-key"
-  for f in "${secret_files[@]}"; do echo >> "$gen/$f"; put_file "$gen/$f" "$P/etc/secrets/$f" "$SECRET_GROUP" 0640; changed "etc/secrets/$f (새로 만듦)"; done
+  for f in "${secret_files[@]}"; do
+    echo >> "$gen/$f"
+    install -o "$OWNER" -g "$SECRET_GROUP" -m 0640 "$gen/$f" "$st/$f" || { rm -rf "$gen"; stage_fail "$st" "비밀 쓰기 실패: $f"; }
+  done
   rm -rf "$gen"
+  put_set "$P/etc/secrets" "$st"
+  for f in "${secret_files[@]}"; do changed "etc/secrets/$f (새로 만듦)"; done
   say "  주의: etc/secrets/secret-key를 잃으면 DB에 암호화한 토큰을 다시 열 수 없습니다. 따로 한 벌 보관하세요(operations §3.2)."
 fi
 
@@ -337,21 +379,32 @@ if [[ ! -e "$P/etc/secrets/login-pin" ]] && [[ -n "$pin_file" || $ask_pin == 1 ]
   else
     read -rs -p "owner 로그인 PIN(숫자 6자리, 화면에 보이지 않음): " p1; echo
     read -rs -p "한 번 더: " p2; echo
-    [[ "$p1" == "$p2" && "$p1" =~ ^[0-9]{6}$ ]] || { unset p1 p2; rm -f "$pin_tmp"; die "PIN이 서로 다르거나 숫자 6자리가 아닙니다. 다시 실행하세요."; }
+    if [[ "$p1" != "$p2" ]] || ! pin_strong "$p1"; then
+      unset p1 p2; rm -f "$pin_tmp"; die "PIN이 서로 다르거나, 숫자 6자리가 아니거나, 쉬운 번호(반복·연속)입니다. 다시 실행하세요."
+    fi
     printf '%s\n' "$p1" > "$pin_tmp"; unset p1 p2
   fi
-  put_file "$pin_tmp" "$P/etc/secrets/login-pin" "$SECRET_GROUP" 0640; rm -f "$pin_tmp"
-  changed "etc/secrets/login-pin (값은 출력하지 않음)"
+  # 마지막 줄바꿈 하나만 허용(계약). 파일 그대로 넣되 크기 7바이트 이하인지 본다.
+  (( $(stat -c %s "$pin_tmp") <= 7 )) || { rm -f "$pin_tmp"; die "PIN 파일에는 숫자 6자리와 줄바꿈 하나만 넣으세요."; }
+  install -o "$API_UID" -g "$OWNER_GROUP" -m 0600 "$pin_tmp" "$P/etc/secrets/.login-pin.new.$$" || { rm -f "$pin_tmp" "$P/etc/secrets/.login-pin.new.$$"; die "PIN 파일 쓰기 실패"; }
+  rm -f "$pin_tmp"
+  mv -n "$P/etc/secrets/.login-pin.new.$$" "$P/etc/secrets/login-pin"
+  [[ ! -e "$P/etc/secrets/.login-pin.new.$$" ]] || { rm -f "$P/etc/secrets/.login-pin.new.$$"; die "이미 생긴 PIN 파일이 있어 멈춤"; }
+  changed "etc/secrets/login-pin (API 실행 계정 uid $API_UID 소유 0600, 값은 출력하지 않음)"
 fi
 
 say "4. 인증서(etc/tls, share/ca.crt) — 있으면 덮어쓰지 않는다. CA 키는 복사하지 않는다"
 if ((have_tls)); then
   for f in "${tls_files[@]}"; do kept "etc/tls/$f"; done
 else
+  st="$(new_stage tls)"
   for f in "${tls_files[@]}"; do
     m=0644; [[ "$f" == *.key ]] && m=0640
-    put_file "$tls_from/$f" "$P/etc/tls/$f" "$SECRET_GROUP" "$m"; changed "etc/tls/$f"
+    install -o "$OWNER" -g "$SECRET_GROUP" -m "$m" "$tls_from/$f" "$st/$f" || stage_fail "$st" "인증서 복사 실패: $f"
   done
+  out="$(bash "$kit/agent-wbs" check-tls-dir "$st" 2>&1)" || { printf '%s\n' "$out" | sed 's/^/       /'; stage_fail "$st" "복사한 인증서 묶음 점검 실패"; }
+  put_set "$P/etc/tls" "$st"
+  for f in "${tls_files[@]}"; do changed "etc/tls/$f"; done
 fi
 if [[ -e "$P/share/ca.crt" ]] && cmp -s "$P/share/ca.crt" "$P/etc/tls/ca.crt"; then kept "share/ca.crt"
 else
@@ -431,6 +484,11 @@ for f in agent-wbs uninstall.sh; do
 done
 
 say "10. 지금 판(current)"
+if ((upgrade)) && [[ "$mode" != prepare ]]; then
+  # current를 바꾸기 전에 「적용 대기」를 남긴다. 12단계(reload·health)가 성공해야 지운다.
+  printf 'from=%s\nto=%s\n' "$current_rel" "$tag" > "$pending_file.new" && mv -f "$pending_file.new" "$pending_file" ||
+    die "적용 대기 표식을 쓸 수 없습니다: $pending_file (current는 그대로 $current_rel)"
+fi
 if [[ "$current_rel" == "$tag" ]]; then kept "current → releases/$tag"
 elif [[ "$mode" == prepare && -n "$current_rel" ]]; then say "  준비 단계: current는 그대로($current_rel)"
 else ln -sfn "releases/$tag" "$P/current.tmp" && mv -T "$P/current.tmp" "$P/current"; changed "current → releases/$tag (전: ${current_rel:-없음})"; fi
@@ -464,7 +522,9 @@ else
     if [[ -e "$SYSTEMD_DIR/$u" ]] && cmp -s "$units/$u" "$SYSTEMD_DIR/$u"; then kept "$SYSTEMD_DIR/$u"
     else install -m 0644 "$units/$u" "$SYSTEMD_DIR/.$u.new" && mv -f "$SYSTEMD_DIR/.$u.new" "$SYSTEMD_DIR/$u"; changed "$SYSTEMD_DIR/$u"; reload_needed=1; fi
   done
-  ((reload_needed)) && systemctl daemon-reload
+  # 서비스 파일 내용이 같아도 늘 다시 읽힌다. 왜: 지난 실행이 파일만 쓰고 daemon-reload 전에 멈췄다면 내용 비교로는 알 수 없다.
+  systemctl daemon-reload || die "systemctl daemon-reload 실패. 원인을 고친 뒤 같은 명령으로 다시 실행하세요."
+  ((reload_needed)) || true
   if systemctl is-enabled --quiet agent-wbs.service 2>/dev/null; then kept "agent-wbs.service enable"
   else systemctl enable agent-wbs.service; changed "agent-wbs.service enable(부팅 때 자동 시작, 지금 시작은 안 함)"; fi
   if systemctl is-enabled --quiet agent-wbs-certcheck.timer 2>/dev/null; then kept "agent-wbs-certcheck.timer enable"
@@ -472,15 +532,19 @@ else
 fi
 rm -rf "$units"
 
-if ((upgrade)) && [[ "$mode" != prepare ]]; then
+if ((upgrade || pending)) && [[ "$mode" != prepare ]]; then
   say "12. 새 판 적용"
+  back="$current_rel"; ((pending)) && back="$pending_from"
+  hint="고친 뒤 같은 명령으로 다시 실행하면 적용(reload·health)을 다시 합니다. 되돌리기: sudo $P/bin/agent-wbs use $back"
   if systemctl is-active --quiet agent-wbs.service; then
-    systemctl reload agent-wbs.service || die "reload 실패. 되돌리기: sudo $P/bin/agent-wbs use $current_rel"
+    systemctl reload agent-wbs.service || die "reload 실패. $hint"
     if curl -fsS --max-time 15 --cacert "$P/share/ca.crt" -o /dev/null "https://127.0.0.1:$web_port/health/db"; then ok "https://127.0.0.1:$web_port/health/db 정상"
-    else die "health 확인 실패. 되돌리기: sudo $P/bin/agent-wbs use $current_rel"; fi
+    else die "health 확인 실패. $hint"; fi
+    changed "새 판 적용(reload·health 확인)"
   else
-    say "  서비스가 꺼져 있습니다. 다음 start 때 새 판으로 뜹니다."
+    say "  서비스가 꺼져 있습니다. 다음 start 때 새 판으로 뜹니다(시작 전 preflight가 다시 점검)."
   fi
+  rm -f "$pending_file"
 fi
 
 say ""

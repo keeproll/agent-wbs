@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 시험용 실패 주입: 마지막 인자(대상)가 FAKE_FAIL_MV_MATCH의 글자를 포함하는 「첫 번째」 호출만 실패한다(되돌리기의 같은 대상 mv는 통과).
+# 몇 번째를 실패시킬지는 FAKE_FAIL_MV_NTH(기본 1). 횟수는 $FAKE_STATE/count-mv 에 적는다. 없으면 진짜 mv.
+dest="${*: -1}"
+if [[ -n "${FAKE_FAIL_MV_MATCH:-}" && "$dest" == *"$FAKE_FAIL_MV_MATCH"* ]]; then
+  f="${FAKE_STATE:-/tmp}/count-mv"; n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
+  if [[ "$n" == "${FAKE_FAIL_MV_NTH:-1}" ]]; then echo "주입한 mv 실패: $dest" >&2; exit 1; fi
+fi
+exec /usr/bin/mv "$@"

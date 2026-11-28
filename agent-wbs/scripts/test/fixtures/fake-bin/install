@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 시험용 실패 주입: FAKE_FAIL_INSTALL_MATCH의 글자를 포함한 인자가 있으면 I/O 오류(73)로 끝난다. 없으면 진짜 install.
+for a in "$@"; do
+  if [[ -n "${FAKE_FAIL_INSTALL_MATCH:-}" && "$a" == *"$FAKE_FAIL_INSTALL_MATCH"* ]]; then echo "주입한 install 실패: $a" >&2; exit 73; fi
+done
+exec /usr/bin/install "$@"
