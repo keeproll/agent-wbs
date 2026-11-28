@@ -22,10 +22,10 @@
 #
 # 두 종류(설계 docs/ops/install-and-tls-design.md 2.6). 설치판에서는 `sudo agent-wbs rehearsal [tls|http]`가 아래 값을 채워 부른다.
 #   ① 현재 판 TLS 복원 시험(REHEARSAL_MODE=tls): 새 이미지·새 compose·TLS로 백업→복원→대조. 주소는 https, curl은 모두 --cacert(검증 끄기 금지)
-#   ② 이행 전 HTTP 이미지 복원 시험(REHEARSAL_MODE=http): 옛 이미지를 그 판의 옛 compose(http)로 되살린다. 새 TLS 헬스체크를 옛 이미지에 붙이지 않는다
+#   ② PIN 지원 HTTP 시험 구성의 복원 시험(REHEARSAL_MODE=http): PIN을 지원하는 이미지를 지정한 compose(http)로 되살린다. 새 TLS 헬스체크를 옛 이미지에 붙이지 않는다
 # 바꿀 수 있는 값(모두 생략 가능)
 #   REHEARSAL_MODE      tls | http. 생략하면 compose 파일에 ca_crt가 있으면 tls, 없으면 http
-#   REHEARSAL_COMPOSE   compose 파일(기본: 이 폴더의 compose.prod.yaml). ②에서는 옛 판의 compose 파일
+#   REHEARSAL_COMPOSE   compose 파일(기본: 이 폴더의 compose.prod.yaml). ②에서는 PIN을 지원하는 HTTP compose 파일
 #   REHEARSAL_PREFIX    임시 구성 이름 앞부분(기본 awbs-rh → awbs-rh-src·awbs-rh-dst·awbs-rh-neg). 운영 이름(awbs-prod)은 거부한다
 #   REHEARSAL_SRC_PORT, REHEARSAL_DST_PORT   화면 포트(기본 25481, 25482)
 #   REHEARSAL_TLS_FROM  (tls) 인증서 폴더(ca.crt, web·api·db의 crt·key). 설치판은 <prefix>/agent-wbs/etc/tls. 리허설 폴더에 복사해 쓴다
@@ -45,6 +45,7 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 work="${REHEARSAL_HOME:-$HOME/.agentwbs/rehearsal/$stamp}"
 compose_file="${REHEARSAL_COMPOSE:-$here/compose.prod.yaml}"
 [[ -r "$compose_file" ]] || { echo "compose 파일이 없습니다: $compose_file" >&2; exit 2; }
+grep -q login_pin "$compose_file" || { echo "PIN 지원 compose와 이미지를 사용하세요. 옛 판은 그 릴리스의 리허설 스크립트를 사용하세요." >&2; exit 2; }
 mode="${REHEARSAL_MODE:-}"
 if [[ -z "$mode" ]]; then if grep -q 'ca_crt' "$compose_file"; then mode=tls; else mode=http; fi; fi
 case "$mode" in tls|http) ;; *) echo "REHEARSAL_MODE는 tls 또는 http: $mode" >&2; exit 2 ;; esac
@@ -124,7 +125,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-log "작업 폴더 $work, 종류 $mode($([[ $mode == tls ]] && echo '현재 판 TLS 복원' || echo '이행 전 HTTP 이미지 복원')), compose $compose_file, 이미지 꼬리표 $AWBS_IMAGE_TAG, git $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+log "작업 폴더 $work, 종류 $mode($([[ $mode == tls ]] && echo '현재 판 TLS 복원' || echo 'PIN 지원 HTTP 복원')), compose $compose_file, 이미지 꼬리표 $AWBS_IMAGE_TAG, git $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 bash "$here/prod-init.sh" >/dev/null
 if [[ "$mode" == tls ]]; then
   # 리허설 전용 비밀과 운영 인증서 사본을 비밀 그룹 0640으로 둔다(설계 2.2.1). 컨테이너는 group_add로 그 그룹만 받는다.
@@ -136,25 +137,11 @@ if [[ "$mode" == tls ]]; then
   chmod 0644 "$work/tls"/*.crt
   chmod 0640 "$work/tls"/*.key "$work/secrets"/*
 fi
-# owner 로그인 PIN(PIN 계약 docs/ops/pin-only-interface.md): compose가 login_pin을 쓰면 리허설 전용 PIN을 만든다.
-# 숫자 6자리·쉬운 번호 아님, API 실행 계정(uid 1000) 소유 0600. 값은 화면·기록에 남기지 않는다.
-uses_pin=0; grep -q 'login_pin' "$compose_file" && uses_pin=1
-if ((uses_pin)) && [[ ! -s "$work/secrets/login-pin" ]]; then
-  while :; do
-    pin="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"; pin="$(printf '%06d' $((pin % 1000000)))"
-    a="${pin:0:1}"
-    [[ "$pin" == "$a$a$a$a$a$a" || "$pin" == "${pin:0:2}${pin:0:2}${pin:0:2}" || "$pin" == "${pin:0:3}${pin:0:3}" ]] && continue
-    [[ "012345678901234" == *"$pin"* || "987654321098765" == *"$pin"* ]] && continue
-    case "$pin" in 121212|112233|123123|123321|654321) continue ;; esac
-    break
-  done
-  (umask 077; printf '%s\n' "$pin" > "$work/secrets/login-pin"); unset pin a
-fi
-if ((uses_pin)); then
-  chmod 0600 "$work/secrets/login-pin"
-  if [[ "$(stat -c %u "$work/secrets/login-pin")" != 1000 ]]; then
-    chown 1000 "$work/secrets/login-pin" 2>/dev/null || { echo "리허설 PIN 파일을 API 실행 계정(uid 1000) 소유로 바꿀 수 없습니다(sudo로 실행하세요)." >&2; exit 2; }
-  fi
+# prod-init의 공용 PIN 검증·난수 생성 결과를 사용하며 값은 출력하지 않는다.
+[[ -s "$work/secrets/login-pin" ]] || { echo "리허설 PIN 비밀 파일이 없습니다." >&2; exit 2; }
+chmod 0600 "$work/secrets/login-pin"
+if [[ "$(stat -c %u "$work/secrets/login-pin")" != 1000 ]]; then
+  chown 1000 "$work/secrets/login-pin" 2>/dev/null || { echo "리허설 PIN 파일을 API 실행 계정(uid 1000) 소유로 바꿀 수 없습니다(sudo로 실행하세요)." >&2; exit 2; }
 fi
 
 log "1. 원본 구성 기동($src)"
@@ -191,18 +178,9 @@ log "   데이터 파일 표식 sha256=$marker"
 
 mkdir -p "$work/cookies" "$work/api" && chmod 0700 "$work/cookies" "$work/api"
 api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
-  local stack="$1" port="$2" name="$3" origin="$scheme://127.0.0.1:$2" jar="$work/cookies/$3" link token
-  if ((uses_pin)); then
-    # 비밀 PIN 로그인. PIN은 api 컨테이너가 자기 비밀 파일에서 읽어 요청 본문으로만 넘긴다(화면·인자에 없음).
-    dc "$stack" "$port" exec -T api node -e 'process.stdout.write(JSON.stringify({method: "pin", pin: require("fs").readFileSync(process.env.AWBS_LOGIN_PIN_FILE, "utf8").trim()}))' |
-      ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @- "$origin/api/auth/session"
-  else
-    # 옛 판(이행 전 HTTP 이미지)은 1회용 로그인 링크로 들어간다. 옛 이미지에는 PIN 로그인이 없다.
-    link="$(dc "$stack" "$port" exec -T api awbs-entrypoint auth login-link)"
-    token="${link##*#login-token=}"
-    ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
-      --data "{\"method\":\"link\",\"token\":\"$token\"}" "$origin/api/auth/session"
-  fi
+  local stack="$1" port="$2" name="$3" origin="$scheme://127.0.0.1:$2" jar="$work/cookies/$3"
+  dc "$stack" "$port" exec -T api node -e 'process.stdout.write(JSON.stringify({method: "pin", pin: require("fs").readFileSync(process.env.AWBS_LOGIN_PIN_FILE, "utf8").trim()}))' |
+    ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @- "$origin/api/auth/session"
   mkdir -p "$work/api/$name" && chmod 0700 "$work/api/$name"
   local path file
   for path in /api/project /api/schedule /api/gates /api/runner-state '/api/history?limit=100' '/api/proposals?limit=100' \
@@ -213,7 +191,7 @@ api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
     echo "$path" >> "$work/api/$name/status.txt"
   done
 }
-log "3. 원본 API 응답 저장($([[ $uses_pin == 1 ]] && echo '비밀 PIN' || echo '로그인 링크(옛 판)') → GET 14개)"
+log "3. 원본 API 응답 저장(비밀 PIN → GET 14개)"
 api_snapshot "$src" "$src_port" src
 
 log "4. 백업(backup.sh)"

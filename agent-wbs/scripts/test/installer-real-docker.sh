@@ -89,7 +89,8 @@ log "   옛 판 컨테이너 $(wc -w <<<"$old_ids")개, DB 표식·데이터 파
 
 # ---------- 1. --prepare: 옛 판이 떠 있어도 준비만 한다(서비스 파일 설치·옛 판 변경 없음) ----------
 log "1. install.sh --prepare(옛 판 켜 둔 채)"
-inst() { bash "$repo/install.sh" --only=server --prefix="$prefix" --tls-from="$certs" --import-secrets="$oldprod" --stack="$stack" --web-port="$PORT" "$@"; }
+# PIN 판 서버는 처음 설치 때 PIN 파일이 있어야 한다. 시험 PIN은 prod-init이 만든 파일(값은 출력하지 않음).
+inst() { bash "$repo/install.sh" --only=server --prefix="$prefix" --tls-from="$certs" --import-secrets="$oldprod" --stack="$stack" --web-port="$PORT" --login-pin-file="$oldprod/secrets/login-pin" "$@"; }
 if inst --prepare --image-tag="$IMAGE_TAG" > "$S/prepare.log" 2>&1; then pass "prepare 성공"; else bad "prepare 실패($S/prepare.log)"; fi
 check "prepare: 서비스 파일 설치 안 함" test -z "$(ls -A "$S/state/systemd")"
 check "prepare: 옛 판 컨테이너 그대로" test "$(docker ps -q --filter "label=com.docker.compose.project=$stack" | sort | tr '\n' ' ')" == "$old_ids"
@@ -332,7 +333,9 @@ env REHEARSAL_PREFIX=$RT_NAME-irhh REHEARSAL_SRC_PORT=25485 REHEARSAL_DST_PORT=2
 set -e
 grep -E '결과:|API 응답 본문|heartbeat|세션 기록|key=' "$S/rh-inst-tls.log" "$S/rh-inst-http.log" | sed 's/^/   /' | tee -a "$result" >&2 || true
 check "설치판 rehearsal tls 통과" bash -c '[[ "$2" == 0 ]] && grep -q "결과: 통과(tls" "$1"' _ "$S/rh-inst-tls.log" "$rc_tls"
-check "설치판 rehearsal http 통과(옛 꼬리표 $OLD_IMAGE_TAG·옛 compose, 실제 Runner 실행 포함)" bash -c '[[ "$2" == 0 ]] && grep -q "결과: 통과(http" "$1" && grep -q "이미지 꼬리표 $3" "$1"' _ "$S/rh-inst-http.log" "$rc_http" "$OLD_IMAGE_TAG"
+# PIN 판 리허설(restore-rehearsal.sh, PIN 브랜치 e16261a 해결본)은 PIN이 없는 옛 compose(로그인 링크 판)를 받지 않는다. 아무것도 띄우기 전에 거부해야 한다.
+# 이행 전 백업을 옛 판으로 되살리는 경로는 owner-migrate-check.sh의 되돌리기 리허설(restore.sh + 옛 compose)이 확인한다.
+check "설치판 rehearsal http: PIN 없는 옛 compose($OLD_IMAGE_TAG)는 띄우기 전에 거부(코드 2)" bash -c '[[ "$2" == 2 ]] && grep -q "PIN 지원 compose" "$1" && [[ $(docker ps -aq --filter "label=com.docker.compose.project=$RT_NAME-irhh-src" | wc -l) == 0 ]]' _ "$S/rh-inst-http.log" "$rc_http"
 check "리허설 뒤 임시 구성 0" bash -c '[[ $(docker ps -aq --filter "label=com.docker.compose.project=$RT_NAME-irh-src" --filter "label=com.docker.compose.project=$RT_NAME-irh-dst" | wc -l) == 0 && $(docker volume ls -q --filter name=^$RT_NAME-irh | wc -l) == 0 ]]'
 
 # ---------- 8. T-17 제거: 프로그램만 내리고 etc/·var/·볼륨은 남긴다 ----------

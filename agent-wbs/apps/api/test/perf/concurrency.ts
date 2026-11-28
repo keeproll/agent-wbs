@@ -1,3 +1,4 @@
+import { TEST_PIN } from '../pin-fixture.ts';
 /**
  * 동시 Task 생성 측정 도구(srv-perf). 시험이 아니라 손으로 돌린다. M3-02 보고 §4-2의 「동시 생성 500」을 다시 만들 때 쓴다.
  *
@@ -9,8 +10,7 @@
  * - 원인(2026-11-27 확인): 느린 조회가 연결 풀(기본 10개)을 오래 잡으면, 다른 요청이 3초 안에 연결을 못 얻어 코드 없는 오류가 나고 500이 되었다.
  */
 import { createPool, recreateTestDatabase, runMigrations, seedDemo } from '@awbs/db';
-import { buildApp } from '../../src/app.ts';
-import { issueLoginLink } from '../../src/platform/credentials.ts';
+import { buildApp } from '../pin-fixture.ts';
 const url = process.env.TEST_DATABASE_URL ?? '';
 if (!url) throw new Error('TEST_DATABASE_URL이 필요합니다.');
 const workers = Number(process.argv[2] ?? 8), total = Number(process.argv[3] ?? 200);
@@ -22,8 +22,8 @@ const pool = createPool(appUrl.href, { max: 10, onError: () => undefined });
 const origin = 'http://127.0.0.1:3100';
 const app = buildApp(pool, { level: 'error' }, { origin, lan: false });
 const address = await app.listen({ host: '127.0.0.1', port: 0 });
-const token = await issueLoginLink(pool);
-const login = await fetch(`${address}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token }) });
+const token = TEST_PIN;
+const login = await fetch(`${address}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: token }) });
 const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
 const csrf = ((await (await fetch(`${address}/api/session`, { headers: { cookie } })).json()) as { csrfToken: string }).csrfToken;
 const projectId = (await pool.query('select id from projects')).rows[0].id as string;

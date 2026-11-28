@@ -4,12 +4,10 @@
  * - `useApi()` → `{ client, session, lastSuccessAt }`.
  * - 세션은 `GET /api/session`으로 확인한다. 401이면 로그인 안 된 상태(null)다.
  * - 어떤 요청이든 401을 받으면 세션을 비워 로그인 화면으로 보낸다(RequireAuth).
- * - `#login-token=`이 붙은 주소로 열리면 토큰을 주소에서 즉시 지우고 1회용 링크 로그인을 한다(UAT-AUTH-02).
  */
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createContext, use, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { readLoginToken } from '../auth/login-link.ts';
-import { announceLogout, browserStorage, browserTabId, markLoggedIn, mayPersistDrafts, persistRegisteredDrafts } from '../state/sessionDrafts.ts';
+import { createContext, use, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { announceLogout, browserStorage, browserTabId, mayPersistDrafts, persistRegisteredDrafts } from '../state/sessionDrafts.ts';
 import { ApiError, createApiClient, type ApiClient } from './client.ts';
 import type { ResponseOf } from './contract.ts';
 
@@ -23,8 +21,6 @@ interface ApiContextValue {
   sessionError: ApiError | null;
   /** 마지막으로 서버 응답을 성공적으로 받은 시각(ms). 「마지막으로 불러온 시각」 표시에 쓴다. */
   lastSuccessAt: number | null;
-  /** 1회용 링크 로그인 결과. 실패하면 로그인 화면이 안내한다. */
-  linkLogin: 'idle' | 'pending' | 'failed';
   refreshSession: () => Promise<unknown>;
   /** 로그아웃 성공 뒤 화면의 세션을 비운다(로그인 화면으로 이동하게 된다). */
   clearSession: () => void;
@@ -68,7 +64,6 @@ function SessionProvider({ children }: { children: ReactNode }) {
   // CSRF 값 보관함. 화면 그리기와 상관없는 값이라 state로 두지 않는다.
   const [csrf] = useState(() => new CsrfStore());
   const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null);
-  const [linkLogin, setLinkLogin] = useState<ApiContextValue['linkLogin']>(() => (readLoginToken(location.hash) ? 'pending' : 'idle'));
 
   const client = useMemo<ApiClient>(() => {
     const inner = createApiClient({
@@ -93,24 +88,8 @@ function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [csrf, queryClient]);
 
-  // 1회용 링크: 토큰을 주소에서 먼저 지우고(뒤로 가기·공유로 새지 않게) 한 번만 보낸다.
-  const started = useRef(false);
-  useEffect(() => {
-    if (started.current) return;
-    const found = readLoginToken(location.hash);
-    if (!found) return;
-    started.current = true;
-    history.replaceState(history.state, '', `${location.pathname}${location.search}${found.rest}`);
-    client.call('login', { body: { method: 'link', token: found.token } }).then(
-      async () => {
-        markLoggedIn(); await queryClient.invalidateQueries({ queryKey: ['getSession'] }); setLinkLogin('idle'); },
-      () => { setLinkLogin('failed'); },
-    );
-  }, [client, queryClient]);
-
   const sessionQuery = useQuery<Session | null, ApiError>({
     queryKey: ['getSession', {}],
-    enabled: linkLogin !== 'pending',
     queryFn: async ({ signal }) => {
       try {
         return await client.call('getSession', { signal });
@@ -124,10 +103,9 @@ function SessionProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ApiContextValue>(() => ({
     client,
-    session: linkLogin === 'pending' ? undefined : sessionQuery.data,
+    session: sessionQuery.data,
     sessionError: sessionQuery.error,
     lastSuccessAt,
-    linkLogin,
     refreshSession: () => sessionQuery.refetch(),
     clearSession: () => {
       // 사용자가 직접 로그아웃했다: 보관 초안을 바로 지운다. 다음 로그인(다음 사람일 수 있음)에 넘기지 않는다.
@@ -135,7 +113,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
       announceLogout();
       queryClient.setQueryData(['getSession', {}], null); queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'getSession' });
     },
-  }), [client, linkLogin, sessionQuery, lastSuccessAt, queryClient]);
+  }), [client, sessionQuery, lastSuccessAt, queryClient]);
 
   return <ApiContext value={value}>{children}</ApiContext>;
 }

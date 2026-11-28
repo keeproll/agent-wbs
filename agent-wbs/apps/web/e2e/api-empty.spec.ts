@@ -11,7 +11,7 @@
  * - 화면 글자에 내부 오류 코드(예: PROJECT_NOT_FOUND)·HTTP 상태 숫자가 없다.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { fillPin, todayPin } from './support/pin.ts';
+import { fillPin, testPin } from './support/pin.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expectNoErrorCodes } from './support/no-error-codes.ts';
@@ -32,7 +32,7 @@ const ERROR_UI = '.load-err, .errbar, .banner.danger, [role="alert"]';
 async function login(page: Page, path: string) {
   await page.goto(path);
   await expect(page).toHaveURL(`/login?next=${encodeURIComponent(path)}`);
-  await fillPin(page, todayPin());
+  await fillPin(page, testPin());
   await page.getByRole('button', { name: '로그인' }).click();
   await expect(page).toHaveURL(path);
 }

@@ -1,3 +1,4 @@
+import { TEST_PIN } from './pin-fixture.ts';
 /**
  * srv-perf: Task 생성 계약(M3-02 보고 §4-4, 조정자 결정 2026-11-27).
  * 원본 Wizard(P createTask L6795~6811)와 같게 저장한다.
@@ -10,8 +11,7 @@
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { OPERATIONS } from '@awbs/shared/api';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
 import { recordReplan } from '../src/planning/schedule.ts';
 
 const origin = 'http://127.0.0.1:3100';
@@ -45,8 +45,8 @@ beforeAll(async () => {
     "insert into projects(name,repo_url,repo_owner,repo_name,lead_instruction,phase) values('생성','https://github.com/o/r','o','r','','active') returning id")).rows[0]?.id ?? '';
   const phase = (await ownerPool.query<{ id: string }>("insert into wbs_nodes(project_id,node_key,kind,parent_id,title,sort_order) values($1,'p1','phase',null,'p1',0) returning id", [projectId])).rows[0]?.id;
   wp = (await ownerPool.query<{ id: string }>("insert into wbs_nodes(project_id,node_key,kind,parent_id,title,sort_order) values($1,'wp1','work_package',$2,'wp1',0) returning id", [projectId, phase])).rows[0]?.id ?? '';
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   expect(login.statusCode, login.body).toBe(204);
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;

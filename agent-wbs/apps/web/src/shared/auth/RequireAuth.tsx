@@ -9,9 +9,8 @@ import { useApi } from '../api/ApiProvider.tsx';
 import { LoadError } from '../ui/LoadError.tsx';
 
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { session, sessionError, refreshSession, linkLogin } = useApi();
+  const { session, sessionError, refreshSession } = useApi();
   const location = useLocation();
-  if (linkLogin === 'failed') return <Navigate to="/login?link=failed" replace />;
   if (session === undefined) {
     if (sessionError) return <LoadError title="Agent WBS" error={sessionError} retrying={false} onRetry={() => { void refreshSession(); }} />;
     return null;

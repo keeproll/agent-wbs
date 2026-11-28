@@ -1,11 +1,12 @@
+import { TEST_PIN } from './pin-fixture.ts';
 // M2-08 DB 테스트 공용 준비물: 전용 테스트 DB·앱·팀장 세션·Runner 토큰·프로젝트/Task 만들기.
 import assert from 'node:assert/strict';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem, type Pool } from '@awbs/db';
 import { inject } from 'vitest';
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { registerRunnerMessageRoutes } from '../src/messages/routes.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 
 export const origin = 'http://127.0.0.1:3100';
 
@@ -35,8 +36,8 @@ export async function harness(name: string, install?: (app: FastifyInstance, poo
   registerRunnerMessageRoutes(app);
   install?.(app, pool);
   const bearer = await issueRunnerToken(pool, 'runner-1', 'fake-public-key');
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   assert.equal(login.statusCode, 204, login.body);
   const cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   const csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;

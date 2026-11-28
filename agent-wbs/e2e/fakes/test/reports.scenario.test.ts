@@ -14,8 +14,8 @@ import {
   addDays, externalView, internalKpis, internalTerms, seoulDay, snapshotProblem, type ReportSnapshotData,
 } from '../../../packages/shared/src/index.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedDemo, type Pool } from '../../../packages/db/src/index.ts';
-import { buildApp } from '../../../apps/api/src/app.ts';
-import { issueLoginLink } from '../../../apps/api/src/platform/credentials.ts';
+import { buildApp } from '../../../apps/api/test/pin-fixture.ts';
+import { TEST_PIN } from '../../../apps/api/test/pin-fixture.ts';
 import { createCustomReport, generateDueReports, reportAnchor } from '../../../apps/api/src/reports/service.ts';
 import { flushChanges } from '../../../apps/api/src/changes/events.ts';
 import { buildSnapshot } from '../../../apps/api/src/reports/snapshot.ts';
@@ -89,9 +89,9 @@ beforeAll(async () => {
     await past.end();
     await owner.query(`alter database "${name}" reset awbs.test_clock_offset`);
   }
-  const link = await issueLoginLink(pool);
+  const link = TEST_PIN;
   const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-  const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: link }) });
+  const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: link }) });
   assert.equal(login.status, 204);
   const cookie = login.headers.get('set-cookie')?.split(';')[0];
   assert(cookie);

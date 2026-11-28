@@ -4,7 +4,8 @@
 #
 #   agent-wbs status                        서비스·컨테이너 상태, 인증서 만료일, 이미지 꼬리표, /health/db
 #   agent-wbs logs <api|worker|web|postgres|migrate> [-f]
-#   agent-wbs unlock-login                  로그인 잠금 해제(주소별·전체 PIN 실패 잠금을 초기화. PIN·세션·Runner 토큰은 그대로)
+#   agent-wbs unlock-login [--forget-devices]  로그인 잠금 해제(주소별·기기별·전체 PIN 실패를 초기화, 선택: 기억된 기기 모두 폐기. PIN·세션·Runner 토큰은 그대로)
+#   agent-wbs devices list|revoke <기기 ID|all>  기억된 기기 목록(관리 ID·시각만)·폐기
 #   agent-wbs runner-token <Runner ID> <공개키 파일>
 #   agent-wbs revoke-runner                 Runner 토큰 폐기(토큰은 표준 입력으로만 받는다)
 #   agent-wbs runner-enroll [--reissue [--revoke-from-env <옛 .env>]]   같은 PC Runner 토큰 자동 등록(<prefix>/agent-runner/bin/agent-wbs-runner enroll)
@@ -380,7 +381,8 @@ cmd_rehearsal() {
         REHEARSAL_RUNNER_DIR="$runner_dir" REHEARSAL_NODE="$node_bin" \
         bash "$ROOT/current/deploy/restore-rehearsal.sh" ;;
     http)
-      # 이행 전 HTTP 이미지 복원 시험: 옛 compose와 옛 꼬리표를 반드시 직접 준다(설계 2.6 ②). 설치 설정의 꼬리표를 쓰지 않는다.
+      # PIN 지원 HTTP 시험 구성의 복원 시험: compose와 꼬리표를 반드시 직접 준다. 설치 설정의 꼬리표를 쓰지 않는다.
+      # PIN이 없는 이행 전 판(로그인 링크)은 이 리허설이 받지 않는다(restore-rehearsal.sh가 거부). 그 판은 그 릴리스의 리허설 스크립트로 한다.
       [[ -n "$compose" && -n "$tag" ]] || die "사용법: agent-wbs rehearsal http --compose <옛 compose 파일> --image-tag <옛 꼬리표>" 2
       [[ -r "$compose" ]] || die "compose 파일이 없습니다: $compose" 2
       tag_ok "$tag" || die "꼬리표 형식: $tag" 2
@@ -765,7 +767,8 @@ main() {
       local rb; rb="$(dirname "$ROOT")/agent-runner/bin/agent-wbs-runner"
       [[ -x "$rb" ]] || die "Runner가 설치돼 있지 않습니다: $rb (sudo bash install.sh --only=runner)" 2
       exec "$rb" "$([[ "$cmd" == runner-enroll ]] && echo enroll || echo legacy-rollback)" "$@" ;;
-    unlock-login) exec_api auth unlock-login ;;
+    unlock-login) exec_api auth unlock-login "$@" ;;
+    devices) exec_api auth devices "$@" ;;
     jobs) exec_api auth jobs "$@" ;;
     backup) cmd_backup ;;
     restore) cmd_restore "$@" ;;

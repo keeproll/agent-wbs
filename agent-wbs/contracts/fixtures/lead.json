@@ -1059,7 +1059,7 @@
   "status": 200,
   "response": {
    "principal": "lead",
-   "method": "link",
+   "method": "pin",
    "expiresAt": "2026-11-25T01:02:03.123456Z",
    "csrfToken": "csrf-1"
   }

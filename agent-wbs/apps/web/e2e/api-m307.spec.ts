@@ -4,7 +4,7 @@
  * 화면 숫자는 같은 세션으로 서버 API를 직접 읽은 값과 비교한다(UAT-VERIFY-01 b, UAT-VERIFY-02 b, UAT-VERIFY-03, UAT-HISTORY-01).
  */
 import { expect, test, type Page } from '@playwright/test';
-import { fillPin, todayPin } from './support/pin.ts';
+import { fillPin, testPin } from './support/pin.ts';
 
 const apiAvailable = !!process.env.AWBS_E2E_API;
 test.skip(!apiAvailable, '실제 API 환경이 없다. pnpm --filter @awbs/web e2e:api:m307로 실행한다.');
@@ -30,7 +30,7 @@ async function login(page: Page, path: string) {
   }
   await page.goto(path);
   await expect(page).toHaveURL(/\/login/);
-  await fillPin(page, todayPin());
+  await fillPin(page, testPin());
   await page.getByRole('button', { name: '로그인' }).click();
   await expect(page).toHaveURL(path);
   cookies = await page.context().cookies();

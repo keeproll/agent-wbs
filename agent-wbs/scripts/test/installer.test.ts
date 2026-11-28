@@ -954,6 +954,29 @@ describe('PIN 잠금 해제 명령(PIN 브랜치 w2-unlock-login.patch 적용)',
     expect(c.match(/docker compose/g)?.length).toBe(1);
     expect((await awbs(state, prefix, ['help'])).out).toContain('agent-wbs unlock-login');
   }, 60_000);
+
+  test('unlock-login --forget-devices와 devices list|revoke는 인수를 그대로 api 컨테이너 auth 명령에 넘긴다', async () => {
+    const state = await newState('devices');
+    const prefix = join(root, 'p-devices');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const cases: [string[], string][] = [
+      [['unlock-login', '--forget-devices'], 'auth unlock-login --forget-devices'],
+      [['devices', 'list'], 'auth devices list'],
+      [['devices', 'revoke', 'all'], 'auth devices revoke all'],
+      [['devices', 'revoke', '0b6d2c1e-2f6a-4b7e-9a51-3f0c9d2e7a10'], 'auth devices revoke 0b6d2c1e-2f6a-4b7e-9a51-3f0c9d2e7a10'],
+    ];
+    for (const [args, want] of cases) {
+      await rm(join(state, 'calls'), { force: true });
+      const r = await awbs(state, prefix, args);
+      expect(r.code, r.out).toBe(0);
+      const c = await calls(state);
+      expect(c).toContain(`exec -T api awbs-entrypoint ${want}\n`);
+      expect(c.match(/docker compose/g)?.length).toBe(1);
+    }
+    const help = (await awbs(state, prefix, ['help'])).out;
+    expect(help).toContain('agent-wbs unlock-login [--forget-devices]');
+    expect(help).toContain('agent-wbs devices list|revoke');
+  }, 60_000);
 });
 
 // ---------- Codex 3차 리뷰(W2-review-codex-3.md): 진행 기록을 믿지 않고 실제 파일로 판정·복구, 목표 상태 기준 멱등 ----------

@@ -21,8 +21,8 @@ import { externalLeaks, externalView, internalKpis, internalTerms, snapshotProbl
 import { externalMailLeaks } from '../../../apps/api/src/mail/render.ts';
 import { readPdf } from '../pdf-inspect.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedDemo, type Pool } from '../../../packages/db/src/index.ts';
-import { buildApp } from '../../../apps/api/src/app.ts';
-import { issueLoginLink } from '../../../apps/api/src/platform/credentials.ts';
+import { buildApp } from '../../../apps/api/test/pin-fixture.ts';
+import { TEST_PIN } from '../../../apps/api/test/pin-fixture.ts';
 import { generateDueReports } from '../../../apps/api/src/reports/service.ts';
 import { deliverMail, recoverMail } from '../../../apps/api/src/mail/deliver.ts';
 import { checkSmtpSettings, getSmtp, putSmtp } from '../../../apps/api/src/mail/settings.ts';
@@ -73,9 +73,9 @@ beforeAll(async () => {
   await seedDemo(owner, db.href);
   await owner.query("update projects set start_date='2026-10-27', target_date='2026-11-12'");
   await owner.query("update app_settings set app_url='http://127.0.0.1:5173/'");
-  const link = await issueLoginLink(pool);
+  const link = TEST_PIN;
   const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-  const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: link }) });
+  const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: link }) });
   assert.equal(login.status, 204);
   const cookie = login.headers.get('set-cookie')?.split(';')[0];
   assert(cookie);

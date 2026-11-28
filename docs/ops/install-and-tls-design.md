@@ -107,7 +107,8 @@ systemd: agent-wbs.service ──(docker compose up/down)──▶ 컨테이너 
 │   ├─ secrets/                       root:awbs-secret 0750
 │   │   ├─ db-password                root:awbs-secret 0640
 │   │   ├─ db-app-password            root:awbs-secret 0640
-│   │   └─ secret-key                 root:awbs-secret 0640
+│   │   ├─ secret-key                 root:awbs-secret 0640
+│   │   └─ login-pin                  API 실행 UID(현재 1000) 소유 0600
 │   └─ tls/                           root:awbs-secret 0750
 │       ├─ ca.crt                     공개. 0644
 │       ├─ web.crt / web.key          nginx용. crt 0644, key root:awbs-secret 0640
@@ -129,12 +130,13 @@ systemd: agent-wbs.service ──(docker compose up/down)──▶ 컨테이너 
 #### 2.2.1 비밀·키 파일의 주인: 전용 그룹 `awbs-secret`
 
 - install.sh가 시스템 그룹 `awbs-secret`을 하나 만든다(사람 계정은 넣지 않는다).
-- 비밀·키 파일은 `root:awbs-secret 0640`. 컨테이너에는 compose의 `group_add: ["${AWBS_SECRET_GID}"]`로 그 그룹 번호만 붙인다.
+- PIN을 제외한 비밀·키 파일은 `root:awbs-secret 0640`. 컨테이너에는 compose의 `group_add: ["${AWBS_SECRET_GID}"]`로 그 그룹 번호만 붙인다.
+- `login-pin`은 API만 읽으므로 예외다. API 실행 UID(현재 node 1000) 소유·0600으로 두고 API에만 파일을 붙인다. 다른 비밀 파일처럼 일괄 0640으로 바꾸면 API가 시작을 거부한다.
 - 왜 uid로 맞추지 않나: 컨테이너 안 계정 번호가 이 PC의 **다른 계정 번호와 겹친다.** 이 PC에서 확인한 값:
   - postgres 컨테이너 uid 999 = 이 PC의 `verum-exec`(다른 프로젝트 계정), gid 999 = `systemd-journal`
   - nginx 컨테이너 uid 101 = 이 PC의 `messagebus`
   - 그래서 키 파일 주인을 999·101로 하면 그 계정들이 우리 키를 읽는다. 전용 그룹은 그런 겹침이 없다.
-- 지금의 비밀 파일(`keeproll` 0600, 컨테이너 uid 1000과 우연히 같아서 읽힘)도 같은 방식으로 바꾼다. 그러면 「keeproll이 uid 1000이어야 한다」는 조건(operations §3.1)이 사라진다.
+- PIN을 제외한 지금의 비밀 파일(`keeproll` 0600, 컨테이너 uid 1000과 우연히 같아서 읽힘)도 같은 방식으로 바꾼다. PIN 파일 소유자는 API 실행 UID로 명시한다.
 - 컨테이너마다 붙이는 파일은 지금처럼 compose secrets로 **필요한 것만** 붙인다. 그룹이 같아도 붙이지 않은 파일은 컨테이너 안에 없다.
 - 검증: 이 PC에서 키를 `root:4242 0640`으로 두고 nginx(101)·node(1000)·postgres(999)를 `group_add 4242`로 띄워 읽히는 것, `group_add` 없이는 nginx가 `Permission denied`로 멈추는 것을 확인했다(부록 A).
 
@@ -176,7 +178,9 @@ systemd: agent-wbs.service ──(docker compose up/down)──▶ 컨테이너 
 | --- | --- |
 | `agent-wbs status` | 서비스·컨테이너 상태, 인증서 만료일, 이미지 꼬리표 |
 | `agent-wbs logs <api\|worker\|web\|postgres\|migrate> [-f]` | 컨테이너 로그 |
-| `agent-wbs login-link` | 1회용 로그인 링크(https 주소) |
+| 로그인 | HTTPS 화면에서 비밀 PIN 6자리 입력. 파일 계약: [PIN 설정](pin-only-interface.md) |
+| `agent-wbs unlock-login [--forget-devices]` | 전체·주소·기기별 로그인 잠금 해제. 선택 플래그로 기억된 기기도 모두 폐기 |
+| `agent-wbs devices list`, `devices revoke <기기 ID\|all>` | 기억된 브라우저의 관리 ID·시각 보기, 개별·전체 폐기 |
 | `agent-wbs runner-token <Runner ID> <공개키 파일>` | Runner 토큰 발급(4.5에서 install.sh가 자동으로 부른다) |
 | `agent-wbs jobs open\|reissue …` | operations §4.4 그대로 |
 | `agent-wbs backup` | 지금의 `backup.sh`를 `var/backups/`로 |
@@ -215,7 +219,7 @@ systemd: agent-wbs.service ──(docker compose up/down)──▶ 컨테이너 
 
 **공통 원칙**
 
-- **덮어쓰기 금지**: `etc/` 아래 파일은 없을 때만 만든다. 있으면 「이미 있음(그대로 둠)」만 출력한다. 비밀 파일은 값을 읽거나 보여 주지 않고 권한·주인·크기만 확인한다.
+- **덮어쓰기 금지**: `etc/` 아래 파일은 없을 때만 만든다. 있으면 「이미 있음(그대로 둠)」만 출력한다. 비밀 파일의 권한·주인·크기·형식을 확인하되 값은 출력하지 않는다.
 - **두 번 실행 안전**: 같은 커밋으로 두 번 실행하면 두 번째는 바뀌는 것이 없다. `releases/<커밋>/`이 이미 있으면 내용 지문(sha256 목록)을 대조하고, 같으면 넘어가고 다르면 멈춘다.
 - **먼저 점검, 나중에 변경**: 점검(3.3의 preflight와 같은 항목)이 하나라도 실패하면 아무것도 바꾸지 않고 끝낸다. `--dry-run`은 점검과 「무엇을 할지」 목록만 보여 준다.
 - **원자적 교체**: 새 판은 `releases/<커밋>.tmp`에 다 만든 뒤 이름을 바꾸고, `current` 링크도 새 링크를 만든 뒤 `mv -T`로 한 번에 바꾼다. 중간에 실패해도 옛 판이 그대로 남는다.
@@ -224,7 +228,7 @@ systemd: agent-wbs.service ──(docker compose up/down)──▶ 컨테이너 
 
 1. 점검: Ubuntu+systemd, docker 응답, `docker compose` v2, 인증서 폴더(`--tls-from`, 기본 `/home/<SUDO_USER>/awbs-tls`) 안 6개 파일과 `openssl verify`, 포트 비어 있음.
 2. 그룹 `awbs-secret` 만들기(없을 때만).
-3. `etc/` 만들기: 비밀 3개 새로 만들기 **또는** `--import-secrets=<옛 폴더>`(기본: `/home/<SUDO_USER>/.agentwbs/prod`가 있으면 그것)에서 **복사**. 옛 파일은 지우지 않는다.
+3. `etc/` 만들기: 기존 비밀 3개와 PIN 파일(총 4개)을 만든다. 기존 비밀은 새로 만들기 **또는** `--import-secrets=<옛 폴더>`(기본: `/home/<SUDO_USER>/.agentwbs/prod`가 있으면 그것)에서 **복사**한다. 옛 파일은 지우지 않는다. PIN 파일이 없는 옛 설치에서는 owner에게 비밀 6자리를 별도로 입력받아 0600으로 만든다.
    - 가져오기 모드에서는 세 파일이 **모두** 있고 형식이 맞아야 한다(비밀번호 영문·숫자 48자, secret-key 16진수 64자 — 값은 출력하지 않고 길이·문자 종류만 본다). 하나라도 없거나 틀리면 **새로 만들어 채우지 않고 멈춘다.**
      - 왜: `secret-key`를 새로 만들면 DB에 암호화해 둔 SMTP 비밀번호·Telegram·GitHub 토큰을 다시 열 수 없다. 조용히 새 값을 만드는 것이 가장 나쁜 실패다.
    - 복사 뒤 `cmp`로 원본과 같은지 확인한다(출력은 「같음」만).
@@ -363,7 +367,7 @@ WantedBy=multi-user.target
 `preflight`가 보는 것(하나라도 틀리면 시작하지 않는다)
 
 - `etc/agent-wbs.env`에 `AWBS_IMAGE_TAG`가 있고 두 이미지가 이 PC에 있다.
-- 비밀 3개와 인증서 7개(키 3개 포함)가 있고 주인·권한이 2.2와 같다. 값은 읽지 않는다.
+- 비밀 4개와 인증서 7개(키 3개 포함)가 있고 주인·권한이 2.2와 같다. 값은 출력하지 않으며 PIN 형식은 내부에서 검증한다.
 - 인증서가 CA로 검증되고 키 짝이 맞는다. 만료 30일 전이면 경고, 지났으면 시작 거부.
   - 왜 거부하나: 만료된 인증서로 뜨면 브라우저·Runner가 모두 접속을 거부한다. 「켜졌는데 아무도 못 붙는」 상태보다 원인이 보이는 실패가 낫다.
 - 포트(기본 8443)를 다른 프로그램이 쓰지 않는다.
@@ -531,7 +535,7 @@ Runner 설치 단계
 **발견한 문제(이번 설계 범위 밖, 따로 보고)**
 
 - F2: `apps/api/src/notify/bot.ts`는 `AWBS_TELEGRAM_BOT_API_URL`이 `http://127.0.0.1`일 때만 연결한다(「Q-16 결정 전에는 fake 서버에만」 주석). 운영 compose에는 이 값이 없다. 그래서 **지금 운영에서 Telegram 「봇 확인」·발송은 실제 Telegram에 닿지 않고 항상 network 실패**가 된다. operations §6.3 안내와 맞지 않는다. TLS 작업과 함께 `https://api.telegram.org`만 허용하도록 고치는 것을 제안한다(W5).
-- LAN 모드: 운영 구성에서는 api가 nginx 뒤에 있어 **모든 요청의 소켓 주소가 127.0.0.1**로 보인다. 그대로 LAN을 켜면 ① 1회용 로그인 링크의 「같은 PC에서만」 검사가 LAN 사용자에게도 통과하고 ② PIN 시도 제한(주소별 60초 5회)이 모든 사용자를 한 주소로 센다. 그래서 **이번 설계에서도 운영 LAN 모드는 켜지 않는 것을 기본으로 한다.** LAN이 필요하면 「nginx가 실제 주소를 api에 안전하게 전달하는 방법」을 따로 설계한다(owner 결정 O-4).
+- 공개 접속도 비밀 PIN 하나로 인증한다. 설치기는 `secrets/login-pin`을 0600·API 사용자 소유로 만들고 `AWBS_LOGIN_PIN_FILE=/run/secrets/login_pin`을 넘긴다. nginx가 외부 XFF를 실제 접속 주소로 덮어쓰고 API는 nginx loopback만 신뢰한다. 다른 배포는 실제 프록시 IP/CIDR를 지정한다. PIN 교체 후 API 재시작 시 기존 세션을 폐기한다. 상세: [PIN 파일 계약](pin-only-interface.md).
 
 ### 5.2 브라우저 → web (A)
 
@@ -650,13 +654,14 @@ host    all all ::/0         reject
   - 왜 2: `localhost`로 들어온 요청에 HSTS를 주면 **포트와 상관없이** localhost 전체에 적용된다. 그러면 개발용 `http://localhost:5173`(vite)이 브라우저에서 막힌다.
   - http 포트를 아예 열지 않으므로 HSTS가 막으려는 「첫 평문 요청」 문제도 없다.
 - **쿠키**: 세션 쿠키를 `__Host-awbs_session; Path=/; Secure; HttpOnly; SameSite=Strict`로 바꾼다.
-  - 지금은 로그인 요청의 Origin 헤더가 https일 때만 `Secure`를 붙인다(`platform/security.ts`). 설정(`AWBS_ORIGIN`)이 https면 **항상** 붙이도록 바꾼다. 왜: 요청 헤더에 따라 보안 속성이 달라지면 안 된다.
+  - 설정(`AWBS_ORIGIN`)이 https면 **항상** `Secure`를 붙인다. 요청 헤더에 따라 보안 속성을 바꾸지 않는다.
   - `__Host-` 접두어: 브라우저가 「Secure·Path=/·Domain 없음」일 때만 저장하는 이름 규칙이다. 다른 경로·하위 도메인이 같은 쿠키를 덮어쓰지 못한다.
   - 이름이 바뀌므로 배포 뒤 한 번 다시 로그인한다.
 - **Origin 검사**: `AWBS_ORIGIN=https://127.0.0.1:8443`(compose가 포트로 만든다). 브라우저 주소와 다르면 변경 요청이 `FORBIDDEN_PRINCIPAL`로 거부되는 규칙은 그대로다.
   - `localhost`로 접속하면 Origin이 달라 변경 요청이 거부된다. 주소는 `https://127.0.0.1:8443` 하나로 안내한다(지금과 같은 규칙).
-  - LAN용 같은 PC 주소 목록(`security.ts`의 `localOrigins`)과 LAN 로그인 링크 주소(`auth-cli.ts`)가 `http://`로 박혀 있다. `https://`로 바꾼다.
+  - LAN 여부와 관계없이 설정한 Origin 하나만 허용한다. 같은 PC 주소 예외나 로그인 링크는 없다.
 - **CSRF**: 지금 규칙(세션별 `x-csrf-token` + Origin + `SameSite=Strict`) 그대로. TLS로 바뀌어도 달라지지 않는다.
+- **기억된 브라우저**: PIN 성공 시 `__Host-awbs_device` 쿠키도 같은 보안 속성으로 발급한다. 90일·최대 10개이며 전체·주소 잠금을 면제하고 기기별 제한과 매번 PIN이 필요하다. 기존 서버 비밀 키로 만든 HMAC만 DB에 저장하므로 설치기에 새 비밀 파일은 필요 없다. 관리 명령은 인수를 그대로 API `auth` CLI에 넘긴다. 자세한 폐기·복원 절차는 [운영 안내](operations.md#기억된-브라우저-관리)를 따른다.
 - **보안 헤더**(5.2의 nginx 설정): `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, CSP.
   - CSP(화면이 불러올 수 있는 자원을 정하는 헤더)는 화면 전체 e2e 시험으로 깨지는 곳이 없는지 확인한 뒤 켠다. 깨지면 먼저 `Content-Security-Policy-Report-Only`로 시작한다.
 - **「접속 주소」 설정**: 화면 설정 → 알림 → 「Agent WBS 접속 주소」를 `https://127.0.0.1:8443`으로 owner가 바꾼다. 메일·Telegram 링크가 이 값으로 만들어진다. DB 구조는 바뀌지 않는다(migration 없음).
@@ -835,7 +840,7 @@ owner가 만들 파일(명령은 owner-cert.md, 이 PC 임시 폴더에서 실�
 
 | 묶음 | 내용 | 담당 | 먼저 끝나야 하는 것 | migration |
 | --- | --- | --- | --- | --- |
-| W1 서버 TLS | api https 듣기(`AWBS_TLS_*`, 운영에서 필수, TLS 1.3), Origin·쿠키(`__Host-`·Secure)·`localOrigins`·login-link https, entrypoint `sslmode=verify-full`, nginx 8443 TLS·`api-upstream.conf`를 `/api/`·`/health`·`/health/db`에 include·보안 헤더, postgres ssl·pg_hba·`user 999`·소켓 헬스체크, compose secrets·`group_add`, 헬스체크 https, **Dockerfile apt https(CA 묶음 먼저)**. 시험: 기존 단위·e2e + TLS 음성 시험(평문 거부·이름 불일치·CA 없음·TLS1.2 거부·`/health/db`가 DB 장애 때 실패) + `--no-cache` 빌드 로그 http 0줄 | codex | — | **없음** |
+| W1 서버 TLS | api https 듣기(`AWBS_TLS_*`, 운영에서 필수, TLS 1.3), Origin·쿠키(`__Host-`·Secure)·`localOrigins` https, entrypoint `sslmode=verify-full`, nginx 8443 TLS·`api-upstream.conf`를 `/api/`·`/health`·`/health/db`에 include·보안 헤더, postgres ssl·pg_hba·`user 999`·소켓 헬스체크, compose secrets·`group_add`, 헬스체크 https, **Dockerfile apt https(CA 묶음 먼저)**. 시험: 기존 단위·e2e + TLS 음성 시험(평문 거부·이름 불일치·CA 없음·TLS1.2 거부·`/health/db`가 DB 장애 때 실패) + `--no-cache` 빌드 로그 http 0줄 | codex | — | **없음** |
 | W2 설치기 | `install.sh`(`--prepare`/`--activate`, 점검, 그룹, etc, 비밀 가져오기(빠지면 멈춤), 인증서·`share/ca.crt` 복사, 빌드, release·current, 서비스 파일, DrvFS prefix 거부), `bin/agent-wbs`(`start`=실패 시 down 정리, `stop`=실패 표시, `renew-cert`, `certcheck`+timer), `uninstall.sh`, 계약 변경 감지, **리허설 TLS화**(주소·Origin·CA·Runner CA·seed-demo CA secret, 두 종류 복원 시험). 시험: 임시 prefix·전용 프로젝트 이름으로 설치→두 번 실행→업그레이드→되돌리기→제거, 시작 실패 뒤 잔여 컨테이너 0, 인증서 교체 뒤 실제 제시 일련번호 확인 | claude | W1과 동시에 시작 가능(compose 파일은 W1이 고치고 W2는 경로만 받는다. 파일 소유를 먼저 나눈다) | 없음 |
 | W3 Runner 서비스 | 시스템 서비스 파일, **runtime(node 공식 배포본+sha256, npm, pnpm 12.16.1 고정)과 같은 PATH의 준비 점검**, Runner 설치 단계·옛 사용자 서비스 보관·두 Runner 동시 실행 거부, 토큰 자동 등록(`runner-enroll`, 새 것 먼저·옛 것 나중), **옛 Runner 복구본(6.1 3-1)과 `legacy-rollback`**. **첫 확인: 실제 시스템 서비스에서 `systemd-run --user --scope`**(User·XDG_RUNTIME_DIR·linger·sudo 허용·scope cgroup 위치·kill 뒤 비었음·Runner 재시작 뒤 대조, owner sudo 필요) | claude | W2의 틀 | 없음 |
 | W4 Runner TLS | `config.ts`(production에서 https·`AWBS_CA_FILE` 필수, `NODE_TLS_REJECT_UNAUTHORIZED`·`NODE_EXTRA_CA_CERTS`가 있으면 **시작 거부**(지우고 진행하지 않음), **`AWBS_GITHUB_API_URL` https만**(http fake는 시험 설정만)), **CA 고정 HTTPS 어댑터**(native fetch `{ca}`는 안 됨), `AWBS_RUNNER_TOKEN_FILE`/`CREDENTIALS_DIRECTORY`. 인수 조건은 5.5 목록 | codex | **Runner job 수신 작업 병합 뒤** | 없음 |

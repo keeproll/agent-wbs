@@ -137,8 +137,7 @@ test('P1-1: contractual relationship/settings/token DELETE works; event retentio
     const task2=(await c.query("select id from tasks where task_key='TASK-2'")).rows[0]?.id;
     await c.query("insert into mail_recipients(email,name,active,daily,weekly,pdf,view) values('mail@example.invalid','fixture',false,false,false,false,'int')");
     await c.query("insert into blackout_days(date,note) values(current_date,'fixture')");
-    await c.query("insert into lead_sessions(token_hash,expires_at,csrf) values('fixture-session',now()+interval '1 hour','csrf')");
-    await c.query("insert into lead_login_tokens(token_hash,expires_at) values('fixture-link',now()+interval '1 hour')");
+    await c.query("insert into lead_sessions(token_hash,expires_at,csrf,pin_hash) values('fixture-session',now()+interval '1 hour','csrf','fixture-hash')");
     await c.query("insert into runner_tokens(token_hash,runner_id,public_key) values('fixture-runner','runner','key')");
     await c.query("insert into secrets(key,ciphertext,nonce,key_version,last4) values('fixture-secret','encrypted','nonce',1,'1234')");
     await c.query("insert into file_delete_queue(epoch,path,reason) values(1,'1/fixture','test')");
@@ -153,7 +152,6 @@ test('P1-1: contractual relationship/settings/token DELETE works; event retentio
       'mail_recipients',
       'blackout_days',
       'lead_sessions',
-      'lead_login_tokens',
       'runner_tokens',
       'secrets',
       'file_delete_queue',

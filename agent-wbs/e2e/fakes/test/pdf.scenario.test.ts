@@ -21,8 +21,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { inject } from 'vitest';
 import { internalTerms, reportProjectName, scrubInternal, snapshotProblem, type ReportSnapshotData } from '../../../packages/shared/src/index.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedDemo, type Pool } from '../../../packages/db/src/index.ts';
-import { buildApp } from '../../../apps/api/src/app.ts';
-import { issueLoginLink } from '../../../apps/api/src/platform/credentials.ts';
+import { buildApp } from '../../../apps/api/test/pin-fixture.ts';
+import { TEST_PIN } from '../../../apps/api/test/pin-fixture.ts';
 import { generateDueReports } from '../../../apps/api/src/reports/service.ts';
 import { chromiumRenderer, type PdfRenderer } from '../../../apps/api/src/pdf/render.ts';
 import { reportPdf } from '../../../apps/api/src/pdf/service.ts';
@@ -123,9 +123,9 @@ beforeAll(async () => {
     await owner.query(`alter database "${name}" reset awbs.test_clock_offset`);
   }
   await generateDueReports(pool, 1, { now: kst('2026-11-04', '07:00'), startup: true });
-  const link = await issueLoginLink(pool);
+  const link = TEST_PIN;
   baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-  const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: link }) });
+  const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: link }) });
   assert.equal(login.status, 204);
   const cookie = login.headers.get('set-cookie')?.split(';')[0];
   assert(cookie);

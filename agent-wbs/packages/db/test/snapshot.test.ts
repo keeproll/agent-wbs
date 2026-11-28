@@ -84,7 +84,15 @@ test('0021·0022 snapshot이 단계별 구조와 연결을 보존하고 다음 g
   const added = await generateMigration(verifOrder, usage);
   expect(added).toHaveLength(4);
   expect(added[0]).toContain('CREATE TABLE "attempt_subagent_usage"');
-  expect(await generateMigration(usage, generateDrizzleJson(schema, usage.id))).toEqual([]);
+  const ownerPin = snapshot('0049');
+  expect(ownerPin.prevId).toBe(usage.id);
+  expect(ownerPin.tables).not.toHaveProperty('public.lead_login_tokens');
+  expect(ownerPin.tables['public.lead_sessions']?.columns).toHaveProperty('pin_hash');
+  expect(ownerPin.tables).toHaveProperty('public.login_guards');
+  const devices = snapshot('0050');
+  expect(devices.prevId).toBe(ownerPin.id);
+  expect(devices.tables).toHaveProperty('public.remembered_devices');
+  expect(await generateMigration(devices, generateDrizzleJson(schema, devices.id))).toEqual([]);
   expect(mail.tables['public.mail_outbox']?.columns).toHaveProperty('retried');
   expect(mail.tables['public.mail_settings']?.columns).toHaveProperty('settings_version');
   expect(design.tables['public.mail_outbox']).toEqual(mail.tables['public.mail_outbox']);

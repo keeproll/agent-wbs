@@ -199,10 +199,10 @@ AWBS_IMAGE_TAG=6273888 bash /home/keeproll/orca/workspaces/agent-wbs/m8-06/agent
 
 ### 4단계. 로그인과 프로젝트 등록
 
-- [ ] 1회용 로그인 링크를 받아 브라우저로 연다(링크는 한 번 쓰면 끝이다. 보고에 보내지 않는다).
+- [ ] HTTPS 화면에서 owner의 비밀 PIN 6자리로 로그인한다. PIN은 보고에 보내지 않는다.
 
   ```bash
-  docker compose -p awbs-prod -f /home/keeproll/projects/agent-wbs/agent-wbs/deploy/compose.prod.yaml --env-file /home/keeproll/.agentwbs/prod/deploy.env exec -T api awbs-entrypoint auth login-link
+  # 로그인은 브라우저에서 비밀 PIN을 입력한다. CLI 발급 단계는 없다.
   ```
 
 - [ ] 로그인만 확인한다. 프로젝트 등록은 7단계의 Runner 준비와 아래 「작업 수신 확인」을 마친 뒤 한다.
