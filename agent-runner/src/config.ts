@@ -1,8 +1,12 @@
 import { homedir } from 'node:os';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { X509Certificate } from 'node:crypto';
 import { agentIsolationConfig } from './cli/dedicated-user.ts';
 import { isAbsolute, join } from 'node:path';
 import { parseRepoUrl, type GithubMode, type RepoRef } from './github/client.ts';
 import { Secret } from './security/secret.ts';
+import { PaidCalls } from './exec/paid-calls.ts';
+import { requiresSecureRunner } from './security/mode.ts';
 
 export interface GithubSettings {
   repo: RepoRef;
@@ -14,6 +18,7 @@ export interface GithubSettings {
 
 export interface Config {
   wbsUrl: string;
+  ca?: string;
   token: Secret;
   home: string;
   logLevel: string;
@@ -36,6 +41,9 @@ export interface Config {
    * 왜: 실제 Claude·Codex 호출(유료)이 시작되는 경로다. M8 실호출 전까지는 owner가 명시적으로 켤 때만 돈다.
    */
   attemptAuto: boolean;
+  planningAuto: boolean;
+  agentCallLimit: number;
+  agentMaxEffort: string;
 }
 
 export class ConfigError extends Error {
@@ -45,8 +53,9 @@ export class ConfigError extends Error {
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'];
 
 /** 오류 메시지에 입력값을 넣지 않는다(비밀값이 섞였을 수 있다). */
-export function loadConfig(env: NodeJS.ProcessEnv): Config {
+export function loadConfig(env: NodeJS.ProcessEnv, development = false): Config {
   const problems: string[] = [];
+  const production = requiresSecureRunner(env, development);
 
   const url = URL.parse(env.AWBS_URL || 'http://127.0.0.1:3100');
   if (
@@ -60,9 +69,43 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     problems.push('AWBS_URL은 계정·질의 문자열이 없는 http(s) 주소여야 합니다.');
   }
 
-  const token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
+  if (production && url?.protocol !== 'https:') problems.push('운영 AWBS_URL은 https 주소여야 합니다.');
+  for (const name of ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS']) {
+    if (production && env[name] !== undefined) problems.push(`운영 Runner에는 ${name}을 설정할 수 없습니다.`);
+  }
+  let ca: string | undefined;
+  if (production && !env.AWBS_CA_FILE) problems.push('운영 Runner에는 AWBS_CA_FILE이 필요합니다.');
+  if (env.AWBS_CA_FILE) {
+    try {
+      if (!isAbsolute(env.AWBS_CA_FILE)) throw new Error();
+      ca = readFileSync(env.AWBS_CA_FILE, 'utf8');
+      if (!/^\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(ca) || !new X509Certificate(ca).ca) throw new Error();
+      if (url?.protocol !== 'https:') problems.push('AWBS_CA_FILE을 쓰려면 AWBS_URL은 https 주소여야 합니다.');
+    } catch { problems.push('AWBS_CA_FILE의 CA 인증서를 읽을 수 없거나 PEM 형식이 올바르지 않습니다.'); }
+  }
+
+  const tokenFile = env.AWBS_RUNNER_TOKEN_FILE || (env.CREDENTIALS_DIRECTORY ? join(env.CREDENTIALS_DIRECTORY, 'runner-token') : undefined);
+  const tokenSource = env.AWBS_RUNNER_TOKEN_FILE ? 'AWBS_RUNNER_TOKEN_FILE' : 'CREDENTIALS_DIRECTORY/runner-token';
+  if (production && env.AWBS_RUNNER_TOKEN !== undefined) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN 환경 변수를 둘 수 없습니다. 토큰 파일만 사용하세요.');
+  let token = '';
+  if (tokenFile) {
+    let fd: number | undefined;
+    try {
+      if (!isAbsolute(tokenFile)) throw new Error();
+      fd = openSync(tokenFile, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      const stat = fstatSync(fd);
+      // systemd LoadCredential은 실행 사용자 소유 0400으로 전달한다.
+      if (!stat.isFile() || stat.uid !== process.getuid?.() || ![0o400, 0o600].includes(stat.mode & 0o7777) || stat.size > 4096) throw new Error();
+      const bytes = Buffer.alloc(4097);
+      const size = readSync(fd, bytes, 0, bytes.length, 0);
+      if (size > 4096) throw new Error();
+      token = bytes.subarray(0, size).toString('utf8').trim();
+    } catch { problems.push(`${tokenSource}의 토큰 파일은 실행 사용자 소유의 일반 파일(0600 또는 0400, 4 KiB 이하)이어야 하며 읽을 수 있어야 합니다.`); }
+    finally { if (fd !== undefined) closeSync(fd); }
+  } else if (production) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN_FILE 또는 CREDENTIALS_DIRECTORY가 필요합니다.');
+  else token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
   if (!/^[\x21-\x7e]{32,}$/.test(token)) {
-    problems.push('AWBS_RUNNER_TOKEN에 Agent WBS에서 발급한 Runner 토큰을 설정하세요.');
+    problems.push('AWBS_RUNNER_TOKEN_FILE 또는 개발용 AWBS_RUNNER_TOKEN에 Agent WBS에서 발급한 Runner 토큰을 설정하세요.');
   }
 
   const home = env.AWBS_HOME || join(homedir(), '.agentwbs');
@@ -81,6 +124,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     const api = env.AWBS_GITHUB_API_URL ? URL.parse(env.AWBS_GITHUB_API_URL) : null;
     if (env.AWBS_GITHUB_API_URL && (!api || !/^https?:$/.test(api.protocol) || api.username || api.password || api.search || api.hash)) {
       problems.push('AWBS_GITHUB_API_URL은 계정·질의 문자열이 없는 http(s) 주소여야 합니다.');
+    }
+    if (api && production && api.protocol !== 'https:') {
+      problems.push('운영 AWBS_GITHUB_API_URL은 https 주소여야 합니다.');
     }
     if (repo && (mode === 'gh' || mode === 'token')) github = { repo, mode, ...(api && { baseUrl: api.href.replace(/\/+$/, '') }) };
   }
@@ -101,6 +147,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const attemptAuto = env.AWBS_ATTEMPT_AUTO === '1';
   if (env.AWBS_ATTEMPT_AUTO !== undefined && !['0', '1', ''].includes(env.AWBS_ATTEMPT_AUTO)) problems.push('AWBS_ATTEMPT_AUTO는 1(켜기) 또는 0(끄기)만 쓸 수 있습니다.');
   if (attemptAuto && !github) problems.push('AWBS_ATTEMPT_AUTO=1에는 GitHub 저장소 설정(AWBS_GITHUB_REPO)이 필요합니다. 작업 폴더를 만들 로컬 clone을 그 저장소로 찾습니다.');
+  const planningAuto = env.AWBS_PLANNING_AUTO === '1';
+  if (env.AWBS_PLANNING_AUTO !== undefined && !['0', '1', ''].includes(env.AWBS_PLANNING_AUTO)) problems.push('AWBS_PLANNING_AUTO는 1(켜기) 또는 0(끄기)만 쓸 수 있습니다.');
+  if (planningAuto && (!github || !env.AWBS_PLANNING_CODEX_MODEL || !env.AWBS_PLANNING_CLAUDE_MODEL)) problems.push('Planning 자동 실행에는 GitHub 저장소와 AWBS_PLANNING_CODEX_MODEL·AWBS_PLANNING_CLAUDE_MODEL을 설정하세요.');
+  if (env.AWBS_CALL_LIMIT !== undefined && env.AWBS_AGENT_CALL_LIMIT !== undefined && env.AWBS_CALL_LIMIT !== env.AWBS_AGENT_CALL_LIMIT) problems.push('AWBS_CALL_LIMIT와 이전 이름 AWBS_AGENT_CALL_LIMIT의 값이 다릅니다.');
+  const callLimit = env.AWBS_CALL_LIMIT ?? env.AWBS_AGENT_CALL_LIMIT ?? '0';
+  const agentCallLimit = Number(callLimit);
+  const agentMaxEffort = env.AWBS_AGENT_MAX_EFFORT ?? 'high';
+  try { new PaidCalls(home, /^\d+$/.test(callLimit) ? agentCallLimit : NaN, agentMaxEffort); }
+  catch (error) { problems.push((error as Error).message); }
   let agentRoot: string | null = null;
   try {
     agentRoot = agentIsolationConfig(env)?.root ?? null;
@@ -109,5 +164,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
 
   if (!url || problems.length > 0) throw new ConfigError(problems.join('\n'));
-  return { wbsUrl: url.href.replace(/\/+$/, ''), token: new Secret(token), home, logLevel, github, cliUpdates, agentRoot, ciAuto, attemptAuto };
+  return { wbsUrl: url.href.replace(/\/+$/, ''), ...(ca && { ca }), token: new Secret(token), home, logLevel, github, cliUpdates, agentRoot, ciAuto, attemptAuto, planningAuto, agentCallLimit, agentMaxEffort };
 }

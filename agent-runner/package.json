@@ -10,6 +10,7 @@
   "scripts": {
     "runner:public-key": "node --env-file-if-exists=.env scripts/runner-public-key.ts",
     "start": "node --env-file-if-exists=.env src/main.ts",
+    "dev": "node --env-file-if-exists=.env src/main.ts --development",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint . --max-warnings 0",

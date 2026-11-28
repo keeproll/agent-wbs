@@ -4,12 +4,72 @@
 
 시도 실행과 M7-06의 연결 계약은 [시도 흐름 결합(M5-05)](src/jobs/README.md)에 있다.
 
-개발 PC에서 Agent WBS에 연결하는 상주 프로그램이다. 정리 명령 조회, 정책·메시지 조회, 생존 신호와 세션 시작·종료 보고를 제공한다. 시도 흐름은 작업 폴더·격리·결과 수집 공급원을 연결해야 실행한다. 공급원을 연결하지 않은 기본 실행은 계속 거부한다. Claude·Codex CLI 실행 인자·출력 해석·환경 변수 allowlist는 [src/cli/README.md](src/cli/README.md)에 있다(M5-01).
+개발 PC에서 Agent WBS에 연결하는 상주 프로그램이다. 앱 시작 뒤 서버 동기화·보유 대조·준비 점검을 마치면 아래 job을 받는다. Claude·Codex CLI 실행 인자·출력 해석·환경 변수 allowlist는 [src/cli/README.md](src/cli/README.md)에 있다.
+
+## 운영 서버 연결
+
+기본 실행(`pnpm start`, `node src/main.ts`)은 항상 엄격하게 검사한다. `NODE_ENV`를 지우거나 다른 값으로 바꿔도 `AWBS_URL=https://127.0.0.1:8443`과 절대 경로 `AWBS_CA_FILE`이 필요하다. CA 파일은 PEM 형식의 CA 인증서 한 장이다. 서버 연결만 그 CA를 믿고 이름과 만료를 확인한다. GitHub·npm·CLI의 공인 인증서 검증은 그대로다. redirect는 따라가지 않는다.
+
+토큰은 절대 경로 `AWBS_RUNNER_TOKEN_FILE`에서 읽는다. 이 설정이 없으면 systemd의 `CREDENTIALS_DIRECTORY/runner-token`을 읽는다. 실행 사용자 소유의 일반 파일이어야 하며, 권한은 `0600` 또는 systemd가 전달하는 읽기 전용 `0400`, 크기는 4 KiB 이하여야 한다. 다른 사용자 소유·그룹/기타 권한·디렉토리·심볼릭 링크·FIFO는 거부한다. 파일 읽기나 토큰 검사가 실패하면 다른 토큰으로 넘어가지 않는다. 엄격 모드에서 `AWBS_RUNNER_TOKEN` 환경 변수는 빈 값이어도 시작을 거부하므로 그 줄을 지운다.
+
+운영 환경에 `NODE_EXTRA_CA_CERTS` 또는 `NODE_TLS_REJECT_UNAUTHORIZED`가 있으면 값이 비어 있어도 요청 전에 종료한다. 실행 중에 지워서 계속하지 않는다. 서비스 설치기의 환경 정리와 preflight는 별도 W3 작업이다.
+
+개발 HTTP·환경 토큰은 Git 저장소 안에서 `pnpm dev` 또는 `node src/main.ts --development`로 명시적으로 요청할 때만 쓴다. `CREDENTIALS_DIRECTORY`나 `INVOCATION_ID`가 있으면 값이 비어 있어도 서비스로 보고 이 예외를 끈다. `.git`이 없는 설치 사본과 `NODE_ENV=production`·알 수 없는 `NODE_ENV`에서도 예외를 끈다. 개발을 켜는 환경 변수는 없다. 서비스의 고정된 실행 명령에는 `--development`를 넣지 않는다.
+
+W3 preflight도 `src/config.ts`의 `loadConfig(env)`를 그대로 부르면 같은 엄격 검사를 쓴다. 판정은 `src/security/mode.ts`의 `requiresSecureRunner(env, development = false)` 한곳에 있다. 두 번째 인자는 실행 인자에서만 얻으며 `runner.env`에서 읽지 않는다.
+
+CA 파일은 시작할 때 한 번 읽으므로 **CA를 교체하면 Runner도 재시작해야 한다.** 같은 CA로 서버 인증서만 갱신할 때는 새 연결부터 새 인증서를 확인한다. 기존 keep-alive 연결은 닫힐 때까지 유지될 수 있다.
+
+**W4 병합 뒤 옛 Runner가 사용하는 원래 저장소에서 `git pull`하지 않는다.** 옛 사용자 서비스가 그 파일을 직접 실행하므로 다음 재시작이 HTTPS·파일 토큰 검사에서 막힌다. W3의 옛 Runner 복구본을 먼저 만들고 새 판은 별도 작업 영역에 설치한다. 새 서비스 전환·되돌리기 확인이 끝난 뒤 원래 저장소 갱신 순서를 정한다([이행 설계](../docs/ops/install-and-tls-design.md)).
+
+`pnpm -C agent-runner test -- test/api/https.test.ts`는 임시 CA와 서버로 TLS·파일 토큰·모든 API 계약·증거 업로드·중단·redirect·GitHub 신뢰 분리를 검사한다. W1 서버와 연결할 때는 고정된 W1 소스 사본을 `AWBS_W1_ROOT`, 전용 시험 DB를 `TEST_DATABASE_URL`에 지정하고 `AWBS_CALL_LIMIT=0 node --conditions=awbs-source agent-runner/scripts/verify-server-tls.ts`를 실행한다. W1 사본의 `agent-wbs` 의존성이 설치되어 있어야 한다. 이 시험은 실제 운영 진입점의 세션·heartbeat·정상 종료를 확인하고 임시 인증서와 Runner 홈을 지운다.
+
+## 작업 수신과 켜짐 조건
+
+계약의 14종을 서버 발급 코드와 대조했다. `QueuedJobs`와 기존 `Execution`·`CiJobs`가 앱의 예약 반복에서 claim한다.
+
+| job | 서버 발급 위치 | claim·실행·보고 | 켜짐 조건 |
+|---|---|---|---|
+| `repo_check` | `project/service.ts` 저장소 확인 | QueuedJobs → GitHub `checkRepository` → repo 결과·finish | GitHub 저장소 설정 시 기본 켜짐 |
+| `github_check` | `settings/routes.ts` 연결 확인 | QueuedJobs → 연결 확인 → jobId·fence 포함 GitHub 보고(서버가 job 종료) | 위와 같음 |
+| `bootstrap` | `project/service.ts`, `project/jobs.ts` 등록·확정·재시도 | QueuedJobs → runPlanningJob → progress·기술 제안·초안·finish | Planning 자동 |
+| `input_diff` | `project/service.ts`, `project/jobs.ts` 입력 분석·재시도 | QueuedJobs → runPlanningJob → progress·CP·finish | Planning 자동 |
+| `planning` | `planning/jobs.ts`, `planning/sessions.ts` 재판단·세션·CP 판단 | QueuedJobs → runPlanningJob → planning API·finish | Planning 자동 |
+| `estimate` | `planning/estimate.ts` 추정·등급 재판단 | QueuedJobs → runPlanningJob → 추정·등급·finish | Planning 자동 |
+| `split` | `planning/split.ts` 분할 요청 | QueuedJobs → runPlanningJob → 분할 CP·finish | Planning 자동 |
+| `attempt` | `runner/service.ts` 수동·자동 시도 | AttemptFlow → Execution.claim·run → status·결과·해제 | `AWBS_ATTEMPT_AUTO=1` |
+| `stop_attempt` | `runner/routes.ts` 중단 요청 | AttemptFlow → Execution.claim·stop → interrupt·해제 | 위와 같음 |
+| `integrate` | `execution/gate.ts` 통합 조건 통과 | CiJobs → IntegrationQueue → CI·병합 대기열 보고 | `AWBS_CI_AUTO=1` |
+| `ci_retry` | `ci/routes.ts` CI 다시 실행 | CiJobs → task/int 검사 → CI·finish | 위와 같음 |
+| `deploy_check` | `ci/routes.ts` 배포 확인 | QueuedJobs → runDeployCheck → CI·finish | 위와 같음 |
+| `design_apply` | `design/service.ts` 계약에 반영 | QueuedJobs → 대상 조회·격리 CLI·파일 대조·시스템 push → snapshot·finish | Planning 자동 + 시스템 배포 키 |
+| `merge_followup` | 계약에 예약됨, 현재 발급 코드 없음 | QueuedJobs → PR 병합·main 이력 확인 → snapshot·finish | CI 자동 |
+
+무료 확인은 GitHub 조회만 하므로 기본 켜짐이다. `AWBS_GITHUB_REPO=https://github.com/<owner>/<repo>`는 인증과 작업 저장소의 기준이다. 저장소 확인은 버튼이 넘긴 URL을 따로 확인하되, 설정과 다른 저장소이면 등록을 막는 이유도 보고한다. 연결 확인은 요청의 인증 방식(gh/token)을 반영한다. GitHub 설정이 없으면 위 수신은 시작하지 않는다.
+
+Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PLANNING_CLAUDE_MODEL`, 확인된 Agent 격리, 남은 호출 예산이 모두 있어야 켜진다. 기본은 꺼짐이다. `AWBS_ATTEMPT_AUTO=1`은 시도 수신을 요청하지만 남은 예산이 있어야 받으며, 하위 Agent는 항상 끈다. CI 자동에는 배포 확인 수신도 포함한다. 두 기존 플래그로 Planning이 켜지지는 않는다.
+
+## 유료 호출 상한
+
+- `AWBS_CALL_LIMIT`: 기본 **0회**, owner가 정하는 검증 전체 예산 **0~30회**. `AWBS_AGENT_MAX_EFFORT`: 기본 **high**, low·medium·high만 허용한다. 상한을 넘는 등급은 실행하지 않는다.
+- Planning·계약 반영·시도·형식 수정 요청이 같은 `PaidCalls`를 쓴다. 해당 작업의 슬롯 확보와 프로세스 등록을 마친 뒤, 실제 CLI 실행 허가 직전에 `AWBS_HOME/paid-calls.json`에 순번을 동기화한다. 그 전의 슬롯 대기·준비 실패·취소는 차감하지 않는다. 허가 직전 차감 뒤의 실패·중단은 소비하며, 재시작·프로젝트 초기화로 횟수가 돌아오지 않는다. 이 파일을 지우거나 새 홈으로 한도를 우회하지 않는다.
+- 이전 이름 `AWBS_AGENT_CALL_LIMIT`도 읽는다. 두 이름을 함께 쓸 때 값이 다르면 시작을 거부한다. M8 검증 동안 owner 결정은 `AWBS_CALL_LIMIT=30`, `AWBS_AGENT_MAX_EFFORT=high`다. 이 개발 시험은 가짜 CLI만 쓴다.
+- 하위 Agent는 끈다. 시도에 하위 Agent 정의가 켜져 있으면 실행을 거부한다. 별도 유료 세션을 장부 밖에서 만들지 않기 위해서다. 횟수는 Runner가 직접 허가한 CLI의 수이며 돈의 총액 제한이 아니다. Agent나 CI가 셸 안에서 다른 유료 CLI를 직접 실행하는 것까지 가로채지는 않는다. 검증 지시·pipeline에서 그런 실행을 허용하지 않는다.
+- 한도가 소진되면 새 유료 job을 받지 않는다. 처리 중 소진되면 해당 단계 실패를 보고한다. 무료 저장소·연결 확인은 계속한다.
+
+시작 로그와 설정 → Runner · 실행 환경의 「유료 AI 호출 한도」는 기본값에서 **「유료 호출 한도 0: AI 실행 꺼짐」**, 소진하면 **「유료 호출 한도 도달: AI 실행 꺼짐」**을 표시한다. `AWBS_ATTEMPT_AUTO=1`이어도 한도 0이면 시도 수신과 하위 Agent 실행은 꺼진다. 남은 횟수·최대 Effort와 호출별 순번·시각·job·Agent·모델·Effort·결과를 같은 상태 보고로 5초마다 갱신한다. 호출 시작·종료 로그에도 남는다. 프롬프트·토큰·업무 결과 원문은 기록하지 않는다. `succeeded`·`failed`는 CLI 종료 결과이며 후속 업무 검증 성공을 뜻하지 않는다. 종료를 확인하지 못하면 `unknown`, 실행 뒤 취소는 `cancelled`로 남기고 자동 환불하지 않는다. 재부팅 전의 `unknown`을 성공이나 실패로 꾸미지 않는다.
+
+작업 기록은 `state/queued-jobs/job.json`, Planning의 단계·전송 기록은 `state/planning/`에 둔다. 보고는 먼저 기록하고 같은 멱등 키로 보낸다. 임대를 15초마다 연장하며 만료 5초 전에 멈춘다. 같은 부팅의 재시작은 저장된 보고를 재생한다. bootId가 달라지면 옛 프로세스 종료만 `boot_changed`로 보고하고 임대 갱신·재실행을 멈춘다. 서버 만료 뒤 외부 효과가 가능한 job은 기존 `reconcile` 경로에서 실제 원격 결과를 대조한다. 부팅 변경으로 원격 쓰기 성공 여부를 추측하지 않는다. 모든 push는 서버의 외부 쓰기 권한과 현재 fence를 확인하는 기존 관문을 거친다. Agent 작업 폴더 안 git은 래퍼가 실행한다.
+
+초기 작업 구역에 파일이 없으면 bare 저장소에서 `.gitkeep` 생성 커밋을 만들고 시스템 배포 키로 보낸다. `pipeline.yaml`의 내용을 추측해 만들지는 않는다. 계약 반영은 요청 때 확인한 코드 명세와 현재 main이 같은 경우에만 수행하며, 지정 계약 파일 외 변경이나 검증 실패는 push하지 않는다. push 응답을 잃으면 저장한 결과와 원격 main을 먼저 대조한다. 코드 추출기가 없는 병합 후 snapshot은 「대조 안 함」으로 보고한다.
+
+`pnpm -C agent-runner test -- queued-app`은 가짜 HTTP·CLI로 앱 시작부터 새 10종의 수신·보고를 검사한다. `TEST_DATABASE_URL=<전용 시험 DB> pnpm -C agent-wbs test:db -- runner-app`은 실제 API·PostgreSQL·Runner 앱·브라우저와 가짜 CLI로 저장소 확인 → 연결 확인 → 등록 → 기술 확정 → WBS 초안까지 검증한다. 산출물 위치는 `AWBS_RUNNER_JOBS_EVIDENCE`(기본 `/tmp/awbs-runner-jobs-evidence`)다. 실제 유료 CLI·GitHub·운영 DB는 부르지 않는다.
 
 ```sh
 pnpm -C agent-runner install --frozen-lockfile
 pnpm -C agent-runner check     # typecheck + lint + test. 실제 Claude/Codex/GitHub를 호출하지 않는다
-pnpm -C agent-runner start     # .env의 AWBS_RUNNER_TOKEN 필요(.env.example 참고)
+pnpm -C agent-runner dev       # 저장소 안 개발 HTTP·환경 토큰(.env.example 참고)
+pnpm -C agent-runner start     # 엄격 검사: HTTPS·CA·파일 토큰 필요
 ```
 
 실제 npm 설치는 `pnpm -C agent-runner test:cli-update:real`로 따로 검사한다. 네트워크 연결과 PATH에 있는 npm·Codex·Claude, 두 CLI의 기존 로그인이 필요하다. 공식 최신 버전을 전용 임시 prefix(패키지 설치 위치)에 설치하고, 버전·로그인 상태·도움말을 확인한 뒤 링크를 교체한다. 예를 들어 Claude의 설치 후 처리 스크립트가 막혀 실행 파일이 만들어지지 않으면 이 검사가 실패한다. 모델을 호출하지 않으며, 사용 중인 전역 실행 파일의 내용·수정 시각이 같은지도 검사한다. 임시 설치는 `~/.orca/bots/agentwbs/archive/2026-11-26/M4-05/` 아래에 만들고 끝나면 지운다.
