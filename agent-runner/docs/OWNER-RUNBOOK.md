@@ -3,6 +3,9 @@
 이 문서는 owner가 직접 실행할 명령을 **순서대로** 적은 한 장입니다.
 설계와 이유는 [isolation.md](isolation.md)에 있습니다. 실행 순서는 이 문서만 따릅니다.
 
+> 이 문서는 **Agent 전용 계정**(1~6단계)만 다룹니다. Runner 자체의 설치·시작은 `install.sh`와 시스템 서비스 `agent-wbs-runner.service`로 합니다(7단계, [runner-service.md](runner-service.md)).
+> 예전 안내의 `agent-runner/.env`·`pnpm -C agent-runner start`·사용자 서비스 `awbs-runner.service`는 쓰지 않습니다.
+
 ## 시작 전에 꼭 읽기
 
 - 모든 명령은 **Runner 계정(keeproll)** 으로, **bash** 로 실행합니다.
@@ -11,11 +14,11 @@
 - 모든 명령은 **저장소 맨 위 폴더**에서 실행합니다. 먼저 아래를 한 번 실행합니다.
 
   ```bash
-  cd ~/orca/workspaces/agent-wbs/agent-isolation   # 병합 뒤에는 agent-wbs 저장소의 맨 위 폴더
+  cd /home/keeproll/projects/agent-wbs   # agent-wbs 저장소의 맨 위 폴더
   ls agent-runner/scripts/isolation                 # setup-agent-user.sh 등이 보이면 맞는 폴더
   ```
 
-- Runner가 켜져 있으면 먼저 끕니다(Runner 터미널에서 `Ctrl+C`).
+- Runner가 켜져 있으면 먼저 끕니다: `sudo systemctl stop agent-wbs-runner.service`
 - 명령마다 화면 출력을 파일로도 남깁니다. 아래 명령들은 `tee`로 `~/awbs-setup-logs/`에 저장하고, 마지막 줄에 `exit=숫자`(종료 코드)를 보여 줍니다.
 
   ```bash
@@ -148,17 +151,10 @@ sudo -u awbs-agent -H -- env -C /home/awbs-agent PATH=/srv/agentwbs/runtime/node
 - **성공이면:** Claude는 `"loggedIn": true`가 보이고, Codex는 로그인됨 문구와 함께 끝납니다.
 - 로그인 정보는 `/home/awbs-agent/.claude`·`.codex`에 저장됩니다. keeproll 계정의 로그인과는 따로입니다.
 
-## 5단계. Runner 설정(.env 한 줄)
+## 5단계. Runner 설정(할 일 없음)
 
-```bash
-touch agent-runner/.env && chmod 600 agent-runner/.env
-sed -i 's/^AWBS_AGENT_USER=.*$/AWBS_AGENT_USER=awbs-agent/' agent-runner/.env
-grep -qx 'AWBS_AGENT_USER=awbs-agent' agent-runner/.env || printf '%s\n' 'AWBS_AGENT_USER=awbs-agent' >> agent-runner/.env
-grep '^AWBS_AGENT' agent-runner/.env
-```
-
-- **하는 일:** Runner가 CLI·작업 폴더·입력 사본을 `/srv/agentwbs`에 두고, 로그인 상태를 Agent 계정으로 확인하게 합니다.
-- **성공이면:** 마지막 줄에 `AWBS_AGENT_USER=awbs-agent` 한 줄만 보입니다(`AWBS_AGENT_ROOT`·`AWBS_AGENT_EXEC` 줄이 있다면 지워도 됩니다).
+- Runner는 시스템 서비스로 돌고, 서비스 파일이 `AWBS_AGENT_USER=awbs-agent`를 고정합니다. 예전처럼 `agent-runner/.env`에 줄을 넣지 않습니다.
+- Runner 설정 파일은 설치기가 만드는 `/opt/agent-runner/etc/runner.env`입니다. 이 파일에 `AWBS_AGENT_USER`를 넣지 않습니다(설치기도 옛 `.env`에서 이 줄을 옮겨 오지 않습니다).
 
 ## 6단계. 격리 확인
 
@@ -173,23 +169,24 @@ bash agent-runner/scripts/isolation/check-agent-user.sh 2>&1 | tee ~/awbs-setup-
   - `관리자 규칙(비밀번호 없음)`: keeproll이 비밀번호 없이 root가 될 수 있다는 안내입니다. 원하면 NOPASSWD를 빼세요.
 - **실패하면:** `FAIL`로 시작하는 줄을 **그대로** 보내 주세요. 바로 아래 `진단:` 줄이 있으면 함께 보내 주세요. 특히 `허용 목록에 없는 sudo 규칙`·`해석하지 않는 sudo 출력 줄`은 이 PC의 sudo 출력 모양을 처음 보는 경우라 그 줄이 꼭 필요합니다.
 
-## 7단계. Runner 시작
+## 7단계. Runner 설치·시작
+
+Agent 계정 점검(6단계)이 통과한 뒤에 Runner를 설치합니다. 설치기는 Agent 계정을 만들지 않고 확인만 합니다. 서버와 함께 설치하는 전체 순서는 [운영 설정 안내](../../docs/ops/operations.md) 4장입니다.
 
 ```bash
-pnpm -C agent-runner start
+sudo bash /home/keeproll/projects/agent-wbs/install.sh --prefix=/opt --only=runner 2>&1 | tee ~/awbs-setup-logs/7-runner-install.log; echo "exit=${PIPESTATUS[0]}"
+sudo systemctl start agent-wbs-runner.service
+sudo /opt/agent-runner/bin/agent-wbs-runner heartbeat-check 2>&1 | tee ~/awbs-setup-logs/7-heartbeat.log; echo "exit=${PIPESTATUS[0]}"
 ```
 
-- Runner가 CLI 최신 확인과 준비 점검을 합니다. 준비 점검의 Claude·Codex 로그인 항목이 `ok`이면 됩니다.
-- 실행 계층은 연결됐습니다(isolation.md §12.2). Runner는 실행 직전마다 래퍼 점검과 사용자 scope 시험을 다시 하고, 통과할 때만 Agent 계정으로 세션을 띄웁니다.
-  - 사용자 scope에는 linger가 필요합니다. 아래로 확인합니다. `Linger=yes`가 보이면 됩니다.
-
-    ```bash
-    loginctl show-user "$USER" -p Linger
-    ```
-
-  - 실패하면 Runner 로그에 `실제 Agent 실행 보류: …`가 한 번 보입니다. 그 줄을 보내 주세요.
+- 설치기가 Runner 계정으로 Agent 계정 전체 점검(`check-agent-user.sh`)을 다시 합니다. sudo 비밀번호를 물을 수 있습니다. FAIL이 있으면 설치를 멈춥니다.
+- **성공이면:** 설치 `exit=0`, heartbeat 확인에 `heartbeat 확인: …` 줄과 `exit=0`.
+- Runner가 CLI 최신 확인과 준비 점검을 합니다. 준비 점검의 Claude·Codex 로그인 항목이 `ok`이면 됩니다(화면 설정 → Runner · 실행 환경).
+- Runner는 실행 직전마다 래퍼 점검과 사용자 scope 시험을 다시 하고, 통과할 때만 Agent 계정으로 세션을 띄웁니다(isolation.md §12.2).
+  - 사용자 scope에는 linger가 필요합니다. `loginctl show-user "$USER" -p Linger` → `Linger=yes`.
+  - 실패하면 Runner 로그(`journalctl -u agent-wbs-runner.service`)에 `실제 Agent 실행 보류: …`가 한 번 보입니다. 그 줄을 보내 주세요.
 - 참고: 시도 흐름(개발·QA·재작업·재검증 실행)은 **기본 꺼짐**입니다(CI 자동 실행과 같은 방식).
-  - 켜려면 `agent-runner/.env`에 `AWBS_ATTEMPT_AUTO=1` 한 줄을 더하고 Runner를 다시 시작합니다.
+  - 켜려면 `/opt/agent-runner/etc/runner.env`에 `AWBS_ATTEMPT_AUTO=1` 한 줄을 더하고(`sudo` 편집기) `sudo systemctl restart agent-wbs-runner.service`.
   - 왜 기본 꺼짐인가: 켜면 실제 Claude·Codex 호출(유료)이 시작됩니다. M8 실호출 전까지는 owner가 정할 때만 켭니다.
   - `AWBS_GITHUB_REPO`도 있어야 합니다. 작업 폴더를 만들 로컬 저장소를 그 주소로 찾기 때문입니다. 없으면 설정 오류로 멈춥니다.
   - 켜기 전에 아래 「래퍼·CLI를 바꾼 뒤」를 한 번 실행해 설치된 래퍼를 새것으로 바꿔야 합니다(fix3: safe.directory).
@@ -209,11 +206,11 @@ pnpm -C agent-runner start
 래퍼(`awbs-agent-exec`)를 고치면 설치본(`/usr/local/libexec/awbs-agent-exec`)은 저절로 바뀌지 않습니다. 아래를 순서대로 실행합니다.
 sudoers 규칙 한 줄은 바뀌지 않습니다(래퍼 하나만 허용).
 
-1. Runner를 끕니다(Runner 터미널에서 `Ctrl+C`).
+1. Runner를 끕니다: `sudo systemctl stop agent-wbs-runner.service`
 2. 설치 스크립트를 다시 실행합니다(이미 된 부분은 건너뛰고 래퍼만 새로 설치·점검합니다. 비밀번호를 물을 수 있습니다).
 
    ```bash
-   cd ~/orca/workspaces/agent-wbs/m8prep-exec   # 병합 뒤에는 agent-wbs 저장소의 맨 위 폴더
+   cd /home/keeproll/projects/agent-wbs   # agent-wbs 저장소의 맨 위 폴더
    bash agent-runner/scripts/isolation/setup-agent-user.sh 2>&1 | tee ~/awbs-setup-logs/fix1-setup.log; echo "exit=${PIPESTATUS[0]}"
    ```
 
@@ -232,12 +229,13 @@ sudoers 규칙 한 줄은 바뀌지 않습니다(래퍼 하나만 허용).
    ```
 
 - **성공이면:** 2·3단계 `exit=0`, `same`, 확인 스크립트 `결과: FAIL 0개`, pnpm `current → 버전`.
-- **CI 자동 실행은 기본 꺼짐입니다**(조정자 결정 7). 켜려면 `agent-runner/.env`에 `AWBS_CI_AUTO=1` 한 줄을 더하고 Runner를 다시 시작합니다.
+- **CI 자동 실행은 기본 꺼짐입니다**(조정자 결정 7). 켜려면 `/opt/agent-runner/etc/runner.env`에 `AWBS_CI_AUTO=1` 한 줄을 더하고 `sudo systemctl restart agent-wbs-runner.service`.
+- 끝나면 Runner를 다시 켭니다: `sudo systemctl start agent-wbs-runner.service`
 - **실패하면:** 그 단계의 로그 파일과 마지막 `exit=` 줄을 보내 주세요.
 
 ## 되돌리기
 
-Runner를 먼저 끕니다. 미리 보기 → 실제 순서로 실행합니다.
+Runner를 먼저 끕니다(`sudo systemctl stop agent-wbs-runner.service`). 미리 보기 → 실제 순서로 실행합니다.
 
 ```bash
 bash agent-runner/scripts/isolation/remove-agent-user.sh --dry-run 2>&1 | tee ~/awbs-setup-logs/9-remove-dry-run.log; echo "exit=${PIPESTATUS[0]}"
@@ -246,7 +244,7 @@ bash agent-runner/scripts/isolation/remove-agent-user.sh 2>&1 | tee ~/awbs-setup
 
 - **하는 일:** 실행 규칙 회수 → Agent 프로세스 종료·확인 → 예약 작업 삭제 → 계정 삭제(로그인 정보 포함) → Windows 차단 해제 → 작업 영역의 Agent 권한 흔적 정리 → 기록 삭제.
 - 작업 영역(`/srv/agentwbs`)까지 지우려면 `--purge-work`를 붙입니다.
-- `.env`의 `AWBS_AGENT_USER` 줄도 지웁니다.
+- Agent 계정이 없으면 Runner 서비스는 시작을 거부합니다. Runner도 내리려면 `sudo /opt/agent-runner/bin/uninstall.sh`.
 - **성공이면:** `exit=0`.
 - **`exit=3`이면:** 「남은 항목」 목록이 보입니다. 다른 계정을 건드리지 않으려고 일부 단계를 건너뛴 것입니다. 그 목록을 보내 주세요.
 - **다른 0 아닌 값이면:** 중간에 멈춘 것입니다. Windows 차단은 걸린 채로 남습니다. 로그를 보내 주세요.

@@ -1,5 +1,7 @@
 # M8-06 실환경 기록 — 운영 이미지 · Runner 서비스 · 백업/복원
 
+> **이 문서의 명령은 install.sh 이전 방식(저장소에서 compose up, http 5173, Runner 사용자 서비스)의 기록이다.** 지금 운영 방법은 [운영 설정 안내](operations.md)를 따른다.
+
 - 기록일: 2026-11-28 (리뷰 반영 2차)
 - 기준: main `1ce62aa`, 작업 브랜치 `keeproll/m8-06`
 - 이 PC: WSL2 + Docker Desktop 29.9.3, systemd 255, Runner 계정 keeproll(uid 1000), linger `yes`

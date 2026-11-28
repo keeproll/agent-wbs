@@ -1,7 +1,9 @@
 # Runner 시스템 서비스(agent-wbs-runner.service) 설치·운영
 
 - 설계: [설치·TLS 설계](../../docs/ops/install-and-tls-design.md) 2.3·4장·6.1(W3)
-- 이 문서는 W3 구현의 사용법이다. owner 명령서 전체(서버 포함)는 W6에서 새로 쓴다.
+- 이 문서는 Runner 시스템 서비스의 사용법이다. 서버를 포함한 전체 운영 안내는 [운영 설정 안내](../../docs/ops/operations.md)에 있다.
+- 예전 방식(사용자 서비스 `awbs-runner.service`, `systemctl --user`, `agent-runner/.env`, `pnpm -C agent-runner start`, `http://127.0.0.1:5173`)은 쓰지 않는다. 옛 사용자 서비스는 이행 되돌리기(5장)에서만 다시 쓴다.
+- Runner 설정은 `/opt/agent-runner/etc/runner.env`(비밀 아닌 줄만), 토큰은 `/opt/agent-runner/etc/secrets/runner-token`(root 0600)이다. 고친 뒤에는 `sudo systemctl restart agent-wbs-runner.service`.
 
 ## 1. 명령 한눈에
 
@@ -88,10 +90,12 @@ sudo /opt/agent-runner/bin/uninstall.sh
 
 ## 6. 격리 확인(T-1)과 대안 설계
 
+> 이 확인은 2026-11-28에 owner가 이미 했다(통과). 다시 할 필요는 없다. Runner·sudo 설정을 크게 바꿨을 때만 다시 한다. 저장소 경로는 그때 쓰는 판의 저장소로 바꾼다.
+
 시스템 서비스(`system.slice`) 안에서 `systemd-run --user --scope`로 Agent를 Runner 계정의 사용자 scope에 넣을 수 있어야 한다. 이것은 sudo가 있어야 확인할 수 있어 owner가 한 번 실행한다.
 
 ```bash
-sudo bash /home/keeproll/orca/workspaces/agent-wbs/clam/agent-runner/deploy/install/t1-system-scope-check.sh --node=/home/keeproll/.nvm/versions/node/v26.13.0/bin/node
+sudo bash /home/keeproll/projects/agent-wbs/agent-runner/deploy/install/t1-system-scope-check.sh --node=/home/keeproll/.nvm/versions/node/v26.13.0/bin/node
 ```
 
 어느 폴더에서 불러도 된다. `T-1 결과: PASS 17 / FAIL 0` 다음에 `정리: 남은 것 0`이 나오고 종료 코드가 0이면 통과다.
