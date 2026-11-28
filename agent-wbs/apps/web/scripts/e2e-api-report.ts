@@ -43,10 +43,10 @@ try {
   const apiPort = await freePort();
   const webPort = await freePort();
   const env = {
-    ...process.env,
+    ...process.env, AWBS_LOGIN_PIN_FILE: undefined,
     DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_test_report`,
     TEST_DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_test_report`,
-    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_PIN_TIME_ZONE: 'Asia/Seoul',
+    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64),
     AWBS_ORIGIN: `http://127.0.0.1:${String(webPort)}`, LOG_LEVEL: 'warn',
     // API가 쓰는 파일(Evidence·보고서 PDF, ~/.agentwbs/wbs)을 시험 전용 폴더에 둔다. 실제 사용자 폴더를 건드리지 않는다(M6-02).
     // HOME을 바꾸면 Playwright가 브라우저를 못 찾으므로 원래 설치 위치를 알려 준다.

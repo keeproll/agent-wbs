@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createPool, waitForDatabase } from '@awbs/db';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
@@ -17,7 +18,9 @@ const pool = createPool(config.databaseUrl, {
     app.log.error({ err: error }, 'DB 유휴 연결 오류');
   },
 });
-const app = buildApp(pool, loggerOptions(config.logLevel), config);
+const app = buildApp(pool, loggerOptions(config.logLevel), config, {}, {}, config.tls ? {
+  cert: readFileSync(config.tls.certFile), key: readFileSync(config.tls.keyFile), minVersion: 'TLSv1.3',
+} : undefined);
 installRunner(app, pool);
 registerRunnerMessageRoutes(app);
 const stopPruner = startChangePruner(pool, (error) => { app.log.error({ err: error }, '변경 이벤트 보존 정리 실패'); });
@@ -50,9 +53,8 @@ try {
       app.log.warn({ attempt, err: error }, 'DB 연결 재시도');
     },
   });
-  if (!isStopping() && config.lan) {
-    app.log.warn({ pinTimeZone: config.pinTimeZone }, 'LAN PIN 로그인: 같은 네트워크 누구나 날짜로 접속 가능합니다. 기존 LAN 비밀번호 설정은 사용하지 않습니다.');
-  }
+  if (!isStopping()) await pool.query("delete from lead_sessions where pin_hash<>$1", [config.loginPinTag]);
+  if (!isStopping()) await pool.query('delete from remembered_devices where pin_tag<>$1', [config.loginPinTag]);
   if (!isStopping() && config.lan && config.origin.startsWith('http:')) {
     app.log.warn('LAN 평문 HTTP에서는 같은 네트워크의 사용자가 PIN과 세션을 볼 수 있습니다. HTTPS를 사용하세요.');
   }

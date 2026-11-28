@@ -38,7 +38,7 @@ test('SIGTERM으로 정상 종료하고 토큰을 남기지 않는다', async ()
     }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const child = spawn(process.execPath, [main], { env: {
+  const child = spawn(process.execPath, [main, '--development'], { env: {
     AWBS_RUNNER_TOKEN: token, AWBS_HOME: home, AWBS_URL: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
   } });
   let output = '';
@@ -67,7 +67,7 @@ test('상태 파일 손상과 중복 실행은 비밀값 없이 다른 오류 �
   const token = 'secret-token-'.repeat(4);
   let state: State | undefined;
   const launch = async () => {
-    const child = spawn(process.execPath, [main], { env: { ...process.env, AWBS_RUNNER_TOKEN: token, AWBS_HOME: home } });
+    const child = spawn(process.execPath, [main, '--development'], { env: { ...process.env, AWBS_RUNNER_TOKEN: token, AWBS_HOME: home } });
     let output = '';
     child.stdout.on('data', (chunk) => { output += String(chunk); });
     child.stderr.on('data', (chunk) => { output += String(chunk); });

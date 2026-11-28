@@ -1,10 +1,10 @@
+import { TEST_PIN } from './pin-fixture.ts';
 // M2 통합 교차 리뷰(m2-integration-cross-review) F1·F4 재현 회귀 시험.
 // F1: analyzeInputs(프로젝트 잠금 → Gate Task 잠금)와 Task 수정(Task 잠금 → 이력 INSERT의 프로젝트 외래 키 KEY SHARE)이 교착하지 않아야 한다.
 import assert from 'node:assert/strict';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem, type PoolClient } from '@awbs/db';
 import { beforeAll, afterAll, expect, inject, test, vi } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
 import { projectWith, attemptFor } from './m208-fixture.ts';
 import { exportProject } from '../src/reset/export.ts';
 
@@ -48,8 +48,8 @@ beforeAll(async()=>{
  await owner.query("insert into input_change_commits(project_id,sha,files,state) values($1,$2,$3,'pending')",[project,report.head,report]);
  await owner.query("insert into checklist_items(project_id,task,item_key,content,required,done,verify_method,sort_order) values($1,$2,'CL-1','확인',false,false,'테스트',1)",[project,taskId]);
  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'API','코드',true,'테스트',true)",[project,taskId]);
- const token=await issueLoginLink(pool);
- const login=await app.inject({method:'POST',url:'/api/auth/session',headers:{origin},payload:{method:'link',token}});
+ const token=TEST_PIN;
+ const login=await app.inject({method:'POST',url:'/api/auth/session',headers:{origin},payload:{method: 'pin', pin: token}});
  cookie=String(login.headers['set-cookie']).split(';')[0]??'';
  csrf=(await lead('GET','/api/session')).json().csrfToken;
 });

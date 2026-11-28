@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 import { visualOut } from './support/visual.ts';
-import { todayPin } from './support/pin.ts';
+import { testPin } from './support/pin.ts';
 
 const apiAvailable = !!process.env.AWBS_E2E_API;
 test.skip(!apiAvailable, '실제 API 환경이 없다. pnpm --filter @awbs/web e2e:api-wbs로 실행한다.');
@@ -25,7 +25,7 @@ const serverErrors: string[] = [];
 async function login(page: Page) {
   page.on('response', (r) => { if (r.status() >= 500) serverErrors.push(`${r.request().method()} ${new URL(r.url()).pathname} ${String(r.status())}`); });
   await page.goto('/login');
-  const status = await page.evaluate(async pin => (await fetch('/api/auth/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin }) })).status, todayPin());
+  const status = await page.evaluate(async pin => (await fetch('/api/auth/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin }) })).status, testPin());
   expect(status).toBe(204);
 }
 

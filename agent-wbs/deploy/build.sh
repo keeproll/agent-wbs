@@ -8,14 +8,16 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 context="$(cd "$here/.." && pwd)"
-if [[ -n "$(git -C "$context" status --porcelain -- . 2>/dev/null)" ]]; then
+dirty="$(git -C "$context" status --porcelain -- .)"
+if [[ -n "$dirty" ]]; then
   echo "agent-wbs 폴더에 커밋하지 않은 변경이 있습니다. 커밋한 뒤 다시 실행하세요." >&2
   exit 2
 fi
+commit="$(git -C "$context" rev-parse HEAD)"
 tag="${1:-$(git -C "$context" rev-parse --short HEAD)}"
 [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "꼬리표 형식이 잘못되었습니다: $tag" >&2; exit 2; }
 
-docker build -f "$here/Dockerfile" --target app -t "awbs-app:$tag" --label "org.agentwbs.commit=$(git -C "$context" rev-parse HEAD)" "$context" >&2
-docker build -f "$here/Dockerfile" --target web -t "awbs-web:$tag" --label "org.agentwbs.commit=$(git -C "$context" rev-parse HEAD)" "$context" >&2
+docker build -f "$here/Dockerfile" --target app -t "awbs-app:$tag" --label "org.agentwbs.commit=$commit" "$context" >&2
+docker build -f "$here/Dockerfile" --target web -t "awbs-web:$tag" --label "org.agentwbs.commit=$commit" "$context" >&2
 echo "만듦: awbs-app:$tag, awbs-web:$tag" >&2
 echo "$tag"

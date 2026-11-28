@@ -1,3 +1,4 @@
+import type { ServerOptions } from 'node:https';
 import { pingDatabase, type Pool } from '@awbs/db';
 import { errorBody, type DbHealthResponse, type ErrorBody, type HealthResponse } from '@awbs/shared';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyServerOptions } from 'fastify';
@@ -24,8 +25,10 @@ import { registerCiRoutes } from './ci/routes.ts';
 import { resolveBasePipelineSha } from './ci/service.ts';
 
 export function buildApp(pool: Pool, logger: FastifyServerOptions['logger'] = false,
-  security: SecurityOptions = { origin: 'http://127.0.0.1:3100', lan: false }, execution: ExecutionOptions = {}, pdf: PdfOptions = {}): FastifyInstance {
+  security: SecurityOptions = { origin: 'http://127.0.0.1:3100', lan: false }, execution: ExecutionOptions = {}, pdf: PdfOptions = {}, https?: ServerOptions): FastifyInstance {
   const app = Fastify({
+    trustProxy: security.trustProxy ?? false,
+    ...(https ? { https } : {}),
     logger,
     schemaController: { compilersFactory: { buildValidator } },
     clientErrorHandler: (error, socket) => {
@@ -37,6 +40,16 @@ export function buildApp(pool: Pool, logger: FastifyServerOptions['logger'] = fa
     frameworkErrors: (_error, request, reply: FastifyReply) => {
       void reply.code(400).send(platformErrorBody('VALIDATION_FAILED', request.id));
     },
+  });
+  const proxyMissing = (security.lan || security.origin.startsWith('https:')) && !security.trustProxy?.length;
+  const proxyWarning = '신뢰 프록시 설정이 없습니다. 프록시를 쓰면 AWBS_TRUST_PROXY에 실제 프록시 IP/CIDR를 지정하고 클라이언트 주소가 구분되는지 확인하세요.';
+  let forwardedWithoutTrust = false;
+  if (proxyMissing) app.log.warn(proxyWarning);
+  app.addHook('onRequest', async request => {
+    if (proxyMissing && !forwardedWithoutTrust && ['forwarded', 'x-forwarded-for', 'x-real-ip'].some(header => request.headers[header] !== undefined)) {
+      forwardedWithoutTrust = true;
+      app.log.warn('신뢰하지 않는 프록시 헤더를 받았습니다. 전달 주소를 무시하므로 여러 사용자가 한 주소로 보일 수 있습니다. AWBS_TRUST_PROXY를 확인하세요.');
+    }
   });
   app.addHook('preHandler', validateTransport);
   installSecurity(app, pool, security);
@@ -61,7 +74,7 @@ export function buildApp(pool: Pool, logger: FastifyServerOptions['logger'] = fa
 
   app.get('/health/db', async (request, reply): Promise<DbHealthResponse | ErrorBody> => {
     try {
-      return { db: 'ok', latencyMs: await pingDatabase(pool) };
+      return { db: 'ok', latencyMs: await pingDatabase(pool), ...(proxyMissing ? { warnings: [forwardedWithoutTrust ? `프록시 헤더를 무시하고 있습니다. ${proxyWarning}` : proxyWarning] } : {}) };
     } catch (error) {
       request.log.error({ err: error }, 'DB 확인 실패');
       return reply.code(503).send(

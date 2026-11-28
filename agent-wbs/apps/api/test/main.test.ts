@@ -7,7 +7,7 @@ const main = join(import.meta.dirname, '../src/main.ts');
 
 function start(env: NodeJS.ProcessEnv) {
   const child = spawn(process.execPath, ['--conditions=awbs-source', main], {
-    env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_x', ...env },
+    env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_x', AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64), ...env },
   });
   const state = { output: '' };
   child.stdout.on('data', (chunk) => (state.output += String(chunk)));
@@ -34,3 +34,11 @@ test('신호 없이 DB에 끝내 연결하지 못하면 3회 재시도 후 종�
   expect(state.output.match(/DB 연결 재시도/g)).toHaveLength(3);
   expect(state.output).toContain('기동 실패');
 }, 15_000);
+
+test.each(['', '73928x', '123456'])('잘못된 PIN 설정이면 DB 연결 전에 시작을 거부하고 값을 출력하지 않는다', async pin => {
+  const { child, state } = start({ NODE_ENV: 'production', AWBS_TLS_CERT_FILE: 'unused-cert', AWBS_TLS_KEY_FILE: 'unused-key', AWBS_LOGIN_PIN: pin });
+  expect(await once(child, 'close')).toEqual([1, null]);
+  expect(state.output).toContain('PIN');
+  expect(state.output).not.toContain('DB 연결 재시도');
+  if (pin) expect(state.output).not.toContain(pin);
+});

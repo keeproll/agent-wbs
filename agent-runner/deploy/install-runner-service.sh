@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# Runner를 systemd 사용자 서비스로 설치한다(M8-06). Runner 계정(사람 계정)으로, 저장소 맨 위 폴더에서 bash로 실행한다.
+# 옛 Runner 사용자 서비스(awbs-runner.service, M8-06 방식)를 지우는 데만 쓴다. Runner 계정으로 bash로 실행한다.
 #
-#   bash agent-runner/deploy/install-runner-service.sh --dry-run   # 아무것도 바꾸지 않고 점검·검증만
-#   bash agent-runner/deploy/install-runner-service.sh             # 설치 + 부팅 때 자동 시작 등록(시작은 하지 않음)
-#   bash agent-runner/deploy/install-runner-service.sh --uninstall # 멈추고 지움
+#   bash agent-runner/deploy/install-runner-service.sh --uninstall # 옛 사용자 서비스를 멈추고 지움
 #
-# 선택: --name <이름>(기본 awbs-runner) · --node <node 실행 파일 절대 경로>(기본: 지금 PATH의 node) · --out <폴더>(--dry-run 결과를 둘 곳)
+# 설치는 더 이상 이 스크립트로 하지 않는다. Runner는 시스템 서비스 agent-wbs-runner.service로 설치한다:
+#   sudo bash install.sh --prefix=/opt --only=runner      (agent-runner/docs/runner-service.md)
+# 이행 되돌리기도 이 스크립트가 아니라 설치기가 만든 복구본을 쓴다(sudo /opt/agent-wbs/bin/agent-wbs legacy-rollback).
+# 아래의 옛 설치 코드는 한 판 동안 기록으로 남기고, 다음 판에서 지운다(설계 docs/ops/install-and-tls-design.md 6.2).
 #
-# 설치 전에 확인하는 것(하나라도 틀리면 설치하지 않는다):
-#   1. linger가 켜져 있다. 왜: 재시작 뒤 아무도 로그인하지 않으면 사용자 systemd가 없어 Runner와 세션 scope가 뜨지 않는다.
-#   2. Agent 전용 계정 awbs-agent와 root 소유 실행 래퍼가 있다(Q-08 B, agent-runner/docs/OWNER-RUNBOOK.md 1~2-2단계).
-#   3. agent-runner/.env가 있고 권한이 600이며 AWBS_RUNNER_TOKEN 줄이 있다(값은 읽지 않는다).
-#   4. node가 26.13 이상 26 계열이다.
-# sudo를 쓰지 않는다. 관리자 단계(linger·전용 계정)는 owner가 먼저 한다(docs/ops/operations.md).
+# 선택: --name <이름>(기본 awbs-runner)
 set -euo pipefail
 
 name=awbs-runner
@@ -26,13 +22,19 @@ while (($#)); do
     --name) name="${2:?--name 값이 필요합니다}"; shift ;;
     --node) node_bin="${2:?--node 값이 필요합니다}"; shift ;;
     --out) out="${2:?--out 값이 필요합니다}"; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "알 수 없는 선택: $1" >&2; exit 2 ;;
   esac
   shift
 done
 [[ "$name" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || { echo "--name은 영문 소문자·숫자·-만 씁니다: $name" >&2; exit 2; }
 if [[ "$(id -u)" == 0 ]]; then echo "root로 실행하지 마세요. Runner 계정으로 실행합니다." >&2; exit 2; fi
+if [[ "$mode" != uninstall ]]; then
+  echo "이 스크립트로는 더 이상 설치하지 않습니다. Runner는 시스템 서비스로 설치합니다:" >&2
+  echo "  sudo bash <저장소>/install.sh --prefix=/opt --only=runner   (agent-runner/docs/runner-service.md)" >&2
+  echo "옛 사용자 서비스를 지울 때만: bash agent-runner/deploy/install-runner-service.sh --uninstall" >&2
+  exit 2
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"

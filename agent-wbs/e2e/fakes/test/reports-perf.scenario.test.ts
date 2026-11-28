@@ -12,8 +12,8 @@ import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, expect, inject, test } from 'vitest';
 import { seoulDay } from '../../../packages/shared/src/index.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem, type Pool } from '../../../packages/db/src/index.ts';
-import { buildApp } from '../../../apps/api/src/app.ts';
-import { issueLoginLink } from '../../../apps/api/src/platform/credentials.ts';
+import { buildApp } from '../../../apps/api/test/pin-fixture.ts';
+import { TEST_PIN } from '../../../apps/api/test/pin-fixture.ts';
 
 let owner: Pool;
 let pool: Pool;
@@ -49,7 +49,7 @@ test('Task 1,000개(진행 중 1,000개)에서 화면의 보고서 생성·열�
   const app = buildApp(pool, false, { origin, lan: false });
   const base = await app.listen({ host: '127.0.0.1', port: 0 });
   try {
-    const login = await fetch(`${base}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: await issueLoginLink(pool) }) });
+    const login = await fetch(`${base}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: TEST_PIN }) });
     const cookie = login.headers.get('set-cookie')?.split(';')[0];
     assert(cookie);
     const { csrfToken } = await (await fetch(`${base}/api/session`, { headers: { cookie } })).json() as { csrfToken: string };

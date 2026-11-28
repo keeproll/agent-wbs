@@ -1,8 +1,9 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, inject, test } from 'vitest';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 import { installRunner } from '../src/runner/routes.ts';
 import { installCiRunner } from '../src/ci/routes.ts';
 import { observedBases } from '../src/ci/pipeline.ts';
@@ -66,8 +67,8 @@ beforeAll(async () => {
   await runMigrations(owner);
   await seedSystem(owner);
   bearer = await issueRunnerToken(pool,'ci','fake');
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method:'POST',url:'/api/auth/session',headers:{ origin:'http://127.0.0.1:3100' },payload:{ method:'link',token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method:'POST',url:'/api/auth/session',headers:{ origin:'http://127.0.0.1:3100' },payload:{ method: 'pin', pin: token } });
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await get('session')).json().csrfToken as string;
 });

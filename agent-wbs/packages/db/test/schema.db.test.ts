@@ -607,7 +607,7 @@ test.each([true, false])(
         "insert into github_settings(mode,status,scopes,secret_key) values('token','ok',null,'github')",
       );
       await c.query(
-        "insert into lead_sessions(token_hash,expires_at,csrf) values('hash',now()+interval '1 hour','csrf')",
+        "insert into lead_sessions(token_hash,expires_at,csrf,pin_hash) values('hash',now()+interval '1 hour','csrf','fixture-hash')",
       );
       await c.query("insert into mail_settings(secret_key) values('smtp')");
       await c.query('set local role awbs_app');

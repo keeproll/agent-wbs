@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# Agent WBS Runner 관리 명령(설계 docs/ops/install-and-tls-design.md 4장·6.1).
+# install.sh가 <prefix>/agent-runner/bin/agent-wbs-runner 로 설치한다(root 0755).
+#
+#   agent-wbs-runner preflight          서비스가 시작 직전에 부른다(ExecStartPre, Runner 계정으로). 사람이 불러도 된다
+#   sudo agent-wbs-runner enroll        Runner 토큰 자동 등록(4.5). 토큰 파일이 이미 있으면 아무것도 하지 않는다
+#   sudo agent-wbs-runner enroll --reissue [--revoke-from-env <옛 .env>]
+#                                       새 토큰을 먼저 발급·저장하고, 옛 토큰은 그 뒤에 폐기한다
+#   agent-wbs-runner status             서비스 상태·판·runtime 버전·토큰 파일 유무(값은 보지 않음)
+#   sudo agent-wbs-runner verify        releases/<판>·runtime 내용 지문 대조
+#   sudo agent-wbs-runner heartbeat-check [--wait=<초>]   이 Runner ID의, 이번 서비스 시작 뒤 세션에 이 확인 뒤 heartbeat가 오는지(기본 150초까지 기다림)
+#   sudo agent-wbs-runner legacy-rollback   이행 되돌리기(6.1 「되돌리기」): 옛 사용자 서비스와 옛 http 서버로 돌아간다
+#
+# 비밀 값(Runner 토큰)은 어떤 명령도 화면에 출력하지 않는다. 파일 사이로만 옮긴다.
+#
+# 시험 전용 환경 변수(운영에서 쓰지 않는다. 서비스 파일에도 넣지 않는다):
+#   AWBS_TEST_OWNER       있으면 root가 아니어도 실행하고, 파일 주인으로 이 계정을 기대한다
+#   AWBS_SERVER_BIN       서버 관리 명령(기본 <prefix>/agent-wbs/bin/agent-wbs)
+#   AWBS_TEST_BIN         가짜 명령 폴더(시험 모드 필수). Runner 계정 명령도 이 폴더를 먼저 본다(실제 사용자 systemd를 건드리지 않게)
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="${AWBS_RUNNER_ROOT:-$(cd "$(dirname "$self")/.." && pwd)}"
+PREFIX="$(dirname "$ROOT")"
+ETC="$ROOT/etc"
+RUNNER_ENV="$ETC/runner.env"
+INSTALL_ENV="$ETC/install.env"
+TOKEN="$ETC/secrets/runner-token"
+RT="$ROOT/runtime/current/bin"
+UNIT=agent-wbs-runner.service
+LEGACY_UNIT=awbs-runner.service
+SERVER_UNIT=agent-wbs.service
+SERVER_BIN="${AWBS_SERVER_BIN:-$PREFIX/agent-wbs/bin/agent-wbs}"
+OWNER="${AWBS_TEST_OWNER:-root}"
+PNPM_VERSION=12.16.1
+
+say() { printf '%s\n' "$*"; }
+warn() { printf '경고: %s\n' "$*" >&2; }
+die() { printf '실패: %s\n' "$*" >&2; exit "${2:-1}"; }
+
+# install.env는 설치기가 적은 비밀 아닌 값(RUNNER_USER 등)이다. 셸 코드로 실행하지 않고 KEY=VALUE 줄만 읽는다.
+env_value() { # $1 파일 $2 키 → 값(없으면 빈 문자열). 값은 이 프로그램 안에서만 쓴다
+  [[ -r "$1" ]] || return 0
+  sed -n "s/^$2=//p" "$1" | tail -n1
+}
+load_install() {
+  [[ -r "$INSTALL_ENV" ]] || die "설치 정보가 없습니다: $INSTALL_ENV (install.sh를 먼저 실행하세요)" 2
+  RUNNER_USER="$(env_value "$INSTALL_ENV" RUNNER_USER)"
+  RUNNER_UID="$(env_value "$INSTALL_ENV" RUNNER_UID)"
+  RUNNER_HOME="$(env_value "$INSTALL_ENV" RUNNER_HOME)"
+  [[ "$RUNNER_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$RUNNER_UID" =~ ^[0-9]+$ && "$RUNNER_HOME" == /* ]] || die "설치 정보 형식이 잘못되었습니다: $INSTALL_ENV" 2
+}
+fingerprint() { (cd "$1" && { find . -type f ! -name MANIFEST.sha256 -print0 | sort -z | xargs -0 -r sha256sum; find . -type l -printf 'link %p -> %l\n' | sort; }); }
+same_print() { [[ -r "$2" ]] && cmp -s <(fingerprint "$1") "$2"; } # $1 폴더 $2 지문 파일(install-runner.sh와 같은 형식)
+need_root() { [[ -n "${AWBS_TEST_OWNER:-}" || $EUID == 0 ]] || die "sudo로 실행하세요: sudo $self $*" 2; }
+
+# Runner 계정으로 실행(환경은 비우고 필요한 것만 준다). root가 아니면(시험) 그대로 실행한다.
+as_runner() {
+  local base=(env -i "PATH=${AWBS_TEST_OWNER:+${AWBS_TEST_BIN:?시험 모드는 AWBS_TEST_BIN이 필요합니다}:}$RT:/usr/local/bin:/usr/bin:/bin" "HOME=$RUNNER_HOME" "XDG_RUNTIME_DIR=/run/user/$RUNNER_UID" LANG=C.UTF-8)
+  [[ -n "${AWBS_TEST_OWNER:-}" ]] && base+=("FAKE_STATE=${FAKE_STATE:-}" "AWBS_TEST_SYSTEMD_DIR=${AWBS_TEST_SYSTEMD_DIR:-}")
+  if [[ $EUID == 0 ]]; then runuser -u "$RUNNER_USER" -- "${base[@]}" "$@"; else "${base[@]}" "$@"; fi
+}
+# 사용자 systemd(옛 Runner 서비스가 사는 곳)에 묻는다.
+user_systemctl() { as_runner systemctl --user "$@"; }
+
+# ---------- preflight(서비스 계정으로, ExecStartPre) ----------
+# 하나라도 틀리면 시작하지 않는다. 출력에 값은 넣지 않는다(키 이름·경로만).
+FORBIDDEN_KEYS='NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|NODE_OPTIONS|AWBS_RUNNER_TOKEN'
+check_runner_env() { # $1 파일 → 금지 줄이 있으면 키 이름을 출력하고 1
+  local bad
+  bad="$(grep -oE "^[[:space:]]*(export[[:space:]]+)?($FORBIDDEN_KEYS)[[:space:]]*=" "$1" 2>/dev/null | grep -oE "$FORBIDDEN_KEYS" | sort -u | tr '\n' ' ' || true)"
+  [[ -z "$bad" ]] || { printf '%s' "$bad"; return 1; }
+}
+cmd_preflight() {
+  local fails=0 f got v
+  pf() { say "preflight FAIL: $*" >&2; fails=$((fails + 1)); }
+  [[ $EUID != 0 ]] || pf "root로 실행하고 있습니다. 서비스는 User=<Runner 계정>으로 돈다"
+  # 두 Runner 동시 실행 거부(4.3 5번). 사용자 systemd에 닿지 못하면 옛 사용자 서비스도 돌 수 없다.
+  if XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user is-active --quiet "$LEGACY_UNIT" 2>/dev/null; then
+    pf "옛 사용자 서비스 $LEGACY_UNIT 가 켜져 있습니다. 두 Runner를 함께 켜지 않습니다(systemctl --user disable --now $LEGACY_UNIT)"
+  fi
+  # 검증 끄기·추가 CA·토큰 환경 변수(5.5, T-9). 서비스 파일 UnsetEnvironment가 먼저 지우고, 여기서 한 번 더 본다.
+  for v in NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED NODE_OPTIONS AWBS_RUNNER_TOKEN; do
+    [[ -z "${!v+x}" ]] || pf "환경에 $v 가 있습니다(값은 보지 않음). 서비스 Runner에는 둘 수 없습니다"
+  done
+  if [[ ! -r "$RUNNER_ENV" ]]; then pf "설정 파일을 읽을 수 없습니다: $RUNNER_ENV"
+  elif ! got="$(check_runner_env "$RUNNER_ENV")"; then pf "$RUNNER_ENV 에 둘 수 없는 줄: $got(지우고 다시 시작하세요)"; fi
+  # runtime의 도구가 서비스 PATH에서 runtime 안의 파일로 찾아지는가(2.3 3번, T-10)
+  for f in node npm npx pnpm; do
+    got="$(command -v "$f" || true)"
+    [[ "$got" == "$RT/$f" ]] || pf "$f 가 runtime($RT) 안에서 찾아지지 않습니다(찾은 곳: ${got:-없음})"
+  done
+  v="$("$RT/node" -p 'process.versions.node' 2>/dev/null || true)"
+  [[ "$v" =~ ^26\.([0-9]+)\. ]] && ((BASH_REMATCH[1] >= 13)) || pf "node 버전이 26.13 이상 26 계열이 아닙니다: ${v:-실행 불가}"
+  "$RT/npm" --version >/dev/null 2>&1 || pf "npm 실행 불가"
+  "$RT/npx" --version >/dev/null 2>&1 || pf "npx 실행 불가"
+  v="$("$RT/pnpm" --version 2>/dev/null || true)"
+  [[ "$v" == "$PNPM_VERSION" ]] || pf "pnpm 버전이 $PNPM_VERSION 이 아닙니다: ${v:-실행 불가}"
+  [[ -r "$ROOT/current/src/main.ts" ]] || pf "지금 판(current)이 없습니다: $ROOT/current"
+  if ((fails == 0)); then
+    # Runner와 같은 엄격 판정(W4 loadConfig, --development 없음). 토큰 파일·CA·https·금지 환경 변수를 여기서 다시 본다.
+    if ! got="$(cd "$ROOT/current" && "$RT/node" scripts/service-check.ts 2>&1)"; then
+      pf "Runner 설정 점검 실패"; printf '%s\n' "$got" | sed 's/^/  /' >&2
+    fi
+  fi
+  ((fails == 0)) || die "preflight 실패 $fails 건. 시작하지 않습니다." 3
+  say "preflight 통과"
+}
+
+# ---------- enroll(4.5) ----------
+health_url() {
+  local url; url="$(env_value "$RUNNER_ENV" AWBS_URL)"
+  [[ "$url" =~ ^https://[^/?#@]+$ ]] || die "runner.env의 AWBS_URL이 https 주소가 아닙니다." 2
+  printf '%s/health' "$url"
+}
+server_up() { curl -fsS --max-time 10 --proto '=https' --cacert "$ETC/ca.crt" -o /dev/null "$(health_url)" 2>/dev/null; }
+token_ok() { # $1 파일 → 한 줄, 32자 이상 출력 가능 문자(값은 출력하지 않는다)
+  [[ -s "$1" && "$(wc -l < "$1")" == 1 ]] && grep -qxE '[!-~]{32,}' "$1"
+}
+put_token() { # $1 새 토큰 임시 파일 → etc/secrets/runner-token 원자적 교체(root 0600)
+  install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0600 "$1" "$TOKEN.new.$$"
+  mv -f "$TOKEN.new.$$" "$TOKEN"
+}
+# 폐기 보류 목록(리뷰 2): 폐기해야 하는 옛 토큰을 root 0600 파일에 줄마다 둔다. 폐기에 성공한 줄만 지운다.
+#   PENDING       = 새 토큰 저장이 확인된 뒤의 「폐기할 옛 토큰」 목록. 다음 enroll(옵션 없이도)이 먼저 처리한다.
+#   NEXT, BASIS   = 이번 다시 발급에서 폐기할 후보와, 후보를 적을 때의 토큰 파일 사본.
+#                   새 토큰 저장이 확인되면 NEXT를 PENDING으로 옮긴다. 그 전에 끊겼으면 다음 실행이 토큰 파일과 BASIS를 비교해
+#                   같으면(새 토큰 저장 전) 후보를 버리고(옛 토큰은 아직 현재 토큰), 다르면(저장 뒤) PENDING으로 옮긴다.
+PENDING="$ETC/secrets/revoke-pending"
+NEXT="$ETC/secrets/revoke-next"
+BASIS="$ETC/secrets/revoke-next.basis"
+secret_write() { # $1 대상, 표준 입력 → root 0600 원자적 쓰기
+  local t="$1.tmp.$$"
+  (umask 077; cat > "$t") && chmod 0600 "$t" && mv -f "$t" "$1"
+}
+recover_next() {
+  [[ -e "$NEXT" ]] || return 0
+  local basis_same=0
+  if [[ -e "$BASIS" ]]; then cmp -s "$BASIS" "$TOKEN" && basis_same=1
+  else [[ ! -e "$TOKEN" ]] && basis_same=1; fi
+  if ((basis_same)); then
+    say "  지난 다시 발급이 새 토큰 저장 전에 멈췄습니다. 옛 토큰은 그대로 현재 토큰이라 폐기 후보를 버립니다."
+  else
+    { cat "$PENDING" 2>/dev/null || true; cat "$NEXT"; } | { grep -vxF -f <(cat "$TOKEN" 2>/dev/null) || true; } | sort -u | secret_write "$PENDING"
+    say "  지난 다시 발급의 폐기 후보를 폐기 보류 목록으로 옮겼습니다(새 토큰은 이미 저장됨)."
+  fi
+  rm -f -- "$NEXT" "$BASIS"
+}
+process_pending() { # 보류 목록의 옛 토큰을 하나씩 폐기. 실패한 줄은 남긴다. 현재 토큰과 같은 줄은 폐기하지 않는다.
+  [[ -s "$PENDING" ]] || { rm -f -- "$PENDING"; return 0; }
+  local line kept=0 done_n=0 rest; rest="$(mktemp)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    if [[ -e "$TOKEN" && "$line" == "$(cat "$TOKEN")" ]]; then say "  경고: 보류 목록에 현재 토큰이 있어 폐기하지 않고 뺍니다."; continue; fi
+    if printf '%s\n' "$line" | "$SERVER_BIN" revoke-runner >/dev/null; then done_n=$((done_n + 1))
+    else printf '%s\n' "$line" >> "$rest"; kept=$((kept + 1)); fi
+  done < "$PENDING"
+  if ((kept)); then secret_write "$PENDING" < "$rest"; else rm -f -- "$PENDING"; fi
+  rm -f -- "$rest"
+  ((done_n)) && say "  옛 Runner 토큰 폐기 $done_n 개"
+  ((kept == 0)) || die "옛 토큰 $kept 개를 폐기하지 못했습니다(새 토큰은 저장돼 있고 Runner는 새 토큰으로 동작합니다). 서버 상태를 확인한 뒤 다시: sudo $self enroll" 5
+}
+# 서비스 상태 되돌리기(리뷰 3): 멈춘 뒤에는 어떤 이유로 끝나든(실패·INT·TERM) 원래 켜져 있었으면 다시 켠다.
+ENROLL_RESTART=0
+enroll_exit() {
+  local rc=$?
+  rm -rf -- "${ENROLL_WORK:-}"
+  if ((ENROLL_RESTART)) && ! systemctl is-active --quiet "$UNIT" 2>/dev/null; then
+    if systemctl start "$UNIT"; then say "  $UNIT 를 원래대로 다시 켰습니다(토큰 파일은 $( ((rc)) && echo '바꾸기 전 그대로' || echo '새 것'))."
+    else printf '실패: %s 를 다시 켜지 못했습니다. 확인: journalctl -u %s\n' "$UNIT" "$UNIT" >&2; ((rc)) || rc=6; fi
+  fi
+  exit "$rc"
+}
+cmd_enroll() {
+  need_root enroll
+  load_install
+  local reissue=0 from_env="" arg
+  while (($#)); do
+    case "$1" in
+      --reissue) reissue=1 ;;
+      --revoke-from-env) from_env="${2:?--revoke-from-env <옛 .env>}"; shift ;;
+      --revoke-from-env=*) from_env="${1#*=}" ;;
+      *) die "알 수 없는 옵션: $1" 2 ;;
+    esac
+    shift
+  done
+  [[ -z "$from_env" || $reissue == 1 ]] || die "--revoke-from-env 는 --reissue 와 함께 씁니다." 2
+  local need_server=0
+  [[ -e "$NEXT" || -s "$PENDING" || ! -e "$TOKEN" || $reissue == 1 ]] && need_server=1
+  if ((need_server == 0)); then say "Runner 토큰 파일이 이미 있습니다(그대로 둠, 값은 보지 않음). 다시 발급: --reissue"; return 0; fi
+  if [[ ! -x "$SERVER_BIN" ]]; then
+    say "이 PC에 서버 관리 명령이 없어 자동 등록을 건너뜁니다($SERVER_BIN). 서버 쪽에서 발급한 토큰을 $TOKEN (root 0600)에 두세요(4.5)."
+    return 4
+  fi
+  [[ -r "$ETC/ca.crt" ]] || die "서버 CA가 없습니다: $ETC/ca.crt" 2
+  if ! server_up; then
+    say "서버가 응답하지 않습니다($(health_url)). 서버를 먼저 시작한 뒤 다시 실행하세요:"
+    say "  sudo systemctl start $SERVER_UNIT && sudo $PREFIX/agent-wbs/bin/agent-wbs runner-enroll$( ((reissue)) && echo ' --reissue')"
+    return 4
+  fi
+  local work; work="$(mktemp -d)"; chmod 0700 "$work"
+  ENROLL_WORK="$work"; trap enroll_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  # 0. 지난 실행이 남긴 폐기 후보·보류부터 처리한다(옛 토큰을 잃지 않게)
+  recover_next
+  process_pending
+  if [[ -e "$TOKEN" && $reissue == 0 ]]; then say "Runner 토큰 파일이 이미 있습니다(그대로 둠). 남은 폐기는 처리했습니다."; return 0; fi
+  # 1. 이번 다시 발급의 폐기 후보를 먼저 적는다(새 토큰 저장 확인 뒤에만 보류 목록으로 옮겨 폐기한다)
+  if ((reissue)); then
+    {
+      if [[ -n "$from_env" ]]; then
+        [[ -r "$from_env" ]] || die "옛 .env를 읽을 수 없습니다: $from_env" 2
+        sed -n 's/^AWBS_RUNNER_TOKEN=//p' "$from_env" | tail -n1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/" > "$work/env-old"
+        token_ok "$work/env-old" || die "옛 .env에서 Runner 토큰 줄을 찾지 못했습니다(값은 보지 않음): $from_env" 2
+        cat "$work/env-old"
+      fi
+      [[ -e "$TOKEN" ]] && cat "$TOKEN"
+    } > "$work/next"
+    if [[ -s "$work/next" ]]; then
+      if [[ -e "$TOKEN" ]]; then secret_write "$BASIS" < "$TOKEN"; else rm -f -- "$BASIS"; fi
+      secret_write "$NEXT" < "$work/next"
+    fi
+  fi
+  # 2. Runner 서비스가 켜져 있으면 멈춘다(데이터 폴더 잠금). 이 뒤로는 어떻게 끝나든 원래대로 다시 켠다(enroll_exit).
+  if systemctl is-active --quiet "$UNIT" 2>/dev/null; then ENROLL_RESTART=1; systemctl stop "$UNIT"; say "  $UNIT 멈춤(데이터 폴더 잠금 때문)"; fi
+  # 3. Runner 계정으로 공개키·Runner ID(상태 파일의 실제 ID)
+  local pubdir home id
+  pubdir="$(as_runner mktemp -d)"
+  home="$(env_value "$RUNNER_ENV" AWBS_HOME)"; home="${home:-$RUNNER_HOME/.agentwbs}"
+  if ! id="$(cd "$ROOT/current" && as_runner "AWBS_HOME=$home" "$RT/node" scripts/runner-public-key.ts "$pubdir/runner.pub")"; then
+    as_runner rm -rf "$pubdir"; die "Runner 공개키를 만들지 못했습니다(옛 토큰 그대로)."
+  fi
+  [[ "$id" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || { as_runner rm -rf "$pubdir"; die "Runner ID 형식이 맞지 않습니다(옛 토큰 그대로)."; }
+  cp "$pubdir/runner.pub" "$work/runner.pub"; as_runner rm -rf "$pubdir"
+  # 4. 서버에서 발급 → 화면이 아닌 임시 파일(0600)로 받는다
+  "$SERVER_BIN" runner-token "$id" "$work/runner.pub" > "$work/new" || die "Runner 토큰 발급 실패(옛 토큰 그대로)."
+  token_ok "$work/new" || die "발급 결과 형식이 맞지 않습니다(값은 보지 않음). 옛 토큰 그대로."
+  # 5. 새 토큰 저장이 먼저(4.5). 저장이 실패하면 옛 토큰 파일은 그대로다(mv는 원자적).
+  put_token "$work/new" || die "새 토큰 저장 실패(디스크·권한 확인). 옛 토큰 그대로."
+  cmp -s "$work/new" "$TOKEN" || die "토큰 저장 확인 실패. 다시 실행하면 지난 상태를 보고 이어 갑니다."
+  say "  새 Runner 토큰 저장: $TOKEN (root 0600, 값은 출력하지 않음)"
+  # 6. 저장이 확인됐으니 이번 폐기 후보를 보류 목록으로 옮긴다
+  if [[ -e "$NEXT" ]]; then
+    { cat "$PENDING" 2>/dev/null || true; cat "$NEXT"; } | { grep -vxF -f "$TOKEN" || true; } | sort -u | secret_write "$PENDING"
+    rm -f -- "$NEXT" "$BASIS"
+  fi
+  if ((ENROLL_RESTART)); then systemctl start "$UNIT" && { ENROLL_RESTART=0; say "  $UNIT 다시 시작"; }; fi
+  # 7. 옛 토큰 폐기는 나중. 표준 입력으로만 넘긴다(화면·인자에 쓰지 않음)
+  process_pending
+  say "Runner 등록 완료"
+}
+
+# ---------- status·verify ----------
+cmd_status() {
+  local active enabled cur
+  active="$(systemctl is-active "$UNIT" 2>/dev/null || true)"; enabled="$(systemctl is-enabled "$UNIT" 2>/dev/null || true)"
+  cur="$( [[ -L "$ROOT/current" ]] && basename "$(readlink "$ROOT/current")" || echo 없음)"
+  say "서비스 $UNIT: ${active:-unknown} / ${enabled:-unknown}"
+  say "판(current): $cur"
+  say "runtime: node $("$RT/node" --version 2>/dev/null || echo 없음), npm $("$RT/npm" --version 2>/dev/null || echo 없음), pnpm $("$RT/pnpm" --version 2>/dev/null || echo 없음)"
+  say "Runner 토큰 파일: $([[ -e "$TOKEN" ]] && echo '있음(값은 보지 않음)' || echo '없음 — sudo agent-wbs-runner enroll')"
+  say "CA: $([[ -r "$ETC/ca.crt" ]] && openssl x509 -in "$ETC/ca.crt" -noout -enddate 2>/dev/null | sed 's/notAfter=/만료 /' || echo 없음)"
+  say "로그: journalctl -u $UNIT -f"
+}
+cmd_verify() {
+  local cur; cur="$(readlink -f "$ROOT/current")"
+  local rt; rt="$(readlink -f "$ROOT/runtime/current")"
+  same_print "$cur" "$cur/MANIFEST.sha256" || die "releases 내용이 설치 때와 다릅니다: $cur"
+  same_print "$rt" "$ROOT/runtime/$(basename "$rt").sha256" || die "runtime 내용이 설치 때와 다릅니다: $rt"
+  say "지문 대조 통과: $cur, runtime"
+}
+
+# ---------- heartbeat-check(첫 heartbeat 확인, 6.1 10단계, 리뷰 5) ----------
+# 이 설치의 Runner ID(데이터 폴더 상태 파일)로 한정하고, 「이번 서비스 시작 이후」 만들어진 세션에 「이 확인을 시작한 뒤」 heartbeat가 와야 통과한다.
+# 시계: 벽시계끼리 비교하지 않는다. 서비스가 켜진 뒤 흐른 시간(호스트 단조 시계)을 DB의 now()에서 빼서 DB 시계로 시작 시각을 잡고, 5초 여유를 둔다.
+psql_q() { "$SERVER_BIN" compose exec -T postgres psql -X -q -At -v ON_ERROR_STOP=1 -U awbs_owner -d awbs -c "$1" 2>/dev/null | tail -n1; }
+cmd_heartbeat_check() {
+  need_root heartbeat-check
+  load_install
+  local wait=150 arg
+  for arg in "$@"; do case "$arg" in --wait=*) wait="${arg#*=}" ;; *) die "알 수 없는 옵션: $arg" 2 ;; esac; done
+  [[ "$wait" =~ ^[0-9]{1,4}$ ]] || die "--wait 형식: $wait" 2
+  systemctl is-active --quiet "$UNIT" || die "$UNIT 가 켜져 있지 않습니다(sudo systemctl start $UNIT)."
+  [[ -x "$SERVER_BIN" ]] || die "서버 관리 명령이 없습니다: $SERVER_BIN" 2
+  local home id mono up elapsed
+  home="$(env_value "$RUNNER_ENV" AWBS_HOME)"; home="${home:-$RUNNER_HOME/.agentwbs}"
+  id="$(as_runner "$RT/node" -e 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(s.runnerId))' "$home/state/runner.json" 2>/dev/null || true)"
+  [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "Runner ID를 읽지 못했습니다($home/state/runner.json)."
+  mono="$(systemctl show -p ActiveEnterTimestampMonotonic --value "$UNIT" 2>/dev/null || true)"
+  [[ "$mono" =~ ^[1-9][0-9]*$ ]] || die "$UNIT 의 시작 시각을 읽지 못했습니다(systemctl show)."
+  up="$(cut -d' ' -f1 /proc/uptime)"; up="${up%%.*}"
+  elapsed=$(( up - mono / 1000000 ))
+  ((elapsed >= 0)) || elapsed=0
+  local since baseline
+  since="$(psql_q "select to_char(now() - make_interval(secs => $((elapsed + 5))), 'YYYY-MM-DD\"T\"HH24:MI:SS.USOF')")"
+  baseline="$(psql_q "select to_char(now(), 'YYYY-MM-DD\"T\"HH24:MI:SS.USOF')")"
+  [[ "$since" =~ ^[0-9T:.+-]+$ && "$baseline" =~ ^[0-9T:.+-]+$ ]] || die "서버 DB 시각을 읽지 못했습니다(agent-wbs compose exec postgres)."
+  say "Runner $id · 서비스가 켜진 지 ${elapsed}초 · 이 확인 뒤의 heartbeat를 기다림(최대 ${wait}초, heartbeat 간격은 서버 설정)"
+  local deadline=$((SECONDS + wait)) n=""
+  while :; do
+    n="$(psql_q "select count(*) from runner_sessions where runner_id='$id' and ended_at is null and created_at >= '$since'::timestamptz and last_heartbeat_at > '$baseline'::timestamptz" || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] && { say "heartbeat 확인: 이번 시작 뒤 만든 세션에 이 확인 뒤 heartbeat가 들어왔습니다(Runner $id)"; return 0; }
+    ((SECONDS < deadline)) || break
+    sleep 5
+  done
+  journalctl -u "$UNIT" -n 20 --no-pager 2>/dev/null | sed 's/^/  /' >&2 || true
+  die "이번 시작 뒤 heartbeat가 없습니다(${wait}초 기다림). 위 로그(journalctl -u $UNIT)를 보세요."
+}
+
+# ---------- legacy-rollback(6.1 「되돌리기」, T-13) ----------
+# 순서: 새 Runner 멈춤 → 새 서버 멈춤 → 옛 compose up → 복구본 유닛 놓기 → 옛 .env 주소 확인 → 옛 Runner용 새 토큰 → 새 토큰 폐기 → 옛 Runner 시작
+cmd_legacy_rollback() {
+  need_root legacy-rollback
+  load_install
+  local commit="" arg
+  for arg in "$@"; do case "$arg" in --commit=*) commit="${arg#*=}" ;; *) die "알 수 없는 옵션: $arg" 2 ;; esac; done
+  if [[ -z "$commit" ]]; then
+    local n; n="$(find "$ROOT/var/legacy" -mindepth 1 -maxdepth 1 -type d ! -name '*.tmp' 2>/dev/null | wc -l)"
+    ((n == 1)) || die "복구본이 $n 개입니다. --commit=<옛 커밋>으로 고르세요($ROOT/var/legacy)." 2
+    commit="$(basename "$(find "$ROOT/var/legacy" -mindepth 1 -maxdepth 1 -type d ! -name '*.tmp')")"
+  fi
+  local L="$ROOT/var/legacy/$commit"
+  [[ -r "$L/MANIFEST" && -r "$L/MANIFEST.sha256" ]] || die "복구본이 없습니다: $L" 2
+  same_print "$L" "$L/MANIFEST.sha256" || die "복구본 지문이 맞지 않습니다(MANIFEST.sha256). 되돌리지 않습니다: $L"
+  local old_env compose deploy_env stack
+  old_env="$(env_value "$L/MANIFEST" old_env)"; compose="$L/server/compose.prod.yaml"
+  deploy_env="$(env_value "$L/MANIFEST" old_deploy_env)"; stack="$(env_value "$L/MANIFEST" old_stack)"; stack="${stack:-awbs-prod}"
+  [[ -r "$old_env" && -r "$compose" && -r "$deploy_env" ]] || die "옛 .env·compose·deploy.env 중 없는 것이 있습니다(MANIFEST 확인)." 2
+  # 5번 확인을 먼저 한다(바꾸기 전에 멈출 수 있게). 값은 비교만 하고 출력하지 않는다.
+  [[ "$(env_value "$old_env" AWBS_URL)" == "http://127.0.0.1:5173" ]] || die "옛 .env의 AWBS_URL이 http://127.0.0.1:5173 이 아닙니다(바꾸지 않음). 손으로 확인하세요." 2
+  local tag; tag="$(env_value "$deploy_env" AWBS_IMAGE_TAG)"
+  for k in app web; do docker image inspect "awbs-$k:$tag" >/dev/null 2>&1 || die "옛 이미지가 없습니다: awbs-$k:$tag (되돌리지 않음)"; done
+
+  say "1. 새 Runner 서비스 stop·disable(Runner 먼저)"
+  systemctl stop "$UNIT" 2>/dev/null || true
+  systemctl disable "$UNIT" >/dev/null 2>&1 || true
+  ! systemctl is-active --quiet "$UNIT" || die "$UNIT 가 멈추지 않았습니다."
+  say "2. 새 서버 서비스 stop·disable"
+  if systemctl cat "$SERVER_UNIT" >/dev/null 2>&1; then
+    systemctl stop "$SERVER_UNIT" || die "$SERVER_UNIT 멈춤 실패(컨테이너가 남았을 수 있음). 여기서 멈춥니다: sudo $PREFIX/agent-wbs/bin/agent-wbs status"
+    systemctl disable "$SERVER_UNIT" >/dev/null 2>&1 || true
+  fi
+  say "3. 옛 서버(http) up: $compose"
+  old_dc() { as_runner docker compose -p "$stack" -f "$compose" --env-file "$deploy_env" "$@"; }
+  old_dc up -d --wait || die "옛 서버 up 실패. 새 판이 마이그레이션을 했다면 이행 직전 백업을 옛 이미지로 복원하세요(operations §7.2)."
+  say "4. 복구본 유닛 놓기 → 사용자 systemd daemon-reload"
+  local unit_dir="$RUNNER_HOME/.config/systemd/user"
+  as_runner mkdir -p "$unit_dir"
+  as_runner install -m 0644 "$L/awbs-runner.service" "$unit_dir/.$LEGACY_UNIT.new"
+  as_runner mv -f "$unit_dir/.$LEGACY_UNIT.new" "$unit_dir/$LEGACY_UNIT"
+  user_systemctl daemon-reload
+  say "5. 옛 .env 주소 확인: 통과(위에서 확인함)"
+  say "6. 옛 Runner용 새 토큰(새 것 먼저, 시스템 서비스 토큰 폐기는 나중)"
+  local work pubdir id; work="$(mktemp -d)"; chmod 0700 "$work"
+  pubdir="$(as_runner mktemp -d)"
+  id="$(cd "$L/agent-runner" && as_runner "PATH=$L/node/bin:/usr/bin:/bin" "$L/node/bin/node" --env-file="$old_env" scripts/runner-public-key.ts "$pubdir/runner.pub")" ||
+    { as_runner rm -rf "$pubdir"; rm -rf "$work"; die "옛 Runner 공개키를 만들지 못했습니다."; }
+  [[ "$id" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || { as_runner rm -rf "$pubdir"; rm -rf "$work"; die "Runner ID 형식이 맞지 않습니다."; }
+  cp "$pubdir/runner.pub" "$work/runner.pub"; as_runner rm -rf "$pubdir"
+  old_dc exec -T api awbs-entrypoint auth runner-token "$id" /dev/stdin < "$work/runner.pub" > "$work/new" || { rm -rf "$work"; die "옛 서버에서 토큰 발급 실패"; }
+  token_ok "$work/new" || { rm -rf "$work"; die "발급 결과 형식이 맞지 않습니다(값은 보지 않음)."; }
+  # .env의 AWBS_RUNNER_TOKEN 줄만 바꾼 새 파일(0600, Runner 계정 소유)을 같은 폴더에 만들어 mv
+  local newenv; newenv="$(as_runner mktemp "$(dirname "$old_env")/.env.rollback.XXXXXX")"
+  { grep -v '^AWBS_RUNNER_TOKEN=' "$old_env"; printf 'AWBS_RUNNER_TOKEN=%s\n' "$(cat "$work/new")"; } | as_runner tee "$newenv" >/dev/null
+  as_runner chmod 0600 "$newenv"; as_runner mv -f "$newenv" "$old_env"
+  say "  옛 .env의 토큰 줄 바꿈(값은 출력하지 않음)"
+  if [[ -e "$TOKEN" ]]; then
+    if old_dc exec -T api awbs-entrypoint auth revoke-runner < "$TOKEN" >/dev/null; then say "  시스템 서비스가 쓰던 토큰 폐기"
+    else warn "시스템 서비스 토큰 폐기 실패. 옛 서버에서 나중에 폐기하세요(값은 보이지 않게 표준 입력으로)."; fi
+  fi
+  rm -rf "$work"
+  say "7. 옛 Runner 시작"
+  user_systemctl enable "$LEGACY_UNIT" >/dev/null 2>&1 || true
+  user_systemctl start "$LEGACY_UNIT" || die "옛 Runner 시작 실패: journalctl --user -u $LEGACY_UNIT"
+  say "되돌리기 완료. 확인(6.1 완료 조건): curl http://127.0.0.1:5173/health/db, 화면 로그인, Runner heartbeat, 새 서비스 둘 다 inactive·disabled"
+}
+
+main() {
+  local cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+  case "$cmd" in
+    preflight) cmd_preflight ;;
+    enroll) cmd_enroll "$@" ;;
+    status) cmd_status ;;
+    verify) cmd_verify ;;
+    heartbeat-check) cmd_heartbeat_check "$@" ;;
+    legacy-rollback) cmd_legacy_rollback "$@" ;;
+    check-runner-env) check_runner_env "${1:?파일}" >/dev/null ;;
+    ''|-h|--help|help) sed -n '2,17p' "$self" | sed 's/^# \{0,1\}//' ;;
+    *) die "알 수 없는 명령: $cmd ('agent-wbs-runner help')" 2 ;;
+  esac
+}
+main "$@"

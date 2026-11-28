@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { fillPin, todayPin } from './support/pin.ts';
+import { fillPin, testPin } from './support/pin.ts';
 import { visualOut } from './support/visual.ts';
 
 const apiAvailable = !!process.env.AWBS_E2E_API;
@@ -29,7 +29,7 @@ test.afterAll(() => { if (serverErrors.length) console.log(`[실제 API 5xx] ${s
 async function login(page: Page, path: string) {
   await page.goto(path);
   await expect(page).toHaveURL(`/login?next=${encodeURIComponent(path)}`);
-  await fillPin(page, todayPin());
+  await fillPin(page, testPin());
   await page.getByRole('button', { name: '로그인' }).click();
   await expect(page).toHaveURL(path);
 }

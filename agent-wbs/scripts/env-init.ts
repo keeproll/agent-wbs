@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { loadLoginPin } from '../apps/api/src/platform/login-pin.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const passwordFile = join(process.env.AWBS_HOME ?? join(homedir(), '.agentwbs'), 'wbs', 'dev-db-password');
@@ -29,6 +30,9 @@ const secretFile = join(dirname(passwordFile), 'secret-key');
 createOnce(secretFile, `${randomBytes(32).toString('hex')}\n`);
 const secretKey = readFileSync(secretFile, 'utf8').trim();
 if (!/^[a-fA-F0-9]{64}$/.test(secretKey)) throw new Error(`${secretFile}은 32바이트의 16진수 값이어야 합니다.`);
+loadLoginPin(process.env);
+const pinSetting = process.env.AWBS_LOGIN_PIN_FILE ? `AWBS_LOGIN_PIN_FILE=${process.env.AWBS_LOGIN_PIN_FILE}`
+  : '# AWBS_LOGIN_PIN 비밀 환경 변수를 API 실행 때에도 제공하세요.';
 
 const repo = dirname(root);
 const name = basename(repo).toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40);
@@ -37,6 +41,7 @@ const slug = `${name}_${createHash('sha256').update(repo).digest('hex').slice(0,
 const env = readFileSync(join(root, '.env.example'), 'utf8')
   .replaceAll('CHANGE_ME', password)
   .replace('CHANGE_SECRET_KEY', secretKey)
+  .replace('AWBS_LOGIN_PIN_FILE=/absolute/path/to/secrets/login-pin', pinSetting)
   .replace('CHANGE_SLUG', slug);
 
 console.log(

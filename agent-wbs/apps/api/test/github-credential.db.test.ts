@@ -1,3 +1,4 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -6,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createPool } from '@awbs/db';
 import { afterAll, beforeAll, beforeEach, expect, inject, test, vi } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { loggerOptions } from '../src/log.ts';
-import { issueLoginLink, issueRunnerToken, revokeRunnerToken } from '../src/platform/credentials.ts';
+import { issueRunnerToken, revokeRunnerToken } from '../src/platform/credentials.ts';
 import { runnerPublicKey } from '../src/platform/runner-key.ts';
 import { inEpoch } from '../src/platform/transaction.ts';
 import { installProjectRunner } from '../src/project/runner-routes.ts';
@@ -53,8 +54,8 @@ beforeAll(async () => {
   vi.stubEnv('AWBS_SECRET_KEY', 'ab'.repeat(32));
   bearer = await issueRunnerToken(pool, identity.runnerId, generateRunnerKeyPair().publicKey);
   other = await issueRunnerToken(pool, 'other-runner', generateRunnerKeyPair().publicKey);
-  const link = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token: link } });
+  const link = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: link } });
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
   baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });

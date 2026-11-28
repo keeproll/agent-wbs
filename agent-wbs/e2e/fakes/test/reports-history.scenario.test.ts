@@ -12,8 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
 import { addDays, seoulDay, type ReportSnapshotData } from '../../../packages/shared/src/index.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedDemo, type Pool } from '../../../packages/db/src/index.ts';
-import { buildApp } from '../../../apps/api/src/app.ts';
-import { issueLoginLink } from '../../../apps/api/src/platform/credentials.ts';
+import { buildApp } from '../../../apps/api/test/pin-fixture.ts';
+import { TEST_PIN } from '../../../apps/api/test/pin-fixture.ts';
 import { generateDueReports, reportAnchor } from '../../../apps/api/src/reports/service.ts';
 import { buildSnapshot } from '../../../apps/api/src/reports/snapshot.ts';
 import { FALLBACK_CURRENT, LOG_TABLES, TRACKED } from '../../../apps/api/src/reports/tracked.ts';
@@ -81,7 +81,7 @@ describe('재리뷰 2 문제 1: 늦은 커밋', () => {
     const app = buildApp(pool, false, { origin: 'http://127.0.0.1:3100', lan: false });
     const base = await app.listen({ host: '127.0.0.1', port: 0 });
     closers.push(() => app.close());
-    const lead = await login(base, pool);
+    const lead = await login(base);
     const late = await owner.connect();
     let created: { id: string; generatedAt: string };
     try {
@@ -164,7 +164,7 @@ describe('재리뷰 2 문제 5: 연결 수 1', () => {
     const app = buildApp(single, false, { origin: 'http://127.0.0.1:3100', lan: false });
     const base = await app.listen({ host: '127.0.0.1', port: 0 });
     try {
-      const lead = await login(base, single);
+      const lead = await login(base);
       const today = seoulDay(new Date());
       const r = await lead('POST', `/api/projects/${projectId}/reports`, { from: today, to: today, view: 'int' });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
@@ -280,7 +280,7 @@ describe('재리뷰 3 문제 2: 동시 기간 지정 생성', () => {
     const app = buildApp(pool, false, { origin: 'http://127.0.0.1:3100', lan: false });
     const base = await app.listen({ host: '127.0.0.1', port: 0 });
     closers.push(() => app.close());
-    lead = await login(base, pool);
+    lead = await login(base);
   });
   test('같은 멱등 키의 요청 두 개가 겹쳐도 보고서는 하나이고, 둘째는 첫 응답을 재생한다', async () => {
     const before = (await owner.query<{ n: number }>("select count(*)::int n from reports where kind='custom'")).rows[0]?.n ?? 0;
@@ -409,10 +409,10 @@ async function buildAt(t: string, day: string) {
   } finally { c.release(); }
 }
 
-async function login(base: string, p: Pool) {
+async function login(base: string) {
   const origin = 'http://127.0.0.1:3100';
-  const link = await issueLoginLink(p);
-  const res = await fetch(`${base}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: link }) });
+  const link = TEST_PIN;
+  const res = await fetch(`${base}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: link }) });
   assert.equal(res.status, 204);
   const cookie = res.headers.get('set-cookie')?.split(';')[0];
   assert(cookie);

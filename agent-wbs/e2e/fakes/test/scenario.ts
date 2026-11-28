@@ -1,3 +1,4 @@
+import { TEST_PIN } from '../../../apps/api/test/pin-fixture.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -5,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inject } from 'vitest';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '../../../packages/db/src/index.ts';
-import { buildApp } from '../../../apps/api/src/app.ts';
-import { issueLoginLink, issueRunnerToken } from '../../../apps/api/src/platform/credentials.ts';
+import { buildApp } from '../../../apps/api/test/pin-fixture.ts';
+import { issueRunnerToken } from '../../../apps/api/src/platform/credentials.ts';
 import { installRunner } from '../../../apps/api/src/runner/routes.ts';
 import { registerRunnerMessageRoutes } from '../../../apps/api/src/messages/routes.ts';
 import { installProjectRunner } from '../../../apps/api/src/project/runner-routes.ts';
@@ -56,9 +57,9 @@ export async function scenario(options: { inputCommit?: string; logger?: Paramet
       await owner.query("insert into task_estimates(project_id,task,est,lo,hi,confidence,basis,agreed_by) values($1,$2,2,1,3,'상','고정 시험 자료','Claude,Codex')", [project,id]);
     }
     const token = await issueRunnerToken(pool, 'm209-fake', '무료 가짜 실행기');
-    const link = await issueLoginLink(pool);
+    const link = TEST_PIN;
     const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-    const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: link }) });
+    const login = await fetch(`${baseUrl}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: link }) });
     assert.equal(login.status, 204);
     const cookie = login.headers.get('set-cookie')?.split(';')[0];
     assert(cookie);

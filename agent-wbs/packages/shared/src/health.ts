@@ -7,4 +7,5 @@ export interface HealthResponse {
 export interface DbHealthResponse {
   db: 'ok';
   latencyMs: number;
+  warnings?: string[];
 }

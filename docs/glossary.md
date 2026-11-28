@@ -160,7 +160,7 @@
 - **Kafka / Redis** — Kafka는 메시지 브로커(프로그램 사이 메시지를 중계·보관하는 서버), Redis는 메모리 기반 저장소. 이 제품 런타임에는 쓰지 않는다(D-02).
 - **kill -9** — 프로세스를 정리할 틈 없이 즉시 강제 종료하는 명령. 장애 시험에 쓴다.
 - **KST** — 한국 표준시(Asia/Seoul).
-- **LAN** — 같은 사무실·집 안의 네트워크. LAN 접속은 서버 시간대의 오늘 날짜 PIN 6자리(YYMMDD)로 로그인한다. 같은 네트워크 누구나 추측할 수 있다. → architecture §4
+- **LAN** — 같은 사무실·집 안의 네트워크. LAN에서도 owner의 비밀 PIN 6자리로 로그인한다. → architecture §4
 - **leader (프로세스 그룹 대표)** — 프로세스 그룹을 처음 만든 프로세스. 그룹을 정리할 때 이 프로세스의 pid·시작 시각을 대조해 엉뚱한 그룹을 죽이지 않는다. → architecture §4 「외부 쓰기 관문」
 - **lease (임대)** — 「이 job은 정해진 시간 동안 이 Runner가 맡는다」는 표시. 60초, 20초마다 renew. 만료돼도 자원 해제는 아니다. → contracts §3.2
 - **linger** — 로그인하지 않아도 그 계정의 사용자 systemd를 계속 띄워 두는 설정(`loginctl enable-linger <계정>`). Runner와 cgroup scope가 재시작 뒤에도 뜨려면 필요하다. → architecture §6.3
@@ -168,7 +168,7 @@
 - **lint / typecheck** — lint는 코드 규칙 위반을 자동으로 찾는 검사, typecheck는 TypeScript 타입 오류 검사.
 - **liveInject / live_inject** — 실행 중인 작업에 메시지를 즉시 넣을지 나타내는 설정 필드. Q-07(owner 2026-11-27 아이템 18)에 따라 현재는 켤 수 없다. 기존 `true`도 `false`로 취급한다.
 - **lockfile** — 설치한 패키지의 정확한 버전을 고정해 두는 파일. → architecture §3.2
-- **loopback** — 같은 PC 안에서 자기 자신에게 접속하는 연결(`127.0.0.1`). 1회용 링크 로그인은 loopback에서만 된다. → architecture §4
+- **loopback** — 같은 PC 안에서 자기 자신에게 접속하는 연결(`127.0.0.1`). 로그인 방식과 바인딩 주소는 별개다. → architecture §4
 - **LTS** — Long Term Support. 오래 보안 수정을 받는 안정 버전.
 - **M0~M8 / Mx-yy** — 마일스톤과 작업 ID. 예: `M2-05`는 2단계의 5번째 작업. → milestones §1
 - **manifest** — zip 같은 묶음 안에 어떤 파일이 들었는지 적은 목록 파일.
@@ -195,7 +195,7 @@
 - **NULLS NOT DISTINCT** — unique 검사에서 NULL끼리도 같은 값으로 보는 옵션. 보통은 NULL끼리 서로 다르다고 봐서 중복이 통과한다. → data-model §2.8 `idempotency_keys`
 - **OpenAPI** — REST API의 경로·요청·응답을 기계가 읽게 적는 표준 문서 형식. 두 시스템이 공유하는 유일한 것. → architecture §1
 - **orchestration** — 여러 Agent·단계를 정해진 순서로 엮어 실행하는 것.
-- **Origin** — 브라우저 주소의 「프로토콜·호스트·포트」 묶음(예: `http://127.0.0.1:5173`). 서버는 변경 요청의 Origin이 `AWBS_ORIGIN`과 같아야 받는다. → architecture §4
+- **Origin** — 브라우저 주소의 「프로토콜·호스트·포트」 묶음(예: 운영 `https://127.0.0.1:8443`, 개발 `http://127.0.0.1:5173`). 서버는 변경 요청의 Origin이 `AWBS_ORIGIN`과 같아야 받는다. → architecture §4
 - **ORM** — Object-Relational Mapping. SQL 대신 코드 객체로 DB를 다루게 해 주는 도구.
 - **orphaned** — host가 바뀌어 효력만 없앤 옛 잠금 상태(감사용). → data-model §2.5-1
 - **OS** — 운영체제(Operating System). 여기서는 리눅스(WSL2).

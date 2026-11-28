@@ -223,18 +223,21 @@ export const leadSessions = pgTable('lead_sessions', {
   token_hash: text().notNull().unique(),
   expires_at: at('expires_at').notNull(),
   csrf: text().notNull(),
+  pin_hash: text().notNull(),
 });
-export const leadLoginTokens = pgTable('lead_login_tokens', {
+export const loginGuards = pgTable('login_guards', {
+  key: text().primaryKey(),
+  failures: integer().notNull().default(0),
+  blocked_until: bigint({ mode: 'number' }).notNull().default(0),
+  seen_at: bigint({ mode: 'number' }).notNull().default(0),
+});
+export const rememberedDevices = pgTable('remembered_devices', {
   ...row(),
-  token_hash: text().notNull().unique(),
-  expires_at: at('expires_at').notNull(),
-  used_at: at('used_at'),
+  token_hmac: text().notNull().unique(),
+  pin_tag: text().notNull(),
+  last_used_at: bigint({ mode: 'number' }).notNull(),
+  expires_at: bigint({ mode: 'number' }).notNull(),
 });
-export const leadCredentials = pgTable(
-  'lead_credentials',
-  { ...row(), singleton: singleton(), password_hash: text().notNull() },
-  (t) => [check('lead_credentials_singleton', sql`${t.singleton}`)],
-);
 export const runnerTokens = pgTable('runner_tokens', {
   ...row(),
   token_hash: text().notNull().unique(),

@@ -10,6 +10,8 @@
 ARG NODE_IMAGE=node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68
 ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.29-bookworm@sha256:593a17dc61d117d1bfb208246903265abe0047c5bd4508b6e790895924b24c31
 
+FROM ${NGINX_IMAGE} AS ca-bundle
+
 # ---- 1. 빌드: 의존성 설치 → 전체 빌드 → 운영 의존성만 남기기 ----
 FROM ${NODE_IMAGE} AS build
 ENV PNPM_HOME=/pnpm CI=1
@@ -33,6 +35,10 @@ FROM ${NODE_IMAGE} AS app
 ENV NODE_ENV=production \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     TZ=UTC
+# slim 이미지에 CA가 없으므로 먼저 공개 CA 묶음을 넣고 apt도 HTTPS만 쓴다.
+COPY --from=ca-bundle /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # PDF용 Chromium(headless shell)과 실행에 필요한 시스템 라이브러리. playwright-core 버전은 apps/api/package.json과 같다.
 RUN npx --yes playwright-core@1.65.1 install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* /root/.npm
@@ -61,5 +67,6 @@ CMD ["api"]
 
 # ---- 3. web: 화면 파일 + API로 넘기기 ----
 FROM ${NGINX_IMAGE} AS web
+COPY --chown=root:root deploy/api-upstream.conf deploy/security-headers.conf /etc/nginx/awbs/
 COPY --chown=root:root deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build --chown=root:root /src/apps/web/dist /usr/share/nginx/html

@@ -1,3 +1,4 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -6,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPool, recreateTestDatabase, runMigrations, seedDemo } from '@awbs/db';
 import { afterAll, beforeAll, expect, inject, test, vi } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { loggerOptions } from '../src/log.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 import { ApiError } from '../src/changes/http.ts';
 import { ProjectError } from '../src/project/errors.ts';
 import { TaskError } from '../src/tasks/errors.ts';
@@ -54,8 +55,8 @@ beforeAll(async () => {
   await runMigrations(owner);
   await seedDemo(owner, db.href);
   runner = await issueRunnerToken(pool, 'm803-runner', 'fake-public-key');
-  link = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token: link } });
+  link = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: link } });
   expect(login.statusCode).toBe(204);
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;

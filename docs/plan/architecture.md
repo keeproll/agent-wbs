@@ -102,7 +102,7 @@ flowchart LR
 
 - `web` (운영, M8-06)
   - 내용: nginx가 빌드한 화면 파일을 보내고 `/api`·`/health` 요청을 api로 넘긴다.
-  - api는 web 컨테이너의 네트워크 공간을 같이 쓰고 그 안의 `127.0.0.1:3100`에서만 듣는다. 그래서 loopback 규칙과 Origin 검사를 개발 때와 똑같이 쓴다.
+  - api는 web 컨테이너의 네트워크 공간을 같이 쓰고 그 안의 `127.0.0.1:3100`에서만 듣는다. 로그인 변경 요청은 설정한 Origin 하나만 허용한다.
   - 왜 api가 화면 파일을 보내지 않나: api는 모든 경로에 권한 선언이 있어야 기동한다(§4 「권한 분리」). 화면 경로를 위해 이 체계를 바꿀 필요가 없다.
   - 자세한 것: `docs/ops/operations.md` §1.3·§1.4
 - `api`
@@ -250,13 +250,12 @@ agent-runner/
 - **팀장 세션**
   - 서버 세션(DB) + `HttpOnly; SameSite=Strict` 쿠키를 쓴다.
   - 변경 요청은 `Origin` 일치 + CSRF 헤더가 있어야 한다. (CSRF: 다른 사이트가 몰래 팀장 대신 요청을 보내는 공격)
-  - 이 PC(loopback)는 CLI가 발급한 짧은 수명의 1회용 링크로 로그인한다. loopback은 같은 PC 안에서 자기 자신에게 접속하는 연결이다.
-  - LAN은 오늘 날짜 PIN 6자리(YYMMDD)를 입력해 로그인한다. 2026년 11월 28일이면 261128이다(owner 2026-11-28 변경).
-  - 링크 토큰은 hash 저장·1회 소비, URL에서 즉시 제거한다.
-  - PIN은 서버 설정 시간대 `AWBS_PIN_TIME_ZONE`(기본 `Asia/Seoul`)의 날짜와 상수 시간으로 비교한다. 자정 앞뒤 5초에는 경계를 사이에 둔 두 날짜 PIN을 받는다. 이 PC의 약 2.3초 시계 역행으로 입력 결과가 흔들리지 않게 한다.
-  - socket 주소별 60초에 5회까지 시도할 수 있다. 날짜가 바뀌어도 이미 발급한 세션은 원래 12시간 만료까지 유지한다.
-  - PIN은 저장·발급·로그 출력하지 않는다. 옛 LAN 비밀번호 해시는 무시하며 `set-password`는 폐지했다.
-  - 근거: owner Q-01, §8 L877
+  - owner가 정한 비밀 PIN 6자리로 로그인한다. 바인딩 주소와 로그인 방식은 별개다.
+  - 설정은 비밀 파일 `AWBS_LOGIN_PIN_FILE`(0600) 또는 환경 변수 `AWBS_LOGIN_PIN` 중 하나다. 기동 때 검증·해시하고 상수 시간 비교한다. DB 세션에는 서버 비밀 키로 만든 HMAC만 저장한다.
+  - 전체/주소/기기별 실패·잠금은 DB에 저장한다. 새 기기의 전체 실패는 최대 1시간+5초까지 기다린다. HTTPS에서 기억된 기기는 전체·주소 잠금을 면제하고 PIN·기기별 제한만 유지한다. 재시작으로 풀리지 않는다. 실제 프록시 IP/CIDR를 `AWBS_TRUST_PROXY`로 지정한 때만 전달 주소를 쓴다(기본 불신).
+  - 기억된 기기는 32바이트 난수 쿠키이며 서버는 전용 HMAC만 저장한다. PIN 성공마다 교체·90일 갱신, 최대 10개, 오래 PIN으로 쓰지 않은 기기부터 삭제한다. DB 앞 입장은 프로세스당 초당 20건/순간 40건·동시 최대 2건이며 대기열 없이 거부한다. 방금 회전한 옛 표식은 15초 동안 이중 요청을 거부한다. 공개 접속에서 프록시 설정 누락은 시작 로그와 준비 점검 warnings로 알린다. 기기 목록/폐기는 CLI만 제공한다. 자세한 수치와 복사 한계는 security-review에 있다.
+  - 세션은 HTTPS의 `__Host-` Secure 쿠키와 Origin·CSRF로 보호한다. 발급 후 12시간 고정 만료. PIN 교체 후 API 재시작 때 이전 세션을 폐기한다.
+  - 숫자 규칙·잠금 간격·파일 형식은 contracts §2.4와 [설치기 계약](../ops/pin-only-interface.md)에 있다.
 - **Runner 토큰**
   - 난수 32바이트 Bearer(토큰을 가진 쪽을 인증하는 방식), DB에는 SHA-256(내용 지문을 만드는 해시 방식)만 저장한다.
   - `pnpm runner-token:create`로 1회 출력·폐기 가능.
@@ -269,8 +268,7 @@ agent-runner/
   - 근거: §9.5-5
 - **바인딩**
   - 기본 `127.0.0.1`.
-  - LAN은 `AWBS_ALLOW_LAN=true`와 접속 Origin을 명시해야 한다. 같은 네트워크 누구나 날짜로 접속 가능하므로 서버 시작 로그와 로그인 화면에서 경고한다. 기본 loopback 전용 접속을 권장한다.
-  - 1회용 링크는 loopback 연결에서만 소비.
+  - 외부 바인딩은 `AWBS_ALLOW_LAN=true`와 접속 Origin을 명시한다. 공개 배포도 비밀 PIN·HTTPS로 보호한다.
   - 평문 HTTP(웹 요청·응답 규약) LAN에서 PIN·세션이 노출될 수 있음을 운영 문서에 알림.
   - 근거: §4.14 L543
 - **비밀값**
@@ -486,7 +484,7 @@ owner는 Codex·Claude CLI를 항상 최신으로 쓰라고 정했다. 그런데
 | Agent 작업 영역(Q-08 전용 계정) | `/srv/agentwbs/{cli,worktrees,inputs}` — 전용 계정을 쓰면 작업 폴더·입력 사본·CLI가 여기로 옮겨진다 |
 | 관리 대상 프로젝트 CI compose | project `awbs-ci-<repo>` · 포트는 Runner 할당 |
 
-- 운영: web(nginx) 컨테이너가 화면을 보내고 `/api`를 api로 넘긴다. 호스트 `127.0.0.1:5173`(G§4.14 기본 접속 주소와 같음). 개발과 동시 기동 시 한쪽의 화면 포트를 바꾼다(운영 `AWBS_WEB_PORT`, 개발 `agent-wbs/.env`의 `AWBS_WEB_PORT`). 자세한 것은 `docs/ops/operations.md` §2.
+- 운영: web(nginx) 컨테이너가 화면을 보내고 `/api`를 api로 https로 넘긴다. 호스트 `https://127.0.0.1:8443`(O-1). 개발 화면(5173, http)과 포트가 다르다. 설치·기동은 `install.sh --prefix`와 `systemctl`(자세한 것은 `docs/ops/operations.md` §0·§2).
 - 운영 이름: compose project `awbs-prod`, 컨테이너 `awbs-prod-{postgres,migrate,web,api,worker}`, 볼륨 `awbs-prod-pgdata`·`awbs-prod-data`, 네트워크 `awbs-prod-net`. 개발 이름(`awbs`)과 겹치지 않는다.
 - 데이터 파일을 epoch별로 나누는 이유: 초기화 직후 옛 작업이 늦게 쓴 파일이 새 프로젝트 파일과 섞이지 않게 한다.
 

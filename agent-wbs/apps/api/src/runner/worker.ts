@@ -7,7 +7,7 @@ import { deliverMail, recoverMail } from '../mail/deliver.ts';
 import { chromiumRenderer } from '../pdf/render.ts';
 import { reportPdf } from '../pdf/service.ts';
 
-const config = loadConfig(process.env);
+const config = loadConfig(process.env, false);
 const pool = createPool(config.databaseUrl, { onError: () => console.error('Runner 감시 DB 연결 오류') });
 let pending: Promise<void> | undefined;
 /** 한 작업이 실패해도 다른 작업은 같은 주기에 돈다. 로그는 실패한 작업 이름을 적는다(M2-04 리뷰 P3-6). */

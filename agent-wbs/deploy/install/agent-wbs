@@ -1,0 +1,793 @@
+#!/usr/bin/env bash
+# Agent WBS 서버 관리 명령(설계 docs/ops/install-and-tls-design.md 2.4).
+# install.sh가 <prefix>/agent-wbs/bin/agent-wbs 로 설치한다. 모두 sudo로 실행한다.
+#
+#   agent-wbs status                        서비스·컨테이너 상태, 인증서 만료일, 이미지 꼬리표, /health/db
+#   agent-wbs logs <api|worker|web|postgres|migrate> [-f]
+#   agent-wbs unlock-login [--forget-devices]  로그인 잠금 해제(주소별·기기별·전체 PIN 실패를 초기화, 선택: 기억된 기기 모두 폐기. PIN·세션·Runner 토큰은 그대로)
+#   agent-wbs devices list|revoke <기기 ID|all>  기억된 기기 목록(관리 ID·시각만)·폐기
+#   agent-wbs runner-token <Runner ID> <공개키 파일>
+#   agent-wbs revoke-runner                 Runner 토큰 폐기(토큰은 표준 입력으로만 받는다)
+#   agent-wbs runner-enroll [--reissue [--revoke-from-env <옛 .env>]]   같은 PC Runner 토큰 자동 등록(<prefix>/agent-runner/bin/agent-wbs-runner enroll)
+#   agent-wbs legacy-rollback [--commit=<옛 커밋>]   이행 되돌리기(<prefix>/agent-runner/bin/agent-wbs-runner legacy-rollback)
+#   agent-wbs jobs open|reissue …           operations §4.4 그대로
+#   agent-wbs backup                        var/backups/<UTC 시각>/ 에 백업
+#   agent-wbs restore <백업 폴더>            빈 곳에만 복원(restore.sh 규칙 그대로)
+#   agent-wbs rehearsal [tls|http] …        복원 리허설(restore-rehearsal.sh). 운영과 다른 이름으로만 띄운다
+#   agent-wbs use <꼬리표>                   되돌리기: current 링크와 AWBS_IMAGE_TAG를 바꾸고 서비스가 켜져 있으면 reload
+#   agent-wbs compose <인자…>               고정 compose 앞부분 + 인자
+#   agent-wbs wait-docker <초> | preflight | start | reload | stop | after-start   (서비스 파일이 부른다)
+#   agent-wbs renew-cert <새 인증서 폴더>     같은 CA로 서버 인증서 셋 교체(5.9)
+#   agent-wbs replace-ca <새 폴더> --new-thumbprint <지문> --old-thumbprint <지문>   CA 자체 교체(5.9)
+#   agent-wbs certcheck                     인증서 만료 확인(매일 agent-wbs-certcheck.timer가 부른다)
+#   agent-wbs check-tls-dir <폴더> [CA 파일]  인증서 폴더 점검만(install.sh가 설치 전에 부른다)
+#
+# 비밀·키 값은 어떤 명령도 화면에 출력하지 않는다(Runner 토큰은 그 명령의 결과 자체라 예외).
+# 로그인은 owner 비밀 PIN(etc/secrets/login-pin)만 쓴다. 1회용 로그인 링크 명령은 없다(PIN 계약 docs/ops/pin-only-interface.md).
+#
+# 시험 전용 환경 변수(운영에서는 쓰지 않는다. 서비스 파일에도 넣지 않는다):
+#   AWBS_TEST_OWNER         파일 주인으로 기대하는 계정(기본 root)
+#   AWBS_TEST_SECRET_GROUP  비밀 그룹 이름(기본 awbs-secret)
+#   AWBS_UNIT               서버 서비스 이름(기본 agent-wbs.service)
+#   왜: 시험은 sudo 없이 임시 prefix에서 하므로 root 소유 파일을 만들 수 없다. 주인 이름만 바꾸고 권한 검사는 그대로 한다.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="${AWBS_ROOT:-$(cd "$(dirname "$self")/.." && pwd)}"
+ETC="$ROOT/etc"
+ENV_FILE="$ETC/agent-wbs.env"
+OWNER="${AWBS_TEST_OWNER:-root}"
+SECRET_GROUP="${AWBS_TEST_SECRET_GROUP:-awbs-secret}"
+UNIT="${AWBS_UNIT:-agent-wbs.service}"
+RUNNER_UNIT="${AWBS_RUNNER_UNIT:-agent-wbs-runner.service}"
+OPENSSL="${OPENSSL:-openssl}"
+WARN_DAYS=30
+LEAFS=(web api db)
+
+say() { printf '%s\n' "$*"; }
+warn() { printf '경고: %s\n' "$*" >&2; }
+die() { printf '실패: %s\n' "$*" >&2; exit "${2:-1}"; }
+
+# ---------- 설정 읽기 ----------
+# agent-wbs.env를 셸 코드로 실행하지 않고 KEY=VALUE 줄만 읽는다. 왜: root로 도는 명령이 설정 파일 안의 명령을 실행하면 안 된다.
+load_env() {
+  [[ -r "$ENV_FILE" ]] || die "설정 파일이 없습니다: $ENV_FILE (install.sh를 먼저 실행하세요)" 2
+  local line key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "설정 줄 형식이 잘못되었습니다($ENV_FILE): ${line%%=*}=…" 2
+    key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+    export "$key=$value"
+  done < "$ENV_FILE"
+  : "${AWBS_STACK:?$ENV_FILE 에 AWBS_STACK이 없습니다}"
+  : "${AWBS_WEB_PORT:?$ENV_FILE 에 AWBS_WEB_PORT가 없습니다}"
+  export AWBS_PROD_HOME="$ETC"
+  # backup.sh가 백업을 둘 곳. etc/ 아래가 아니라 var/backups/ 다(설계 2.2).
+  export AWBS_BACKUP_DIR="$ROOT/var/backups"
+}
+
+compose_file() { printf '%s\n' "$ROOT/current/deploy/compose.prod.yaml"; }
+dc() { docker compose -p "$AWBS_STACK" -f "$(compose_file)" --env-file "$ENV_FILE" "$@"; }
+
+docker_alive() { command -v docker >/dev/null 2>&1 && timeout 15 docker info >/dev/null 2>&1; }
+
+tag_ok() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; }
+
+# ---------- 파일 주인·권한 ----------
+expect_stat() { # $1 경로, $2 주인, $3 그룹, $4 권한(8진수) → 틀리면 한 줄 출력하고 1
+  local path="$1" got
+  if [[ ! -e "$path" ]]; then say "  없음: $path"; return 1; fi
+  got="$(stat -c '%U %G %a' "$path")"
+  if [[ "$got" != "$2 $3 $4" ]]; then say "  주인·권한이 다름: $path (지금 $got, 기대 $2 $3 $4)"; return 1; fi
+  return 0
+}
+
+check_etc_perms() { # etc/ 아래 비밀·인증서. 값은 읽지 않는다.
+  local bad=0 f
+  expect_stat "$ETC" "$OWNER" "$(id -gn "$OWNER")" 755 || bad=1
+  expect_stat "$ENV_FILE" "$OWNER" "$(id -gn "$OWNER")" 644 || bad=1
+  expect_stat "$ETC/secrets" "$OWNER" "$SECRET_GROUP" 750 || bad=1
+  for f in db-password db-app-password secret-key; do expect_stat "$ETC/secrets/$f" "$OWNER" "$SECRET_GROUP" 640 || bad=1; done
+  expect_stat "$ETC/tls" "$OWNER" "$SECRET_GROUP" 750 || bad=1
+  for f in ca.crt web.crt api.crt db.crt; do expect_stat "$ETC/tls/$f" "$OWNER" "$SECRET_GROUP" 644 || bad=1; done
+  for f in web.key api.key db.key; do expect_stat "$ETC/tls/$f" "$OWNER" "$SECRET_GROUP" 640 || bad=1; done
+  # PIN 파일: compose가 login_pin을 붙일 때만. API 실행 계정(앱 이미지 node, uid 1000) 소유 0600 일반 파일이어야 API가 읽는다.
+  if grep -q 'login_pin' "$(compose_file)" 2>/dev/null; then
+    local pin="$ETC/secrets/login-pin" want_uid="${AWBS_TEST_API_UID:-1000}"
+    [[ -n "${AWBS_TEST_OWNER:-}" ]] && want_uid="$(id -u "$OWNER")"
+    if [[ ! -f "$pin" || -L "$pin" ]]; then say "  없음(또는 일반 파일 아님): $pin (install.sh --ask-login-pin)"; bad=1
+    elif [[ "$(stat -c '%u %a' "$pin")" != "$want_uid 600" ]]; then say "  주인·권한이 다름: $pin (지금 $(stat -c '%u %a' "$pin"), 기대 uid $want_uid 600)"; bad=1
+    elif ! pin_bytes_ok "$pin" || ! pin_strong "$(head -c 6 "$pin")"; then
+      say "  PIN 파일 내용이 서버 규칙과 다름: $pin (숫자 6자리 + 줄바꿈 하나만, 쉬운 번호 아님. 값은 보이지 않음)"; bad=1; fi
+  fi
+  return "$bad"
+}
+
+# ---------- 로그인 PIN 파일 ----------
+# PIN 파일의 「원래 바이트」를 본다. 셸 문자열($(cat …))은 NUL 바이트를 버리므로 쓰지 않는다.
+# 서버(loadLoginPin)와 같은 규칙: 7바이트 이하, 마지막 줄바꿈(LF) 하나만 떼면 ASCII 숫자 정확히 6개.
+pin_bytes_ok() { # $1 파일 → 0이면 형식 맞음(값은 출력하지 않음)
+  local size hex
+  size="$(stat -c %s "$1" 2>/dev/null)" || return 1
+  [[ "$size" == 6 || "$size" == 7 ]] || return 1
+  hex="$(od -An -v -tx1 -N8 "$1" | tr -d ' \n')"
+  [[ "$hex" =~ ^(3[0-9]){6}(0a)?$ && ${#hex} == $((size * 2)) ]]
+}
+# PIN 규칙은 서버(apps/api/src/platform/login-pin.ts validateLoginPin)와 같다(install.sh pin_strong과 같은 식).
+pin_strong() {
+  local p="$1" a
+  [[ "$p" =~ ^[0-9]{6}$ ]] || return 1
+  a="${p:0:1}"; [[ "$p" == "$a$a$a$a$a$a" ]] && return 1
+  [[ "$p" == "${p:0:2}${p:0:2}${p:0:2}" || "$p" == "${p:0:3}${p:0:3}" ]] && return 1
+  [[ "012345678901234" == *"$p"* || "987654321098765" == *"$p"* ]] && return 1
+  case "$p" in 121212|112233|123123|123321|654321) return 1 ;; esac
+  return 0
+}
+
+# ---------- 인증서 ----------
+cert_end_epoch() { date -d "$("$OPENSSL" x509 -in "$1" -noout -enddate | cut -d= -f2)" +%s; }
+cert_days_left() { echo $(( ($(cert_end_epoch "$1") - $(date +%s)) / 86400 )); }
+cert_serial() { "$OPENSSL" x509 -in "$1" -noout -serial | cut -d= -f2 | tr 'a-f' 'A-F' | sed 's/^0*//'; }
+cert_thumb() { "$OPENSSL" x509 -in "$1" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr 'a-f' 'A-F'; }
+norm_thumb() { printf '%s' "$1" | tr -d ': ' | tr 'a-f' 'A-F'; }
+cert_san() { "$OPENSSL" x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr ',' '\n' | sed 's/^ *//;s/ *$//' | sed '/^$/d' | sort; }
+pub_of_key() { "$OPENSSL" pkey -in "$1" -pubout 2>/dev/null | sha256sum | cut -d' ' -f1; }
+pub_of_cert() { "$OPENSSL" x509 -in "$1" -noout -pubkey 2>/dev/null | sha256sum | cut -d' ' -f1; }
+
+want_san() { # 이름별로 반드시 있어야 하는 SAN(설계 5.8). 더 있어도 된다(LAN 주소 등).
+  case "$1" in
+    web) printf '%s\n' 'DNS:localhost' 'IP Address:127.0.0.1' ;;
+    api) printf '%s\n' 'DNS:api' 'IP Address:127.0.0.1' ;;
+    db) printf '%s\n' 'DNS:postgres' ;;
+  esac
+}
+
+# 인증서 폴더 하나를 점검한다. $1 폴더(web/api/db의 crt·key), $2 검증할 CA 파일, $3 leaf 최소 남은 초(0이면 만료만 검사)
+# 실패 줄 수만큼 1을 돌려준다. 키 값은 출력하지 않는다(공개키의 sha256만 비교).
+check_leaf_set() {
+  local dir="$1" ca="$2" min_left="${3:-0}" bad=0 n s
+  [[ -r "$ca" ]] || { say "  CA 파일을 읽을 수 없음: $ca"; return 1; }
+  for n in "${LEAFS[@]}"; do
+    if [[ ! -r "$dir/$n.crt" || ! -r "$dir/$n.key" ]]; then say "  없음: $dir/$n.crt 또는 $n.key"; bad=1; continue; fi
+    if ! "$OPENSSL" verify -CAfile "$ca" -purpose sslserver "$dir/$n.crt" >/dev/null 2>&1; then
+      say "  CA 검증 실패: $n.crt (이 CA로 서명되지 않았거나 이름 제약 위반)"; bad=1; continue
+    fi
+    if [[ "$(pub_of_key "$dir/$n.key")" != "$(pub_of_cert "$dir/$n.crt")" ]]; then say "  키 짝 불일치: $n"; bad=1; fi
+    while IFS= read -r s; do
+      grep -qxF "$s" <(cert_san "$dir/$n.crt") || { say "  SAN 없음: $n.crt 에 $s"; bad=1; }
+    done < <(want_san "$n")
+    if ! "$OPENSSL" x509 -in "$dir/$n.crt" -noout -checkend 0 >/dev/null; then say "  만료됨: $n.crt"; bad=1
+    elif ((min_left > 0)) && ! "$OPENSSL" x509 -in "$dir/$n.crt" -noout -checkend "$min_left" >/dev/null; then
+      say "  남은 기간 부족: $n.crt ($(cert_days_left "$dir/$n.crt")일, 필요 $((min_left / 86400))일 이상)"; bad=1
+    fi
+  done
+  return "$bad"
+}
+
+cmd_check_tls_dir() { # install.sh가 복사 전에 부른다. $1 폴더, $2 CA(기본 폴더/ca.crt)
+  local dir="${1:?사용법: agent-wbs check-tls-dir <폴더> [CA 파일]}" ca="${2:-${1}/ca.crt}"
+  [[ -r "$ca" ]] || die "CA 인증서가 없습니다: $ca"
+  if ! "$OPENSSL" x509 -in "$ca" -noout -checkend 0 >/dev/null; then die "CA가 만료되었습니다: $ca"; fi
+  check_leaf_set "$dir" "$ca" 0 || die "인증서 폴더 점검 실패: $dir"
+  say "인증서 점검 통과: $dir (web·api·db, CA 검증·키 짝·SAN·기간)"
+}
+
+# 인증서 셋과 CA 중 가장 먼저 끝나는 것. 출력: "<남은 일수> <이름> <만료일>"
+earliest_expiry() {
+  local dir="$1" best="" best_name="" n f end
+  for n in ca "${LEAFS[@]}"; do
+    f="$dir/$n.crt"; [[ -r "$f" ]] || continue
+    end="$(cert_end_epoch "$f")"
+    if [[ -z "$best" || "$end" -lt "$best" ]]; then best="$end"; best_name="$n"; fi
+  done
+  [[ -n "$best" ]] || return 1
+  echo "$(( (best - $(date +%s)) / 86400 )) $best_name $(date -u -d "@$best" +%Y-%m-%dT%H:%M:%SZ)"
+}
+
+cmd_certcheck() {
+  local dir="$ETC/tls" days name end n consistent=1
+  [[ -n "${AWBS_STACK:-}" || ! -r "$ENV_FILE" ]] || load_env
+  say "인증서 일관성(실제 파일·실행 중 서버):"
+  if tls_consistency served; then say "  일관됨"; else consistent=0; fi
+  [[ -d "$dir" ]] || die "인증서 폴더가 없습니다: $dir"
+  for n in ca "${LEAFS[@]}"; do
+    [[ -r "$dir/$n.crt" ]] && say "$n.crt 만료 $(date -u -d "@$(cert_end_epoch "$dir/$n.crt")" +%Y-%m-%d) ($(cert_days_left "$dir/$n.crt")일 남음)"
+  done
+  read -r days name end <<<"$(earliest_expiry "$dir")"
+  say "가장 먼저 끝나는 것: $name.crt $end ($days일 남음)"
+  if ((days < 0)); then
+    say "경고: 인증서가 만료되었습니다($name). 서버가 시작을 거부합니다. owner-cert.md 6단계(갱신)를 하세요."; return 2
+  elif ((days < WARN_DAYS)); then
+    if [[ "$name" == ca ]]; then say "경고: CA가 ${days}일 뒤 끝납니다. CA 교체(replace-ca, 설계 5.9)를 준비하세요."
+    else say "경고: 서버 인증서가 ${days}일 뒤 끝납니다. 갱신(renew-cert, 설계 5.9)을 준비하세요."; fi
+    return 1
+  fi
+  ((consistent)) || { say "경고: 인증서 파일·사본·서버가 한 CA로 맞지 않습니다(위 줄)."; return 3; }
+  say "정상: ${WARN_DAYS}일 넘게 남음"
+}
+
+# ---------- docker 대기·점검 ----------
+cmd_wait_docker() {
+  local limit="${1:-180}" deadline
+  [[ "$limit" =~ ^[0-9]+$ ]] || die "사용법: agent-wbs wait-docker <초>" 2
+  deadline=$((SECONDS + limit))
+  until docker_alive; do
+    if ((SECONDS >= deadline)); then
+      die "docker가 ${limit}초 안에 응답하지 않습니다. Docker Desktop을 켠 뒤 'sudo systemctl start $UNIT'을 다시 하세요."
+    fi
+    sleep 2 # 조건(docker 응답)을 2초마다 다시 본다
+  done
+  say "docker 응답 확인"
+}
+
+port_owner_is_stack() { # 포트를 쓰는 것이 우리 web 컨테이너인가
+  docker ps --filter "name=^${AWBS_STACK}-web\$" --format '{{.Ports}}' 2>/dev/null | grep -q "127.0.0.1:${AWBS_WEB_PORT}->"
+}
+
+cmd_preflight() {
+  load_env
+  local bad=0 kind days name end
+  say "preflight: $AWBS_STACK (포트 $AWBS_WEB_PORT)"
+  if ! tag_ok "${AWBS_IMAGE_TAG:-}"; then say "  AWBS_IMAGE_TAG가 없거나 형식이 잘못됨($ENV_FILE)"; bad=1
+  else
+    for kind in app web; do
+      docker image inspect "awbs-$kind:$AWBS_IMAGE_TAG" >/dev/null 2>&1 || { say "  이미지 없음: awbs-$kind:$AWBS_IMAGE_TAG"; bad=1; }
+    done
+  fi
+  [[ -r "$(compose_file)" ]] || { say "  compose 파일 없음: $(compose_file)"; bad=1; }
+  [[ "${AWBS_SECRET_GID:-}" =~ ^[0-9]+$ ]] || { say "  AWBS_SECRET_GID가 없음"; bad=1; }
+  check_etc_perms || bad=1
+  # 인증서: 진행 기록이 아니라 실제 파일(과 떠 있는 서버)로 본다. preflight는 고치지 않고 무엇이 다른지만 알린다.
+  tls_consistency served || bad=1
+  if [[ -r "$ETC/tls/ca.crt" ]]; then
+    check_leaf_set "$ETC/tls" "$ETC/tls/ca.crt" 0 || bad=1
+    if ! "$OPENSSL" x509 -in "$ETC/tls/ca.crt" -noout -checkend 0 >/dev/null; then say "  CA 만료됨"; bad=1; fi
+    if read -r days name end <<<"$(earliest_expiry "$ETC/tls")" && ((days >= 0 && days < WARN_DAYS)); then
+      warn "$name.crt 가 ${days}일 뒤($end) 끝납니다. 갱신을 준비하세요(설계 5.9)."
+    fi
+  fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/$AWBS_WEB_PORT") 2>/dev/null && ! port_owner_is_stack; then
+    say "  포트 $AWBS_WEB_PORT 를 다른 프로그램이 쓰고 있음"; bad=1
+  fi
+  ((bad == 0)) || die "preflight 실패. 위 줄을 고친 뒤 다시 시작하세요." 3
+  say "preflight 통과"
+}
+
+# ---------- 시작·멈춤 ----------
+cmd_start() {
+  load_env
+  # up을 부르기 "직전"에 시도 표식을 남긴다. 정리는 after-start(ExecStopPost)가 한다(설계 3.2).
+  if [[ -n "${RUNTIME_DIRECTORY:-}" ]]; then : > "${RUNTIME_DIRECTORY%%:*}/up-attempted"; fi
+  local rc=0
+  dc up -d --wait --wait-timeout 240 --remove-orphans || rc=$?
+  ((rc == 0)) || say "up 실패(코드 $rc). 정리는 서비스의 ExecStopPost(agent-wbs after-start)가 합니다."
+  return "$rc"
+}
+
+cmd_after_start() {
+  local marker="${RUNTIME_DIRECTORY:-}"
+  marker="${marker%%:*}/up-attempted"
+  [[ -n "${RUNTIME_DIRECTORY:-}" && -e "$marker" ]] || exit 0
+  [[ "${SERVICE_RESULT:-}" == success ]] && exit 0
+  load_env
+  say "시작 실패 정리: result=${SERVICE_RESULT:-?} code=${EXIT_CODE:-?} status=${EXIT_STATUS:-?} → down"
+  if docker_alive && dc down --timeout 30 --remove-orphans; then
+    say "정리 완료"
+  else
+    say "정리 실패: 컨테이너가 남았을 수 있음. 'sudo $ROOT/bin/agent-wbs status'로 확인하세요."
+    exit 1
+  fi
+}
+
+cmd_reload() {
+  load_env
+  local rc=0
+  dc up -d --wait --wait-timeout 240 --remove-orphans || rc=$?
+  if ((rc != 0)); then
+    say "reload 실패(코드 $rc). 돌던 컨테이너는 내리지 않았습니다."
+    say "되돌리기: sudo $ROOT/bin/agent-wbs use <옛 꼬리표>   (설치된 판: $(ls "$ROOT/releases" 2>/dev/null | tr '\n' ' '))"
+  fi
+  return "$rc"
+}
+
+cmd_stop() {
+  load_env
+  docker_alive || die "docker가 응답하지 않아 멈출 수 없습니다. 컨테이너가 남았을 수 있습니다."
+  dc down --timeout 30 --remove-orphans || die "down 실패. 컨테이너가 남았을 수 있습니다('agent-wbs status')."
+  say "멈춤 완료(볼륨은 남김)"
+}
+
+# ---------- 상태·로그·운영 명령 ----------
+cmd_status() {
+  load_env
+  say "== 서비스"
+  systemctl is-active "$UNIT" 2>/dev/null | sed "s/^/$UNIT: /" || true
+  say "== 이미지 꼬리표: ${AWBS_IMAGE_TAG:-없음}, 지금 판: $(readlink "$ROOT/current" 2>/dev/null || echo 없음)"
+  say "== 컨테이너($AWBS_STACK)"
+  if docker_alive; then docker ps -a --filter "label=com.docker.compose.project=$AWBS_STACK" --format '{{.Names}}\t{{.Status}}'
+  else say "docker 응답 없음"; fi
+  say "== 인증서"
+  cmd_certcheck || true
+  say "== /health/db"
+  curl -sS --max-time 10 --cacert "$ROOT/share/ca.crt" "https://127.0.0.1:$AWBS_WEB_PORT/health/db" || say "(접속 실패)"
+  echo
+}
+
+cmd_logs() {
+  load_env
+  local svc="${1:?사용법: agent-wbs logs <api|worker|web|postgres|migrate> [-f]}"; shift
+  case "$svc" in api|worker|web|postgres|migrate) ;; *) die "알 수 없는 서비스: $svc" 2 ;; esac
+  dc logs "$@" "$svc"
+}
+
+cmd_backup() {
+  load_env
+  mkdir -p "$AWBS_BACKUP_DIR" && chmod 0700 "$ROOT/var" "$AWBS_BACKUP_DIR"
+  AWBS_STACK="$AWBS_STACK" bash "$ROOT/current/deploy/backup.sh"
+}
+
+# 복원은 백업 manifest의 이미지(꼬리표+ID)로만 한다. 설치 설정의 AWBS_IMAGE_TAG를 넘기지 않는다.
+# 왜: restore.sh는 AWBS_IMAGE_TAG가 있으면 「사람이 직접 고름」으로 보고 이미지 ID 대조를 건너뛴다. 설정값이 몰래 넘어가면
+#     옛 백업에 새 프로그램(새 마이그레이션)을 붙이게 된다. 다른 이미지가 꼭 필요하면 --image-tag로 명시한다.
+# 옛 판 백업을 그 판의 compose로 되살릴 때는 --compose <옛 compose 파일>을 준다(설계 2.6 ②).
+cmd_restore() {
+  load_env
+  local dir="" tag="" compose=""
+  while (($#)); do
+    case "$1" in
+      --image-tag) tag="${2:-}"; shift 2 ;;
+      --compose) compose="${2:-}"; shift 2 ;;
+      -*) die "알 수 없는 옵션: $1" 2 ;;
+      *) dir="$1"; shift ;;
+    esac
+  done
+  [[ -n "$dir" ]] || die "사용법: agent-wbs restore [--image-tag <꼬리표>] [--compose <compose 파일>] <백업 폴더>" 2
+  local envs=(-u AWBS_IMAGE_TAG -u AWBS_COMPOSE_FILE "AWBS_STACK=$AWBS_STACK")
+  if [[ -n "$tag" ]]; then tag_ok "$tag" || die "꼬리표 형식: $tag" 2; envs+=("AWBS_IMAGE_TAG=$tag"); say "이미지 직접 지정: $tag(manifest의 이미지 ID 대조를 하지 않음)"; fi
+  if [[ -n "$compose" ]]; then [[ -r "$compose" ]] || die "compose 파일이 없습니다: $compose" 2; envs+=("AWBS_COMPOSE_FILE=$compose"); fi
+  env "${envs[@]}" bash "$ROOT/current/deploy/restore.sh" "$dir"
+}
+
+# 복원 리허설. 설치판에는 원래 저장소가 없을 수 있으므로 Runner 리허설 코드는 설치된 Runner(W3)에서 찾는다.
+#   agent-wbs rehearsal tls
+#   agent-wbs rehearsal http --compose <옛 compose 파일> --image-tag <옛 꼬리표>
+# Runner 위치: REHEARSAL_RUNNER_DIR(기본 <prefix>/agent-runner/current), node: REHEARSAL_NODE(기본 <prefix>/agent-runner/runtime/current/bin/node)
+# 없으면 DB 작업을 하나도 하기 전에 멈춘다.
+cmd_rehearsal() {
+  local caller_runner="${REHEARSAL_RUNNER_DIR:-}" caller_node="${REHEARSAL_NODE:-}"
+  load_env
+  local mode="${1:-tls}"; [[ $# -gt 0 ]] && shift
+  local compose="" tag=""
+  while (($#)); do
+    case "$1" in
+      --compose) compose="${2:-}"; shift 2 ;;
+      --image-tag) tag="${2:-}"; shift 2 ;;
+      *) die "알 수 없는 인자: $1 (agent-wbs rehearsal [tls|http --compose <파일> --image-tag <꼬리표>])" 2 ;;
+    esac
+  done
+  local prefix_dir; prefix_dir="$(dirname "$ROOT")"
+  local runner_dir="${caller_runner:-$prefix_dir/agent-runner/current}" node_bin="${caller_node:-$prefix_dir/agent-runner/runtime/current/bin/node}"
+  [[ -r "$runner_dir/scripts/runner-public-key.ts" ]] ||
+    die "리허설에 쓸 Runner 코드가 없습니다: $runner_dir (Runner를 설치하거나 REHEARSAL_RUNNER_DIR로 정하세요). 아무것도 만들지 않았습니다." 2
+  [[ -x "$node_bin" ]] || die "리허설에 쓸 node가 없습니다: $node_bin (REHEARSAL_NODE로 정하세요). 아무것도 만들지 않았습니다." 2
+  local home="${REHEARSAL_HOME:-$ROOT/var/rehearsal/$(date -u +%Y%m%dT%H%M%SZ)}"
+  case "$mode" in
+    tls)
+      [[ -z "$compose" && -z "$tag" ]] || die "tls 리허설은 지금 판의 compose·꼬리표만 씁니다(--compose·--image-tag 없이)." 2
+      env REHEARSAL_MODE=tls REHEARSAL_COMPOSE="$(compose_file)" REHEARSAL_CA_FILE="$ROOT/share/ca.crt" \
+        REHEARSAL_TLS_FROM="$ETC/tls" AWBS_IMAGE_TAG="$AWBS_IMAGE_TAG" REHEARSAL_HOME="$home" \
+        REHEARSAL_RUNNER_DIR="$runner_dir" REHEARSAL_NODE="$node_bin" \
+        bash "$ROOT/current/deploy/restore-rehearsal.sh" ;;
+    http)
+      # PIN 지원 HTTP 시험 구성의 복원 시험: compose와 꼬리표를 반드시 직접 준다. 설치 설정의 꼬리표를 쓰지 않는다.
+      # PIN이 없는 이행 전 판(로그인 링크)은 이 리허설이 받지 않는다(restore-rehearsal.sh가 거부). 그 판은 그 릴리스의 리허설 스크립트로 한다.
+      [[ -n "$compose" && -n "$tag" ]] || die "사용법: agent-wbs rehearsal http --compose <옛 compose 파일> --image-tag <옛 꼬리표>" 2
+      [[ -r "$compose" ]] || die "compose 파일이 없습니다: $compose" 2
+      tag_ok "$tag" || die "꼬리표 형식: $tag" 2
+      env -u AWBS_SECRET_GID REHEARSAL_MODE=http REHEARSAL_COMPOSE="$compose" AWBS_IMAGE_TAG="$tag" REHEARSAL_HOME="$home" \
+        REHEARSAL_RUNNER_DIR="$runner_dir" REHEARSAL_NODE="$node_bin" \
+        bash "$ROOT/current/deploy/restore-rehearsal.sh" ;;
+    *) die "사용법: agent-wbs rehearsal [tls|http]" 2 ;;
+  esac
+}
+
+exec_api() { load_env; dc exec -T api awbs-entrypoint "$@"; }
+
+# KEY 한 줄만 바꾼 새 설정 파일을 만들어 원자적으로 바꾼다.
+set_env_value() { # $1 키, $2 값
+  local tmp
+  tmp="$(mktemp "$ENV_FILE.XXXXXX")"
+  if grep -q "^$1=" "$ENV_FILE"; then sed "s|^$1=.*|$1=$2|" "$ENV_FILE" > "$tmp"
+  else { cat "$ENV_FILE"; printf '%s=%s\n' "$1" "$2"; } > "$tmp"; fi
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$ENV_FILE"
+}
+
+swap_current() { # $1 releases 아래 이름. 새 링크를 만든 뒤 mv -T로 한 번에 바꾼다.
+  ln -sfn "releases/$1" "$ROOT/current.tmp"
+  mv -T "$ROOT/current.tmp" "$ROOT/current"
+}
+
+cmd_use() {
+  load_env
+  local tag="${1:?사용법: agent-wbs use <꼬리표>}" kind
+  tag_ok "$tag" || die "꼬리표 형식이 잘못되었습니다: $tag" 2
+  [[ -d "$ROOT/releases/$tag" ]] || die "설치된 판이 없습니다: releases/$tag (있는 판: $(ls "$ROOT/releases" | tr '\n' ' '))"
+  for kind in app web; do docker image inspect "awbs-$kind:$tag" >/dev/null 2>&1 || die "이미지 없음: awbs-$kind:$tag"; done
+  local old; old="$(basename "$(readlink "$ROOT/current")")"
+  swap_current "$tag"
+  set_env_value AWBS_IMAGE_TAG "$tag"
+  say "current: $old → $tag, AWBS_IMAGE_TAG=$tag"
+  if systemctl is-active --quiet "$UNIT"; then
+    systemctl reload "$UNIT" || die "reload 실패. 'journalctl -u $UNIT -e' 를 보세요. 다시 되돌리기: agent-wbs use $old"
+    say "reload 완료"
+  else
+    say "서비스가 꺼져 있어 reload하지 않았습니다. 다음 start 때 이 판으로 뜹니다."
+  fi
+}
+
+# ---------- 인증서 교체 ----------
+# 실제로 내미는 인증서의 일련번호를 읽는다. 앱 이미지의 node로, 서버 네트워크 공간 안에서 접속한다.
+# 출력: "web=<일련번호> api=<일련번호> db=<일련번호>" (CA 검증·이름 검증을 통과한 것만. 실패하면 그 자리에 FAIL)
+probe_serials() { # $1 검증에 쓸 CA 파일
+  local ca="$1" probe="$ROOT/current/deploy/install/tls-probe.mjs" image="awbs-app:$AWBS_IMAGE_TAG" a b
+  local run=(docker run --rm --entrypoint node -u 1000 -v "$ca:/probe/ca.crt:ro" -v "$probe:/probe/tls-probe.mjs:ro")
+  a="$("${run[@]}" --network "container:$AWBS_STACK-web" "$image" /probe/tls-probe.mjs web=127.0.0.1:8443 api=127.0.0.1:3100/api 2>/dev/null || true)"
+  b="$("${run[@]}" --network "$AWBS_STACK-net" "$image" /probe/tls-probe.mjs db=postgres:5432/postgres-starttls 2>/dev/null || true)"
+  echo "${a:-web=FAIL api=FAIL} ${b:-db=FAIL}"
+}
+
+expected_serials() { local dir="$1" n out=(); for n in "${LEAFS[@]}"; do out+=("$n=$(cert_serial "$dir/$n.crt")"); done; echo "${out[*]}"; }
+
+# ---------- 인증서 일관성(실제 파일 기준) ----------
+# 원칙: 「지금 어떤 상태인가」는 진행 기록이 아니라 실제 파일(과 실행 중 서버)로 판정한다. 진행 기록은 되돌릴지·마저 할지의 힌트일 뿐이다.
+#   - 기준은 etc/tls(서버가 쓰는 묶음). share/ca.crt·Runner CA는 그 ca.crt의 「사본」이라 따로 되돌리지 않고 기준에서 다시 만든다.
+#   - 일관: etc/tls 7개가 온전하고 서버 인증서 3개가 그 CA로 검증됨, 사본들의 지문이 모두 같음, 교체 흔적 없음,
+#           (서버가 떠 있으면) 서버가 내미는 인증서 일련번호가 파일과 같음.
+TLS_NEXT() { echo "$ETC/.tls.next"; }
+TLS_PREV() { echo "$ETC/.tls.prev"; }
+TLS_JOURNAL() { echo "$ETC/.tls.swap"; }
+APPLY_MARK() { echo "$ROOT/var/tls-apply-pending"; }
+
+ca_copies() { echo "$ROOT/share/ca.crt"; local r; r="$(runner_ca_file)"; [[ -n "$r" ]] && echo "$r"; return 0; }
+
+tls_set_valid() { # $1 폴더 → 0이면 7개 파일이 있고 서버 인증서 3개가 그 폴더의 ca.crt로 검증·키 짝·SAN 통과
+  local d="$1" f
+  [[ -d "$d" ]] || return 1
+  for f in ca.crt web.crt web.key api.crt api.key db.crt db.key; do [[ -r "$d/$f" ]] || return 1; done
+  check_leaf_set "$d" "$d/ca.crt" 0 >/dev/null
+}
+
+tls_leftovers() { # 교체가 끝나지 않았다는 실제 흔적. 한 줄에 하나
+  local p c
+  for p in "$ETC/.tls.next" "$ETC/.tls.prev" "$ETC/.tls.swap" "$ETC/.tls.swap.tmp" "$ETC"/.tls.prev.* "$ETC"/.tls.stage.* "$ETC"/.tls.discard.*; do
+    [[ -e "$p" ]] && echo "$p"
+  done
+  while IFS= read -r c; do for p in "$c.new" "$c.prev"; do [[ -e "$p" ]] && echo "$p"; done; done < <(ca_copies)
+  return 0
+}
+
+stack_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$AWBS_STACK-web" 2>/dev/null)" == true ]]; }
+
+# 0 일관 / 1 다름(무엇이 다른지 한 줄씩). $1=served 이면 서버가 떠 있을 때 실제로 내미는 인증서도 본다.
+tls_consistency() {
+  local bad=0 want c t left got exp
+  if ! tls_set_valid "$ETC/tls"; then say "  etc/tls 묶음이 온전하지 않음(파일 없음 또는 CA 검증·키 짝·SAN 실패)"; bad=1; fi
+  if [[ -r "$ETC/tls/ca.crt" ]]; then
+    want="$(cert_thumb "$ETC/tls/ca.crt")"
+    while IFS= read -r c; do
+      if [[ ! -r "$c" ]]; then say "  CA 사본 없음: $c"; bad=1
+      else
+        t="$(cert_thumb "$c" 2>/dev/null || echo 읽을수없음)"
+        [[ "$t" == "$want" ]] || { say "  CA 사본이 다름: $c (지문 $t, etc/tls/ca.crt는 $want)"; bad=1; }
+      fi
+    done < <(ca_copies)
+  fi
+  left="$(tls_leftovers | tr '\n' ' ')"
+  [[ -z "$left" ]] || { say "  인증서 교체가 끝나지 않은 흔적: $left"; bad=1; }
+  if [[ "${1:-}" == served && -n "${AWBS_STACK:-}" ]] && ((bad == 0)) && stack_running; then
+    exp="$(expected_serials "$ETC/tls")"; got="$(probe_serials "$ETC/tls/ca.crt")"
+    if [[ "$got" != "$exp" ]]; then
+      say "  실행 중 서버가 내미는 인증서가 파일과 다름(내미는 $got / 파일 $exp). 서버 restart가 필요합니다"; bad=1
+    fi
+  fi
+  if ((bad)); then
+    say "  고치기: sudo $ROOT/bin/agent-wbs recover-tls(파일을 한 묶음으로 맞춤) → 그다음 같은 renew-cert/replace-ca를 다시 실행하면 서버 적용까지 이어서 한다"
+    [[ -e "$(APPLY_MARK)" ]] && say "  참고: 서버 적용 대기 표식이 있음($(APPLY_MARK))"
+  fi
+  return "$bad"
+}
+
+# 진행 기록 읽기. 필수 줄(state, runner)이 정확히 한 번씩, 다른 줄 없음일 때만 믿는다.
+# 출력: committed | swapping | none | broken
+journal_hint() {
+  local j; j="$(TLS_JOURNAL)"
+  [[ -e "$j" ]] || { echo none; return 0; }
+  if [[ "$(grep -c '' "$j")" == 2 && "$(grep -cE '^state=(swapping|committed)$' "$j")" == 1 && "$(grep -cE '^runner=' "$j")" == 1 ]]; then
+    sed -n 's/^state=//p' "$j"
+  else echo broken; fi
+}
+
+journal_write() { # $1 state, $2 runner CA 경로(없으면 빈 값). 임시 파일 → mv 로 한 번에 바꾼다.
+  local j; j="$(TLS_JOURNAL)"
+  printf 'state=%s\nrunner=%s\n' "$1" "$2" > "$j.tmp" && mv -f "$j.tmp" "$j"
+}
+
+# 남은 흔적을 실제 파일로 판단해 한 묶음으로 맞춘다. 0 맞음 / 1 맞추지 못함(아무것도 지우지 않음)
+#   1) 쓸 묶음 고르기: 기록이 committed면 새 것(etc/tls, .tls.next) 우선, 그 밖(swapping·기록 없음·망가짐)은 옛 것(.tls.prev) 우선.
+#      후보 중 「온전하고 스스로 검증되는」 첫 묶음을 etc/tls로 둔다.
+#   2) CA 사본(share·Runner)을 etc/tls/ca.crt에서 다시 만든다.
+#   3) 한 묶음으로 맞은 것을 확인한 「뒤에만」 흔적(보관 이름·.new·.prev·기록)을 지운다.
+tls_recover() {
+  local hint next prev picked="" cand c p
+  next="$(TLS_NEXT)"; prev="$(TLS_PREV)"
+  if [[ -z "$(tls_leftovers)" ]] && tls_consistency >/dev/null; then return 0; fi
+  hint="$(journal_hint)"
+  say "  인증서 상태 맞추기(실제 파일로 판단, 진행 기록=$hint는 힌트로만 씀)"
+  local cands=()
+  if [[ "$hint" == committed ]]; then cands=("$ETC/tls" "$next" "$prev")
+  else
+    cands=("$prev")
+    while IFS= read -r p; do cands+=("$p"); done < <(ls -1dt "$ETC"/.tls.prev.* 2>/dev/null || true)
+    cands+=("$ETC/tls" "$next")
+  fi
+  for cand in "${cands[@]}"; do if tls_set_valid "$cand"; then picked="$cand"; break; fi; done
+  if [[ -z "$picked" ]]; then
+    say "  맞추기 실패: 온전한 인증서 묶음을 찾지 못했습니다. 아무것도 지우지 않았습니다(보관본: $ROOT/var/tls-old)."
+    return 1
+  fi
+  if [[ "$picked" != "$ETC/tls" ]]; then
+    local discard="$ETC/.tls.discard.$$"
+    if [[ -e "$ETC/tls" ]]; then mv -T "$ETC/tls" "$discard" || { say "  맞추기 실패(etc/tls 옮기기)"; return 1; }; fi
+    if ! mv -T "$picked" "$ETC/tls"; then
+      [[ -e "$discard" ]] && mv -T "$discard" "$ETC/tls"
+      say "  맞추기 실패($picked 넣기)"; return 1
+    fi
+    say "  etc/tls ← ${picked##*/}"
+  fi
+  while IFS= read -r c; do
+    cmp -s "$ETC/tls/ca.crt" "$c" 2>/dev/null && continue
+    if install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$ETC/tls/ca.crt" "$c.new" && mv -f "$c.new" "$c"; then
+      say "  CA 사본을 etc/tls/ca.crt와 같게: $c"
+    else say "  맞추기 실패: $c"; return 1; fi
+  done < <(ca_copies)
+  tls_set_valid "$ETC/tls" || { say "  맞추기 실패: etc/tls 점검"; return 1; }
+  while IFS= read -r p; do [[ "$p" == "$(TLS_JOURNAL)" ]] || rm -rf "$p"; done < <(tls_leftovers)
+  rm -f "$(TLS_JOURNAL)"
+  tls_consistency >/dev/null || { say "  맞춘 뒤에도 일관되지 않음"; tls_consistency; return 1; }
+  say "  맞춤 완료: CA $(cert_thumb "$ETC/tls/ca.crt")"
+  return 0
+}
+recover_or_die() { tls_recover || die "인증서 파일을 한 묶음으로 맞추지 못했습니다. 위 줄의 경로를 확인하세요."; }
+
+# 인증서 묶음 교체(파일). 파일을 하나씩 덮어쓰지 않는다.
+#   준비: etc/.tls.next 에 지금 묶음 복사 + 새 파일 → 점검 → (CA를 바꿀 때) share/Runner CA는 .new 로 준비
+#   기록 swapping → etc/tls → .tls.prev, .tls.next → etc/tls, 사본 .new → 제자리 → 기록 committed → 흔적 정리
+#   어디서 끊겨도 다음 실행의 tls_recover가 실제 파일로 맞춘다(committed 전이면 옛 묶음, 뒤면 새 묶음).
+# 돌려주는 값: 0 바뀜 / 1 실패, 바꾸기 전 묶음 / 2 실패했고 맞추기도 실패(손 복구 필요)
+# $1 원본 폴더, $2 CA도 바꿀지(1/0)
+apply_tls_set() {
+  local src="$1" with_ca="$2" n f mode c
+  local stage prev
+  stage="$(TLS_NEXT)"; prev="$(TLS_PREV)"
+  local files=(); for n in "${LEAFS[@]}"; do files+=("$n.crt" "$n.key"); done
+  ((with_ca)) && files+=(ca.crt)
+  tls_recover || return 2
+  local copies=(); while IFS= read -r c; do copies+=("$c"); done < <(ca_copies)
+  discard() { rm -rf "$stage"; for c in "${copies[@]}"; do rm -f "$c.new"; done; return 0; }
+  cp -a "$ETC/tls" "$stage" || { say "  준비 실패(복사): $stage"; discard; return 1; }
+  for f in "${files[@]}"; do
+    mode=644; [[ "$f" == *.key ]] && mode=640
+    install -o "$OWNER" -g "$SECRET_GROUP" -m "$mode" "$src/$f" "$stage/$f" || { say "  준비 실패(쓰기): $f"; discard; return 1; }
+  done
+  if ! tls_set_valid "$stage"; then say "  준비한 인증서 묶음 점검 실패"; discard; return 1; fi
+  if ((with_ca)); then
+    for c in "${copies[@]}"; do
+      install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$stage/ca.crt" "$c.new" || { say "  준비 실패(CA 사본 $c)"; discard; return 1; }
+    done
+  fi
+  journal_write swapping "${copies[*]}" || { say "  교체 기록을 쓸 수 없음"; discard; return 1; }
+  local step="" ok=1
+  { step="옛 폴더 옮기기"; mv -T "$ETC/tls" "$prev"; } && { step="새 폴더 넣기"; mv -T "$stage" "$ETC/tls"; } || ok=0
+  if ((ok && with_ca)); then
+    for c in "${copies[@]}"; do step="CA 사본 $c"; mv -f "$c.new" "$c" || { ok=0; break; }; done
+  fi
+  ((ok)) && { step="완료 기록"; journal_write committed "${copies[*]}" || ok=0; }
+  if ((ok == 0)); then
+    say "  교체 실패($step): 실제 파일로 맞춥니다"
+    tls_recover && return 1
+    return 2
+  fi
+  tls_recover >/dev/null || true
+  return 0
+}
+
+tls_set_failed() { # $1 결과 코드, $2 보관 폴더, $3 무엇을 하다가
+  case "$1" in
+    1) die "$3 실패: 교체 전 상태 그대로입니다(보관본 $2)." ;;
+    *) die "$3 실패: 파일을 한 묶음으로 맞추지도 못했습니다. 보관본 $2 로 etc/tls를 손으로 되돌린 뒤 recover-tls 하세요." ;;
+  esac
+}
+
+save_tls_old() { # 지금 파일을 var/tls-old/<시각>/ 에 보관. 출력: 보관 폴더
+  local dest="$ROOT/var/tls-old/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  tls_set_valid "$ETC/tls" || die "지금 인증서 묶음이 온전하지 않습니다. 보관하지 않고 멈춥니다(recover-tls)."
+  mkdir -p "$ROOT/var/tls-old" && chmod 0700 "$ROOT/var" "$ROOT/var/tls-old"
+  cp -a "$ETC/tls" "$dest"
+  echo "$dest"
+}
+
+runner_ca_file() { local f; f="$(dirname "$ROOT")/agent-runner/etc/ca.crt"; [[ -e "$f" ]] && echo "$f" || true; }
+runner_installed() { systemctl cat "$RUNNER_UNIT" >/dev/null 2>&1; }
+
+restart_and_probe() { # $1 검증 CA → 0이면 내미는 인증서가 etc/tls와 같음
+  local ca="$1" got want
+  systemctl restart "$UNIT" || { say "  restart 실패"; return 1; }
+  want="$(expected_serials "$ETC/tls")"
+  got="$(probe_serials "$ca")"
+  say "  내미는 인증서: $got"
+  say "  파일의 인증서: $want"
+  [[ "$got" == "$want" ]]
+}
+
+leafs_equal() { # $1 폴더의 서버 인증서·키가 etc/tls와 같은가
+  local n
+  for n in "${LEAFS[@]}"; do cmp -s "$1/$n.crt" "$ETC/tls/$n.crt" && cmp -s "$1/$n.key" "$ETC/tls/$n.key" || return 1; done
+}
+
+mark_apply() { # 파일은 바꾸지만 서버 적용(restart·확인)이 아직인 상태를 남긴다. 실제 판정은 내미는 인증서로 한다.
+  mkdir -p "$ROOT/var" && printf 'ca=%s\nwhy=%s\n' "$(cert_thumb "$1")" "$2" > "$(APPLY_MARK).tmp" && mv -f "$(APPLY_MARK).tmp" "$(APPLY_MARK)"
+}
+
+# 서버에 적용: 켜져 있으면 실제로 내미는 인증서가 파일과 같을 때까지 확인한다(다르면 restart). 0 적용됨 / 1 실패
+apply_to_service() { # $1 Runner도 restart할지(1/0)
+  if ! systemctl is-active --quiet "$UNIT"; then
+    say "  서버가 꺼져 있습니다. 다음 start 때 이 파일로 뜹니다."; rm -f "$(APPLY_MARK)"; return 0
+  fi
+  local got exp; exp="$(expected_serials "$ETC/tls")"; got="$(probe_serials "$ETC/tls/ca.crt")"
+  if [[ "$got" == "$exp" ]]; then say "  실행 중 서버가 이미 이 인증서를 내밉니다($got)"
+  else restart_and_probe "$ETC/tls/ca.crt" || return 1; fi
+  if (($1)) && runner_installed && systemctl is-active --quiet "$RUNNER_UNIT"; then
+    systemctl restart "$RUNNER_UNIT" || { say "  Runner restart 실패"; return 1; }
+    say "  Runner restart(새 CA를 다시 읽음)"
+  fi
+  rm -f "$(APPLY_MARK)"
+  return 0
+}
+
+# 같은 CA 갱신. 목표 상태 기준으로 멱등: 파일이 이미 새 인증서면 서버 적용만 이어서 한다.
+cmd_renew_cert() {
+  load_env
+  local new="${1:?사용법: agent-wbs renew-cert <새 인증서 폴더>}" ca min=$((300 * 86400))
+  new="$(cd "$new" && pwd)"
+  recover_or_die
+  ca="$ETC/tls/ca.crt"
+  say "1. 새 파일 점검(지금 CA로 검증, 키 짝, SAN, 남은 기간 300일 이상)"
+  if [[ -e "$new/ca.crt" ]] && ! cmp -s "$new/ca.crt" "$ca"; then
+    die "새 폴더의 ca.crt가 지금 CA와 다릅니다. renew-cert는 같은 CA 전용입니다. CA를 바꿀 때는 replace-ca를 쓰세요(설계 5.9)."
+  fi
+  check_leaf_set "$new" "$ca" "$min" || die "새 인증서 점검 실패. 아무것도 바꾸지 않았습니다."
+  "$OPENSSL" x509 -in "$ca" -noout -checkend "$min" >/dev/null ||
+    die "CA의 남은 기간이 300일보다 짧습니다($(cert_days_left "$ca")일). 갱신 대신 CA 교체(replace-ca)를 하세요(설계 5.9). 아무것도 바꾸지 않았습니다."
+  local old="" rc=0
+  if leafs_equal "$new"; then
+    say "2·3. 파일은 이미 이 새 인증서입니다(지난 실행이 파일까지 바꿈). 서버 적용만 확인합니다"
+  else
+    say "2. 지금 파일 보관"
+    old="$(save_tls_old)"; say "  보관: $old"
+    say "3. 새 파일로 교체(etc/tls, 새 폴더에 모두 쓰고 점검한 뒤 한 번에)"
+    mark_apply "$ca" renew-cert
+    apply_tls_set "$new" 0 || rc=$?
+    ((rc == 0)) || { rm -f "$(APPLY_MARK)"; tls_set_failed "$rc" "$old" "인증서 교체"; }
+  fi
+  say "4. 서버 적용(실제로 내미는 인증서 확인, 다르면 restart)"
+  if apply_to_service 0; then say "완료: 파일과 실행 중 서버가 새 인증서로 같습니다."; return 0; fi
+  if [[ -z "$old" ]]; then die "서버 적용 실패(파일은 이미 새 인증서). 'agent-wbs status'를 본 뒤 같은 명령을 다시 실행하세요."; fi
+  say "6. 실패: 보관본으로 되돌리고 다시 restart"
+  rc=0; apply_tls_set "$old" 0 || rc=$?
+  ((rc == 0)) || tls_set_failed 2 "$old" "되돌리기"
+  apply_to_service 0 && say "  되돌림 확인: 옛 인증서로 접속됨" || say "  되돌린 뒤에도 접속 확인 실패. 'agent-wbs status'를 보세요."
+  die "인증서 갱신 실패(옛 파일로 되돌림)"
+}
+
+# CA 교체. 목표 상태 기준으로 멱등:
+#   지금 CA = 옛 지문 → 교체부터 / 지금 CA = 새 지문 → 파일은 끝남, 서버 적용(restart·Runner)만 이어서 / 둘 다 아님 → 거부
+cmd_replace_ca() {
+  load_env
+  local new="" new_thumb="" old_thumb=""
+  while (($#)); do
+    case "$1" in
+      --new-thumbprint) new_thumb="${2:-}"; shift 2 ;;
+      --old-thumbprint) old_thumb="${2:-}"; shift 2 ;;
+      -*) die "알 수 없는 옵션: $1" 2 ;;
+      *) new="$1"; shift ;;
+    esac
+  done
+  [[ -n "$new" && -n "$new_thumb" && -n "$old_thumb" ]] ||
+    die "사용법: agent-wbs replace-ca <새 폴더> --new-thumbprint <새 CA 지문> --old-thumbprint <옛 CA 지문>" 2
+  new="$(cd "$new" && pwd)"
+  local ca="$new/ca.crt" min=$((300 * 86400))
+  recover_or_die
+  say "1. 새 CA 점검(자기 서명, CA:TRUE, 이름 제약, 지문, 남은 기간 5년 이상)"
+  [[ -r "$ca" ]] || die "새 CA가 없습니다: $ca"
+  [[ "$(norm_thumb "$new_thumb")" == "$(cert_thumb "$ca")" ]] || die "--new-thumbprint가 새 CA의 지문과 다릅니다."
+  [[ "$(norm_thumb "$new_thumb")" != "$(norm_thumb "$old_thumb")" ]] || die "새 CA와 옛 CA 지문이 같습니다. 같은 CA면 renew-cert를 쓰세요."
+  "$OPENSSL" verify -CAfile "$ca" "$ca" >/dev/null 2>&1 || die "새 CA가 자기 서명 인증서가 아닙니다."
+  "$OPENSSL" x509 -in "$ca" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' || die "새 CA에 CA:TRUE가 없습니다."
+  "$OPENSSL" x509 -in "$ca" -noout -ext nameConstraints 2>/dev/null | grep -q 'Permitted' || die "새 CA에 이름 제약(nameConstraints)이 없습니다."
+  "$OPENSSL" x509 -in "$ca" -noout -checkend $((5 * 365 * 86400)) >/dev/null || die "새 CA의 남은 기간이 5년보다 짧습니다."
+  say "2. 서버 인증서 셋을 새 CA로 검증"
+  check_leaf_set "$new" "$ca" "$min" || die "새 인증서 점검 실패. 아무것도 바꾸지 않았습니다."
+  local cur; cur="$(cert_thumb "$ETC/tls/ca.crt")"
+  local old="" rc=0 need_runner=0 swapped=0
+  [[ -e "$(APPLY_MARK)" ]] && need_runner=1
+  if [[ "$cur" == "$(norm_thumb "$new_thumb")" ]]; then
+    say "3·4. 설치된 CA가 이미 새 CA입니다(지난 실행이 파일까지 바꿈)"
+    if ! leafs_equal "$new"; then
+      say "  서버 인증서는 이 폴더와 달라 새 폴더 것으로 맞춥니다"
+      old="$(save_tls_old)"; mark_apply "$ca" replace-ca; need_runner=1
+      apply_tls_set "$new" 1 || rc=$?
+      ((rc == 0)) || tls_set_failed "$rc" "$old" "CA 교체"
+    fi
+  elif [[ "$cur" == "$(norm_thumb "$old_thumb")" ]]; then
+    say "3. 지금 파일 보관(옛 CA 포함)"
+    old="$(save_tls_old)"; say "  보관: $old"
+    say "4. etc/tls와 CA 사본($(ca_copies | tr '\n' ' '))을 함께 교체(모두 준비·점검한 뒤 한 번에)"
+    mark_apply "$ca" replace-ca; need_runner=1; swapped=1
+    apply_tls_set "$new" 1 || rc=$?
+    ((rc == 0)) || { rm -f "$(APPLY_MARK)"; tls_set_failed "$rc" "$old" "CA 교체"; }
+  else
+    die "지금 설치된 CA($cur)가 --old-thumbprint도 --new-thumbprint도 아닙니다. 아무것도 바꾸지 않았습니다."
+  fi
+  say "5. 서버 적용(실제로 내미는 인증서가 새 CA 체인인지 확인, 다르면 restart) → Runner restart"
+  if apply_to_service "$need_runner"; then
+    say "완료: 파일·CA 사본·실행 중 서버가 모두 새 CA입니다. 브라우저 확인 뒤 Windows에서 옛 CA를 지문으로만 지우세요(owner-cert.md 3-3)."
+    return 0
+  fi
+  if ((swapped == 0)); then die "서버 적용 실패(파일은 이미 새 CA). 'agent-wbs status'를 본 뒤 같은 명령을 다시 실행하세요."; fi
+  say "7. 실패: 보관본으로 되돌리고 restart"
+  rc=0; apply_tls_set "$old" 1 || rc=$?
+  ((rc == 0)) || tls_set_failed 2 "$old" "되돌리기"
+  apply_to_service 1 && say "  되돌림 확인: 옛 CA로 접속됨" || say "  되돌린 뒤에도 접속 확인 실패. 'agent-wbs status'를 보세요."
+  die "CA 교체 실패(옛 CA로 되돌림)"
+}
+
+main() {
+  local cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+  case "$cmd" in
+    status) cmd_status "$@" ;;
+    logs) cmd_logs "$@" ;;
+    runner-token)
+      local id="${1:?사용법: agent-wbs runner-token <Runner ID> <공개키 파일>}" pub="${2:?공개키 파일}"
+      exec_api auth runner-token "$id" /dev/stdin < "$pub" ;;
+    revoke-runner) exec_api auth revoke-runner ;;
+    runner-enroll|legacy-rollback)
+      local rb; rb="$(dirname "$ROOT")/agent-runner/bin/agent-wbs-runner"
+      [[ -x "$rb" ]] || die "Runner가 설치돼 있지 않습니다: $rb (sudo bash install.sh --only=runner)" 2
+      exec "$rb" "$([[ "$cmd" == runner-enroll ]] && echo enroll || echo legacy-rollback)" "$@" ;;
+    unlock-login) exec_api auth unlock-login "$@" ;;
+    devices) exec_api auth devices "$@" ;;
+    jobs) exec_api auth jobs "$@" ;;
+    backup) cmd_backup ;;
+    restore) cmd_restore "$@" ;;
+    rehearsal) cmd_rehearsal "$@" ;;
+    use) cmd_use "$@" ;;
+    compose) load_env; dc "$@" ;;
+    wait-docker) cmd_wait_docker "$@" ;;
+    preflight) cmd_preflight ;;
+    start) cmd_start ;;
+    reload) cmd_reload ;;
+    stop) cmd_stop ;;
+    after-start) cmd_after_start ;;
+    renew-cert) cmd_renew_cert "$@" ;;
+    replace-ca) cmd_replace_ca "$@" ;;
+    certcheck) cmd_certcheck ;;
+    check-tls-dir) cmd_check_tls_dir "$@" ;;
+    recover-tls) load_env; tls_recover || die "인증서 교체 흔적을 자동으로 맞추지 못했습니다." ;;
+    ''|-h|--help|help) sed -n '2,24p' "$self" | sed 's/^# \{0,1\}//' ;;
+    *) die "알 수 없는 명령: $cmd ('agent-wbs help')" 2 ;;
+  esac
+}
+main "$@"

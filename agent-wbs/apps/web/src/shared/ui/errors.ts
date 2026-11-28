@@ -47,7 +47,7 @@ export const ERROR_COPY: Readonly<Record<CopyKey, ErrorCopy>> = {
   // 401·403 — 로그인
   LEAD_UNAUTHORIZED: { title: '로그인이 필요함', what: '로그인이 끝났거나 아직 로그인하지 않았습니다.', todo: '다시 로그인하세요.' },
   RUNNER_UNAUTHORIZED: { title: 'Runner 인증 실패', what: 'Runner 인증이 맞지 않습니다.', todo: 'Runner를 다시 연결하세요.' },
-  LOGIN_FAILED: { title: '로그인 실패', what: '로그인하지 못했습니다.', todo: 'PIN 또는 1회용 링크를 확인한 뒤 다시 시도하세요.' },
+  LOGIN_FAILED: { title: '로그인 실패', what: '로그인하지 못했습니다.', todo: 'PIN 번호를 확인한 뒤 다시 시도하세요.' },
   FORBIDDEN_PRINCIPAL: { title: '권한 없음', what: '이 작업을 할 권한이 없습니다.', todo: '팀장 계정으로 로그인했는지 확인하세요.' },
   // 404 — 대상 없음
   TASK_NOT_FOUND: { title: 'Task를 찾을 수 없음', what: 'Task를 찾을 수 없습니다. 삭제되었거나 주소가 바뀌었을 수 있습니다.', todo: 'WBS 목록에서 Task를 다시 고르세요.' },

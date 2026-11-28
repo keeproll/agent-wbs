@@ -5,7 +5,7 @@
  *
  * 하는 일(끝나면 모두 지운다):
  * 1. 이 시험 전용 PostgreSQL 컨테이너(m302-e2e-pg-…)를 빈 포트에 띄운다. 개발용 DB는 건드리지 않는다.
- * 2. migration → system seed → demo seed(원본 Mock과 같은 Task 12건, 승인된 프로젝트) → 날짜 PIN 설정 → API 기동(LAN 모드).
+ * 2. migration → system seed → demo seed(원본 Mock과 같은 Task 12건, 승인된 프로젝트) → 비밀 PIN 설정 → API 기동(LAN 모드).
  *    demo seed는 시험용 DB 이름(awbs_test_…)에만 들어간다(packages/db test-database.ts의 안전장치).
  * 3. Playwright `api-wbs` 시험을 실행한다. 측정 결과는 AWBS_PERF_OUT 폴더에 남는다.
  *    1,000행은 API로 만든 Task 한 행을 복사해 이 전용 DB에 직접 넣는다(읽기 응답 측정용). 200행까지는 모두 API로 만든다.
@@ -43,10 +43,10 @@ try {
   const apiPort = await freePort();
   const webPort = await freePort();
   const env = {
-    ...process.env,
+    ...process.env, AWBS_LOGIN_PIN_FILE: undefined,
     DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_test_m302`,
     TEST_DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_test_m302`,
-    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_PIN_TIME_ZONE: 'Asia/Seoul',
+    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64),
     AWBS_ORIGIN: `http://127.0.0.1:${String(webPort)}`, LOG_LEVEL: 'warn',
   };
   const node = (args: string[]) => execFileSync('node', ['--conditions=awbs-source', ...args], { cwd: ROOT, env, encoding: 'utf8' });

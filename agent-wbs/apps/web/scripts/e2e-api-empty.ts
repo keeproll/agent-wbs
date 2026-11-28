@@ -40,9 +40,9 @@ try {
   const apiPort = await freePort();
   const webPort = await freePort();
   const env = {
-    ...process.env,
+    ...process.env, AWBS_LOGIN_PIN_FILE: undefined,
     DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_e2e`,
-    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_PIN_TIME_ZONE: 'Asia/Seoul',
+    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64),
     AWBS_ORIGIN: `http://127.0.0.1:${String(webPort)}`, LOG_LEVEL: 'warn',
   };
   const node = (args: string[]) => execFileSync('node', ['--conditions=awbs-source', ...args], { cwd: ROOT, env, encoding: 'utf8' });
@@ -53,15 +53,13 @@ try {
     if (await fetch(`http://127.0.0.2:${String(apiPort)}/health`).then((r) => r.ok, () => false)) break;
     await sleep(250);
   }
-  const token = (link: string) => new URL(link.trim()).hash.replace('#login-token=', '');
-  const linkA = token(node(['apps/api/src/platform/auth-cli.ts', 'login-link']));
   const result = spawnSync('node', ['scripts/playwright.ts', 'api-empty', ...process.argv.slice(2).filter((a) => a !== '--')], {
     stdio: 'inherit',
     env: {
       ...process.env,
       AWBS_E2E_PORT: String(webPort),
       AWBS_E2E_API: `http://127.0.0.2:${String(apiPort)}`,
-      AWBS_E2E_LINK_TOKEN: linkA,
+      AWBS_E2E_PIN: '739284',
     },
   });
   exitCode = result.status ?? 1;

@@ -47,7 +47,7 @@ async function listen(s: Server): Promise<string> {
   return `http://127.0.0.1:${String((s.address() as AddressInfo).port)}`;
 }
 function run(env: NodeJS.ProcessEnv) {
-  const child = spawn(process.execPath, [main], { env: { PATH: process.env.PATH, HOME: process.env.HOME, AWBS_CLI_UPDATE: '0', LOG_LEVEL: 'warn', ...env } });
+  const child = spawn(process.execPath, [main, '--development'], { env: { PATH: process.env.PATH, HOME: process.env.HOME, AWBS_CLI_UPDATE: '0', LOG_LEVEL: 'warn', ...env } });
   let output = '';
   child.stdout.on('data', (c) => (output += String(c)));
   child.stderr.on('data', (c) => (output += String(c)));

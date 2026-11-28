@@ -1,8 +1,9 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, inject, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 import { installRunner } from '../src/runner/routes.ts';
 import { installProjectRunner } from '../src/project/runner-routes.ts';
 import { OPERATIONS } from '@awbs/shared/api';
@@ -55,8 +56,8 @@ beforeAll(async () => {
   await owner.query("insert into task_estimates(project_id,task,est,lo,hi,confidence,basis,agreed_by) select $1,id,2,1,3,'상','근거','Claude,Codex' from tasks", [projectId]);
   await owner.query("update schedule_policy set auto_replan=true,threshold_days=1");
   await owner.query("insert into runner_hosts(host_id,boot_id,cpu,cores,mem_gb,swap_gb,disk_gb,os,samples,seen_at) values('followup2-host','boot','cpu',8,32,0,500,'linux',1,now())");
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await call('GET', '/api/session')).json<{ csrfToken: string }>().csrfToken;
   bearer = await issueRunnerToken(pool, 'followup2', 'test-key');

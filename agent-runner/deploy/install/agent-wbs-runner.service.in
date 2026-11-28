@@ -1,0 +1,47 @@
+# Agent WBS Runner — 시스템 서비스(설계 docs/ops/install-and-tls-design.md 4.1). 직접 고치지 말고 install.sh가 만든다.
+# @PREFIX@·@USER@ 같은 자리표시는 install.sh가 sudo를 부른 사람(SUDO_USER)의 값으로 바꾼다.
+# 기동·종료: sudo systemctl start|restart|stop agent-wbs-runner.service
+[Unit]
+Description=Agent WBS Runner
+Documentation=file://@PREFIX@/agent-runner/current/docs/runner-service.md
+# Agent scope는 Runner 계정의 사용자 systemd(user@<uid>.service)가 만든다. 그래서 그 뒤에 뜬다(linger 필수, 4.2).
+Wants=user@@UID@.service network-online.target
+# agent-wbs.service는 순서만 정한다(Requires 아님). 서버를 멈춰도 Runner는 멈추지 않고, 서버가 돌아오면 다시 붙는다.
+After=user@@UID@.service network-online.target agent-wbs.service
+# 5분 안에 다섯 번 넘게 죽으면 더 다시 켜지 않는다(설정 오류로 끝없이 재시작하며 로그만 쌓는 일을 막는다).
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@PREFIX@/agent-runner/current
+# runtime 안의 node·npm·npx·pnpm만 쓴다(nvm 폴더를 보지 않는다, 2.3).
+Environment=PATH=@PREFIX@/agent-runner/runtime/current/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=@HOME@
+# 사용자 systemd 주소. Runner는 이 값으로 systemd-run --user --scope를 부른다.
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+Environment=NODE_ENV=production
+Environment=AWBS_AGENT_USER=awbs-agent
+EnvironmentFile=@PREFIX@/agent-runner/etc/runner.env
+# Runner 토큰은 환경 변수가 아니라 파일로 받는다(4.4). 원본은 root 0600, 서비스 실행 중에만 $CREDENTIALS_DIRECTORY/runner-token에 보인다.
+LoadCredential=runner-token:@PREFIX@/agent-runner/etc/secrets/runner-token
+# node가 뜨기 전에 지운다. node 안에서 지우면 이미 늦다(5.5, T-9). NODE_OPTIONS도 신뢰 목록·적재 모듈을 바꿀 수 있어 지운다.
+UnsetEnvironment=NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED NODE_OPTIONS AWBS_RUNNER_TOKEN
+# 옛 사용자 서비스 awbs-runner.service가 켜져 있으면 거부, runner.env 금지 줄, runtime의 node·npm·npx·pnpm, Runner 설정 엄격 판정(4.3)
+ExecStartPre=@PREFIX@/agent-runner/bin/agent-wbs-runner preflight
+# --development를 넣지 않는다. 배포 사본(.git 없음)과 systemd 안(INVOCATION_ID)은 언제나 엄격하다(W4 requiresSecureRunner).
+ExecStart=@PREFIX@/agent-runner/runtime/current/bin/node src/main.ts
+# 종료 신호는 Runner 본체에 먼저 보낸다. Agent 세션은 Runner가 만든 별도 scope라 여기 포함되지 않고 Runner가 정리한다.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+UMask=0077
+# NoNewPrivileges는 일부러 켜지 않는다. 켜면 sudo 래퍼(/usr/local/libexec/awbs-agent-exec)가 막혀 Agent를 전용 계정으로 실행하지 못한다.
+# ProtectSystem·ProtectHome·PrivateTmp도 넣지 않는다. scope는 마운트 공간을 Runner 것을 물려받아 Agent 작업 폴더까지 막힌다(4.2).
+
+[Install]
+WantedBy=multi-user.target

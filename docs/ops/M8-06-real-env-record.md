@@ -1,5 +1,7 @@
 # M8-06 실환경 기록 — 운영 이미지 · Runner 서비스 · 백업/복원
 
+> **이 문서의 명령은 install.sh 이전 방식(저장소에서 compose up, http 5173, Runner 사용자 서비스)의 기록이다.** 지금 운영 방법은 [운영 설정 안내](operations.md)를 따른다.
+
 - 기록일: 2026-11-28 (리뷰 반영 2차)
 - 기준: main `1ce62aa`, 작업 브랜치 `keeproll/m8-06`
 - 이 PC: WSL2 + Docker Desktop 29.9.3, systemd 255, Runner 계정 keeproll(uid 1000), linger `yes`
@@ -197,10 +199,10 @@ AWBS_IMAGE_TAG=6273888 bash /home/keeproll/orca/workspaces/agent-wbs/m8-06/agent
 
 ### 4단계. 로그인과 프로젝트 등록
 
-- [ ] 1회용 로그인 링크를 받아 브라우저로 연다(링크는 한 번 쓰면 끝이다. 보고에 보내지 않는다).
+- [ ] HTTPS 화면에서 owner의 비밀 PIN 6자리로 로그인한다. PIN은 보고에 보내지 않는다.
 
   ```bash
-  docker compose -p awbs-prod -f /home/keeproll/projects/agent-wbs/agent-wbs/deploy/compose.prod.yaml --env-file /home/keeproll/.agentwbs/prod/deploy.env exec -T api awbs-entrypoint auth login-link
+  # 로그인은 브라우저에서 비밀 PIN을 입력한다. CLI 발급 단계는 없다.
   ```
 
 - [ ] 로그인만 확인한다. 프로젝트 등록은 7단계의 Runner 준비와 아래 「작업 수신 확인」을 마친 뒤 한다.

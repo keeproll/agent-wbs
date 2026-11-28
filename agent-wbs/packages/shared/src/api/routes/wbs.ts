@@ -707,23 +707,12 @@ const overview = [
 
 const auth = [
   operation({
-    id: 'getLoginOptions',
-    method: 'GET',
-    path: '/api/auth/options',
-    principal: 'none',
-    summary: '로그인 방법과 PIN 기준 시간대',
-    responses: { 200: Type.Object({ pinEnabled: Type.Boolean(), pinTimeZone: Type.String() }) },
-  }),
-  operation({
     id: 'login',
     method: 'POST',
     path: '/api/auth/session',
     principal: 'none',
-    summary: '로그인(1회용 링크 loopback / 날짜 PIN)',
-    body: Type.Union([
-      Body({ method: AnyOf('link'), token: c.SecretInput }),
-      Body({ method: AnyOf('pin'), pin: Type.String({ pattern: '^[0-9]{6}$', minLength: 6, maxLength: 6, writeOnly: true }) }),
-    ]),
+    summary: '비밀 PIN 로그인',
+    body: Body({ method: AnyOf('pin'), pin: Type.String({ pattern: '^[0-9]{6}$', minLength: 6, maxLength: 6, writeOnly: true }) }),
     responses: { 204: null },
     errors: ['LOGIN_FAILED', 'RATE_LIMITED'],
   }),
@@ -744,7 +733,7 @@ const auth = [
     responses: {
       200: Type.Object({
         principal: AnyOf('lead'),
-        method: AnyOf('link', 'pin'),
+        method: AnyOf('pin'),
         expiresAt: c.Timestamp,
         // 변경 요청의 X-CSRF-Token 값
         csrfToken: Type.String({ minLength: 1 }),

@@ -6,6 +6,24 @@
 
 개발 PC에서 Agent WBS에 연결하는 상주 프로그램이다. 앱 시작 뒤 서버 동기화·보유 대조·준비 점검을 마치면 아래 job을 받는다. Claude·Codex CLI 실행 인자·출력 해석·환경 변수 allowlist는 [src/cli/README.md](src/cli/README.md)에 있다.
 
+## 운영 서버 연결
+
+기본 실행(`pnpm start`, `node src/main.ts`)은 항상 엄격하게 검사한다. `NODE_ENV`를 지우거나 다른 값으로 바꿔도 `AWBS_URL=https://127.0.0.1:8443`과 절대 경로 `AWBS_CA_FILE`이 필요하다. CA 파일은 PEM 형식의 CA 인증서 한 장이다. 서버 연결만 그 CA를 믿고 이름과 만료를 확인한다. GitHub·npm·CLI의 공인 인증서 검증은 그대로다. redirect는 따라가지 않는다.
+
+토큰은 절대 경로 `AWBS_RUNNER_TOKEN_FILE`에서 읽는다. 이 설정이 없으면 systemd의 `CREDENTIALS_DIRECTORY/runner-token`을 읽는다. 실행 사용자 소유의 일반 파일이어야 하며, 권한은 `0600` 또는 읽기 전용 `0400`, 크기는 4 KiB 이하여야 한다. 시스템 systemd가 주는 **root:root 소유 `0440`과 서비스 사용자 읽기 ACL**도 허용한다. 이 예외는 `/run/credentials/` 아래에 있는 `CREDENTIALS_DIRECTORY` 바로 밑의 파일이며 디렉토리·파일 경로에 심볼릭 링크가 없고 실행 사용자가 실제로 읽을 수 있을 때만 적용한다. 임의 폴더에 둔 root 파일은 받지 않는다. 그 밖의 다른 사용자 소유·그룹/기타 권한·디렉토리·심볼릭 링크·FIFO는 거부한다. 그룹·기타 쓰기나 ACL 쓰기 권한도 허용하지 않는다. 파일 읽기나 토큰 검사가 실패하면 다른 토큰으로 넘어가지 않는다. 엄격 모드에서 `AWBS_RUNNER_TOKEN` 환경 변수는 빈 값이어도 시작을 거부하므로 그 줄을 지운다.
+
+운영 환경에 `NODE_EXTRA_CA_CERTS` 또는 `NODE_TLS_REJECT_UNAUTHORIZED`가 있으면 값이 비어 있어도 요청 전에 종료한다. 실행 중에 지워서 계속하지 않는다. 서비스 설치기의 환경 정리와 preflight는 별도 W3 작업이다.
+
+개발 HTTP·환경 토큰은 Git 저장소 안에서 `pnpm dev` 또는 `node src/main.ts --development`로 명시적으로 요청할 때만 쓴다. `CREDENTIALS_DIRECTORY`나 `INVOCATION_ID`가 있으면 값이 비어 있어도 서비스로 보고 이 예외를 끈다. `.git`이 없는 설치 사본과 `NODE_ENV=production`·알 수 없는 `NODE_ENV`에서도 예외를 끈다. 개발을 켜는 환경 변수는 없다. 서비스의 고정된 실행 명령에는 `--development`를 넣지 않는다.
+
+W3 preflight도 `src/config.ts`의 `loadConfig(env)`를 그대로 부르면 같은 엄격 검사를 쓴다. 판정은 `src/security/mode.ts`의 `requiresSecureRunner(env, development = false)` 한곳에 있다. 두 번째 인자는 실행 인자에서만 얻으며 `runner.env`에서 읽지 않는다.
+
+CA 파일은 시작할 때 한 번 읽으므로 **CA를 교체하면 Runner도 재시작해야 한다.** 같은 CA로 서버 인증서만 갱신할 때는 새 연결부터 새 인증서를 확인한다. 기존 keep-alive 연결은 닫힐 때까지 유지될 수 있다.
+
+**W4 병합 뒤 옛 Runner가 사용하는 원래 저장소에서 `git pull`하지 않는다.** 옛 사용자 서비스가 그 파일을 직접 실행하므로 다음 재시작이 HTTPS·파일 토큰 검사에서 막힌다. W3의 옛 Runner 복구본을 먼저 만들고 새 판은 별도 작업 영역에 설치한다. 새 서비스 전환·되돌리기 확인이 끝난 뒤 원래 저장소 갱신 순서를 정한다([이행 설계](../docs/ops/install-and-tls-design.md)).
+
+`pnpm -C agent-runner test -- test/api/https.test.ts`는 임시 CA와 서버로 TLS·파일 토큰·모든 API 계약·증거 업로드·중단·redirect·GitHub 신뢰 분리를 검사한다. W1 서버와 연결할 때는 고정된 W1 소스 사본을 `AWBS_W1_ROOT`, 전용 시험 DB를 `TEST_DATABASE_URL`에 지정하고 `AWBS_CALL_LIMIT=0 node --conditions=awbs-source agent-runner/scripts/verify-server-tls.ts`를 실행한다. W1 사본의 `agent-wbs` 의존성이 설치되어 있어야 한다. 이 시험은 실제 운영 진입점의 세션·heartbeat·정상 종료를 확인하고 임시 인증서와 Runner 홈을 지운다.
+
 ## 작업 수신과 켜짐 조건
 
 계약의 14종을 서버 발급 코드와 대조했다. `QueuedJobs`와 기존 `Execution`·`CiJobs`가 앱의 예약 반복에서 claim한다.
@@ -50,7 +68,8 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
 ```sh
 pnpm -C agent-runner install --frozen-lockfile
 pnpm -C agent-runner check     # typecheck + lint + test. 실제 Claude/Codex/GitHub를 호출하지 않는다
-pnpm -C agent-runner start     # .env의 AWBS_RUNNER_TOKEN 필요(.env.example 참고)
+pnpm -C agent-runner dev       # 저장소 안 개발 HTTP·환경 토큰(.env.example 참고)
+pnpm -C agent-runner start     # 엄격 검사: HTTPS·CA·파일 토큰 필요
 ```
 
 실제 npm 설치는 `pnpm -C agent-runner test:cli-update:real`로 따로 검사한다. 네트워크 연결과 PATH에 있는 npm·Codex·Claude, 두 CLI의 기존 로그인이 필요하다. 공식 최신 버전을 전용 임시 prefix(패키지 설치 위치)에 설치하고, 버전·로그인 상태·도움말을 확인한 뒤 링크를 교체한다. 예를 들어 Claude의 설치 후 처리 스크립트가 막혀 실행 파일이 만들어지지 않으면 이 검사가 실패한다. 모델을 호출하지 않으며, 사용 중인 전역 실행 파일의 내용·수정 시각이 같은지도 검사한다. 임시 설치는 `~/.orca/bots/agentwbs/archive/2026-11-26/M4-05/` 아래에 만들고 끝나면 지운다.

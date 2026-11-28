@@ -4,7 +4,7 @@
  * 화면 숫자는 같은 세션으로 서버 API를 직접 읽은 스냅샷과 비교한다.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { fillPin, todayPin } from './support/pin.ts';
+import { fillPin, testPin } from './support/pin.ts';
 import { internalTerms } from '@awbs/shared';
 
 const apiAvailable = !!process.env.AWBS_E2E_API;
@@ -23,7 +23,7 @@ async function login(page: Page, path: string) {
   if (cookies.length) { await page.context().addCookies(cookies); await page.goto(path); return; }
   await page.goto(path);
   await expect(page).toHaveURL(/\/login/);
-  await fillPin(page, todayPin());
+  await fillPin(page, testPin());
   await page.getByRole('button', { name: '로그인' }).click();
   await expect(page).toHaveURL(path);
   cookies = await page.context().cookies();

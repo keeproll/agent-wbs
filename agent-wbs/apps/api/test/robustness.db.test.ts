@@ -1,3 +1,4 @@
+import { TEST_PIN } from './pin-fixture.ts';
 /**
  * srv-perf 견고성 시험.
  * - 같은 Work Package에 Task를 동시에 많이 만들어도 500(INTERNAL)이 나지 않는다(M3-02 보고 §4-2).
@@ -6,9 +7,8 @@
 import { createPool, recreateTestDatabase, runMigrations, seedSystem, type PoolClient } from '@awbs/db';
 import { once } from 'node:events';
 import { afterAll, beforeAll, describe, expect, inject, test, vi } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { isUnavailable } from '../src/platform/errors.ts';
-import { issueLoginLink } from '../src/platform/credentials.ts';
 
 const origin = 'http://127.0.0.1:3100';
 const dbUrl = new URL(inject('testDatabaseUrl'));
@@ -47,8 +47,8 @@ beforeAll(async () => {
     wps.push((await ownerPool.query<{ id: string }>("insert into wbs_nodes(project_id,node_key,kind,parent_id,title,sort_order) values($1,$2,'work_package',$3,$2,$4) returning id",
       [projectId, `wp${String(i)}`, phase, i])).rows[0]?.id ?? '');
   }
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   expect(login.statusCode, login.body).toBe(204);
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
