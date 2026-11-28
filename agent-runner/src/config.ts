@@ -96,15 +96,16 @@ export function loadConfig(env: NodeJS.ProcessEnv, development = false): Config 
       const stat = fstatSync(fd);
       const privateFile = stat.uid === process.getuid?.() && [0o400, 0o600].includes(stat.mode & 0o7777);
       const credentials = env.CREDENTIALS_DIRECTORY;
-      // 시스템 systemd는 root 소유 0440과 서비스 사용자 읽기 ACL로 전달한다.
-      const systemCredential = stat.uid === 0 && (stat.mode & 0o7777) === 0o440 && credentials && isAbsolute(credentials) &&
+      // 시스템 systemd는 root:root 소유 0440과 서비스 사용자 읽기 ACL로 전달한다.
+      const systemCredential = stat.uid === 0 && stat.gid === 0 && (stat.mode & 0o7777) === 0o440 && credentials && isAbsolute(credentials) &&
+        resolve(credentials).startsWith('/run/credentials/') &&
         dirname(tokenFile) === resolve(credentials) && realpathSync(credentials) === resolve(credentials) && realpathSync(tokenFile) === tokenFile;
       if (!stat.isFile() || (!privateFile && !systemCredential) || stat.size > 4096) throw new Error();
       const bytes = Buffer.alloc(4097);
       const size = readSync(fd, bytes, 0, bytes.length, 0);
       if (size > 4096) throw new Error();
       token = bytes.subarray(0, size).toString('utf8').trim();
-    } catch { problems.push(`${tokenSource}의 토큰 파일은 실행 사용자 소유의 일반 파일(0600 또는 0400, 4 KiB 이하)이어야 합니다. CREDENTIALS_DIRECTORY 바로 아래의 링크 없는 root 소유 0440 자격 증명도 읽을 수 있을 때만 허용합니다.`); }
+    } catch { problems.push(`${tokenSource}의 토큰 파일은 실행 사용자 소유의 일반 파일(0600 또는 0400, 4 KiB 이하)이어야 합니다. /run/credentials/ 아래 CREDENTIALS_DIRECTORY 바로 밑의 링크 없는 root:root 소유 0440 자격 증명도 읽을 수 있을 때만 허용합니다.`); }
     finally { if (fd !== undefined) closeSync(fd); }
   } else if (production) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN_FILE 또는 CREDENTIALS_DIRECTORY가 필요합니다.');
   else token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
