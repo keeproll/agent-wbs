@@ -179,9 +179,9 @@ function demoRef(ids: Map<string, string>, key: string): string {
   return id;
 }
 
-/** Demo is restricted to the same disposable local DB boundary as destructive tests. */
-export async function seedDemo(pool: Pool, testDatabaseUrl: string): Promise<void> {
-  assertTestDatabaseUrl(testDatabaseUrl);
+/** 데모는 시험 DB만 받는다. 컨테이너 리허설은 고정 대상의 TLS 접속을 명시해야 한다. */
+export async function seedDemo(pool: Pool, testDatabaseUrl: string, stackTls = false): Promise<void> {
+  assertTestDatabaseUrl(testDatabaseUrl, stackTls);
   await assertConnectedToTestDatabase(pool);
   const { subjectHash } = await import('@awbs/shared/judgement');
   const demo = JSON.parse(
