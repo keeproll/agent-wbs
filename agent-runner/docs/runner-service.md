@@ -21,7 +21,7 @@ journalctl -u agent-wbs-runner.service -f
 sudo /opt/agent-wbs/bin/agent-wbs runner-enroll          # 토큰 등록(이미 있으면 그대로 둠)
 sudo /opt/agent-runner/bin/agent-wbs-runner status       # 상태(토큰 값은 보지 않음)
 sudo /opt/agent-runner/bin/agent-wbs-runner verify       # 설치 파일 지문 대조
-sudo /opt/agent-runner/bin/agent-wbs-runner heartbeat-check   # 서버 DB에 최근 heartbeat가 있는지
+sudo /opt/agent-runner/bin/agent-wbs-runner heartbeat-check   # 이 Runner ID의, 이번 서비스 시작 뒤 세션에 heartbeat가 오는지
 
 # 제거(설정·토큰·옛 Runner 복구본은 남긴다)
 sudo /opt/agent-runner/bin/uninstall.sh
@@ -60,7 +60,9 @@ sudo /opt/agent-runner/bin/uninstall.sh
   2. Runner 계정으로 `runner:public-key` → Runner ID
   3. 서버에서 발급한 토큰을 **화면이 아닌 임시 파일**로 받아 형식만 확인하고 토큰 파일로 바꾼다.
   4. 토큰 파일이 이미 있으면 아무것도 하지 않는다.
-- 다시 발급: `runner-enroll --reissue`. **새 토큰 저장이 먼저, 옛 토큰 폐기가 나중**이다. 폐기가 실패해도 새 토큰은 남는다(종료 코드 5, 다시 실행).
+- 다시 발급: `runner-enroll --reissue`. **새 토큰 저장이 확인된 뒤에만 옛 토큰을 폐기**한다.
+  - 폐기할 옛 토큰은 `etc/secrets/revoke-pending`(root 0600)에 두고, 폐기에 성공한 것만 지운다. 폐기가 실패하면 종료 코드 5. 새 토큰은 저장돼 있고, 다음 `runner-enroll`(옵션 없이도)이 남은 옛 토큰부터 폐기한다.
+  - 발급·저장이 실패하면 옛 토큰 파일은 그대로이고, 멈췄던 Runner 서비스는 다시 켠다(Ctrl+C·TERM 때도).
 - 이행 때 옛 `.env` 토큰 폐기: `runner-enroll --reissue --revoke-from-env <옛 .env>`
 - 서버가 다른 PC면 자동 등록은 하지 않는다. 서버 쪽에서 발급한 토큰을 위 파일(root 0600)에 둔다.
 
@@ -89,11 +91,17 @@ sudo /opt/agent-runner/bin/uninstall.sh
 시스템 서비스(`system.slice`) 안에서 `systemd-run --user --scope`로 Agent를 Runner 계정의 사용자 scope에 넣을 수 있어야 한다. 이것은 sudo가 있어야 확인할 수 있어 owner가 한 번 실행한다.
 
 ```bash
-cd /home/keeproll/orca/workspaces/agent-wbs/clam   # 이 판의 저장소(작업 영역) 폴더
-sudo bash agent-runner/deploy/install/t1-system-scope-check.sh --node=/home/keeproll/.nvm/versions/node/v26.13.0/bin/node
+sudo bash /home/keeproll/orca/workspaces/agent-wbs/clam/agent-runner/deploy/install/t1-system-scope-check.sh --node=/home/keeproll/.nvm/versions/node/v26.13.0/bin/node
 ```
 
-마지막 줄이 `T-1 결과: PASS <n> / FAIL 0`이면 통과다. 실패하면 Runner는 Agent 실행을 **거부**한다(설정이 아니라 매번 실제로 시험하기 때문). 그때는 아래 대안으로 바꾼다.
+어느 폴더에서 불러도 된다. `T-1 결과: PASS 17 / FAIL 0` 다음에 `정리: 남은 것 0`이 나오고 종료 코드가 0이면 통과다.
+
+- 이 스크립트가 지우는 것은 **이번 실행이 만들 때 기록한 것뿐**이다(임시 폴더 안 `run/ledger`). 시험 폴더는 만든 직후, Agent scope는 띄우기 전에 정확한 이름을 적는다. 시작 이후 새로 생긴 것 전부를 지우거나 이름 패턴으로 한꺼번에 지우지 않는다.
+- Ctrl+C·중간 실패에도 같은 정리를 한다. 기록과 이름(`awbs-w3-t1-<번호>-…`, `awbs-<uuid>`)이 맞지 않거나 정리가 남으면 지우지 않고 「남음」으로 알리며, 임시 폴더(기록·로그)를 남겨 둔다.
+- 실제 Runner가 돌고 있으면 시작하지 않는다. 실커널 시험 `dedicated-scope.host.ts`는 이 스크립트에서 돌리지 않는다(그 시험이 만드는 자원은 기록할 수 없어서).
+- 작업자 점검용: `--user-mode-rehearsal`(sudo 없이 사용자 systemd로), 정리 시험 `bash agent-runner/test/install/t1-cleanup-rehearsal.sh --node=…`(정상·실패 주입·Ctrl+C·SIGTERM 뒤 남은 것 0, 관계없는 같은 패턴 미끼 보존).
+
+격리 확인이 실패하면(①②의 FAIL) Runner는 Agent 실행을 **거부**한다(설정이 아니라 매번 실제로 시험하기 때문). 그때는 아래 대안으로 바꾼다.
 
 **대안(T-1이 실패할 때): Runner는 사용자 서비스로 두고, 시스템 서비스는 그것을 켜고 끄는 껍데기만 한다**
 

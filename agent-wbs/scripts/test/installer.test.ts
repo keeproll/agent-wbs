@@ -916,7 +916,7 @@ describe('2차 리뷰 P2 PIN 파일은 원래 바이트로 서버와 같은 규�
     const good = join(root, 'pinbytes-good');
     await writeFile(good, '480215\n', { mode: 0o600 });
     const prefix = join(root, 'p-pinbytes-pre');
-    const r = await sh('bash', [join(repo2, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', `--login-pin-file=${good}`], baseEnv(state));
+    const r = await sh('bash', [join(repo2, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', `--login-pin-file=${good}`], baseEnv(state));
     expect(r.code, r.out).toBe(0);
     const pin = join(prefix, 'agent-wbs/etc/secrets/login-pin');
     expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);

@@ -67,7 +67,11 @@ busy=""
 systemctl is-active --quiet agent-wbs-runner.service 2>/dev/null && busy+=" agent-wbs-runner.service(시스템)"
 as_user env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user is-active --quiet awbs-runner.service 2>/dev/null && busy+=" awbs-runner.service(사용자)"
 as_user env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user is-active --quiet agent-wbs-runner.service 2>/dev/null && busy+=" agent-wbs-runner.service(사용자)"
-pgrep -u "$uid" -f '(^|/)node .*src/main\.ts' >/dev/null 2>&1 && busy+=" src/main.ts 프로세스"
+# Runner 본체만 센다: 「node … src/main.ts」이고 작업 폴더가 agent-runner 패키지인 프로세스(서버 api의 apps/api/src/main.ts 등은 아님)
+for p in $(pgrep -u "$uid" -f '(^|/)node( [^ ]+)* src/main\.ts( |$)' 2>/dev/null); do
+  c="$(readlink "/proc/$p/cwd" 2>/dev/null || true)"
+  [[ -n "$c" && -r "$c/package.json" ]] && grep -q '"name": "agent-runner"' "$c/package.json" && busy+=" Runner 프로세스(pid $p)"
+done
 [[ -z "$busy" ]] || { echo "실제 Runner가 켜져 있어 시작하지 않습니다:$busy. 멈춘 뒤 다시 실행하세요(아무것도 만들지 않았습니다)." >&2; exit 2; }
 
 # ---------- 정리 준비: 이번 실행 전용 기록 ----------
