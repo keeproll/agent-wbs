@@ -3,10 +3,11 @@
 // 실제 사용자 systemd·~/.agentwbs·운영 서버·awbs-runner 사용자 서비스는 쓰지 않는다. 유료 호출 없음.
 // runtime은 진짜 node 공식 배포본(nodejs.org, sha256 고정)과 pnpm 12.16.1 묶음을 한 번 받아 임시 캐시에 둔다(이후 오프라인 경로로 설치).
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile, readlink } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -308,6 +309,56 @@ describe('설치·두 번 실행·preflight·제거', () => {
     const yes = await sh(join(c3.P, 'bin/uninstall.sh'), ['--purge'], env(c3), { input: `${c3.P}\n` });
     expect(yes.code, yes.out).toBe(0);
     expect(existsSync(c3.P)).toBe(false);
+  }, 60_000);
+});
+
+describe('CA 교체(W2 replace-ca → Runner restart): 설치된 Runner는 CA를 시작할 때 한 번 읽는다', () => {
+  test('돌고 있는 Runner는 새 CA 파일을 쓰지 않고(새 인증서 서버에 heartbeat 0), 다시 시작하면 새 CA로 heartbeat한다', async () => {
+    const P = join(root, 'p-main', 'agent-runner');
+    const rel = join(P, await readlink(join(P, 'current')));
+    const dir = await mkdtemp(join(root, 'ca-swap-'));
+    const ossl = (...a: string[]) => execFileSync('openssl', a, { cwd: dir, stdio: 'pipe' });
+    for (const n of ['ca1', 'ca2']) {
+      ossl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2', '-subj', `/CN=awbs-w3-${n}`,
+        '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', `${n}.key`, '-out', `${n}.crt`);
+      await writeFile(join(dir, `${n}.ext`), 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n');
+      ossl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', `/CN=awbs-w3-${n}-srv`, '-keyout', `${n}-srv.key`, '-out', `${n}-srv.csr`);
+      ossl('x509', '-req', '-in', `${n}-srv.csr`, '-CA', `${n}.crt`, '-CAkey', `${n}.key`, '-CAcreateserial', '-days', '1', '-extfile', `${n}.ext`, '-out', `${n}-srv.crt`);
+    }
+    const leaf = (n: string) => ({ key: readFileSync(join(dir, `${n}-srv.key`)), cert: readFileSync(join(dir, `${n}-srv.crt`)) });
+    let active = 'ca1';
+    const beats: string[] = [];
+    const srv = createServer(leaf('ca1'), async (req, res) => {
+      for await (const chunk of req) void chunk;
+      if (req.url === '/api/runner/heartbeat') { beats.push(active); res.writeHead(204, { 'x-current-epoch': '0' }).end(); }
+      else if (req.url === '/api/runner/sessions') res.writeHead(204).end();
+      else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(req.url === '/api/runner/commands' ? { currentEpoch: 0, commands: [] }
+        : req.url === '/api/runner/policy' ? { heartbeatSeconds: 0.3 } : { messages: [], nextCursor: null }));
+    });
+    await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
+    const caFile = join(dir, 'runner-ca.crt');
+    await writeFile(caFile, readFileSync(join(dir, 'ca1.crt')));
+    const cred = join(dir, 'cred'); await mkdir(cred, { mode: 0o700 });
+    await writeFile(join(cred, 'runner-token'), `${'k'.repeat(40)}\n`); await chmod(join(cred, 'runner-token'), 0o400);
+    const RT = join(P, 'runtime/current/bin');
+    const start = (): ChildProcess => spawn(join(RT, 'node'), ['src/main.ts'], { cwd: rel, stdio: 'ignore', env: {
+      PATH: `${RT}:/usr/bin:/bin`, HOME: dir, NODE_ENV: 'production', INVOCATION_ID: 'awbs-w3-ca-swap', CREDENTIALS_DIRECTORY: cred,
+      AWBS_URL: `https://127.0.0.1:${String((srv.address() as AddressInfo).port)}`, AWBS_CA_FILE: caFile, AWBS_HOME: join(dir, 'home'),
+      AWBS_CLI_UPDATE: '0', AWBS_CALL_LIMIT: '0' } });
+    const stop = async (p: ChildProcess) => { if (p.exitCode === null) { p.kill('SIGTERM'); await new Promise(r => p.once('exit', r)); } };
+    const waitFor = async (f: () => boolean, ms: number) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await new Promise(r => setTimeout(r, 100)); } return f(); };
+    let runner = start();
+    try {
+      expect(await waitFor(() => beats.includes('ca1'), 15_000)).toBe(true);
+      // replace-ca가 하는 일: Runner CA 파일을 새 CA로 바꾸고, 서버는 새 CA의 인증서를 내민다
+      await writeFile(caFile, readFileSync(join(dir, 'ca2.crt')));
+      srv.setSecureContext(leaf('ca2')); active = 'ca2'; srv.closeAllConnections();
+      await new Promise(r => setTimeout(r, 3_000));
+      expect(beats.filter(b => b === 'ca2')).toEqual([]);   // 다시 시작 전: 메모리의 옛 CA로 검증 → 새 인증서 거부
+      await stop(runner);
+      runner = start();                                        // = systemctl restart agent-wbs-runner.service
+      expect(await waitFor(() => beats.includes('ca2'), 15_000)).toBe(true);
+    } finally { await stop(runner); srv.close(); }
   }, 60_000);
 });
 

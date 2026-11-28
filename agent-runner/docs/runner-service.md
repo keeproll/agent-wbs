@@ -31,7 +31,7 @@ sudo /opt/agent-runner/bin/uninstall.sh
 
 1. 점검(아무것도 바꾸지 않음). 하나라도 실패하면 멈춘다.
    - prefix(Windows 드라이브 거부), systemd, linger 켜짐
-   - Agent 전용 계정 `awbs-agent`, root 소유 래퍼, 래퍼 `check` = ok. **계정은 만들지 않고 확인만 한다(O-5).** 자세한 확인은 `bash agent-runner/scripts/isolation/check-agent-user.sh`(owner sudo 비밀번호 필요).
+   - Agent 전용 계정 `awbs-agent`, root 소유 래퍼, 래퍼 `check` = ok, 그리고 **전체 점검 `check-agent-user.sh`(Runner 계정으로, FAIL이면 설치 중단·WARN은 표시만)**. 전체 점검은 「Agent 계정으로 해 보기」에 sudo를 써서 비밀번호를 물을 수 있다. **계정은 만들지 않고 확인만 한다(O-5).** 서비스 시작마다는 가벼운 래퍼 check만 한다.
    - 저장소에 커밋하지 않은 변경이 없음(판 이름 = 커밋)
    - node 공식 배포본: `SHASUMS256.txt`의 값과 설치기에 고정한 sha256이 **둘 다** 맞아야 한다. 인터넷이 없으면 `--node-tarball=… --node-shasums=…`로 같은 공식 파일을 준다.
    - pnpm 12.16.1: 인터넷이면 npm 공식 저장소에서, 없으면 `--pnpm-tarball=…`(고정 sha512와 대조)
@@ -103,7 +103,9 @@ sudo bash /home/keeproll/orca/workspaces/agent-wbs/clam/agent-runner/deploy/inst
 
 격리 확인이 실패하면(①②의 FAIL) Runner는 Agent 실행을 **거부**한다(설정이 아니라 매번 실제로 시험하기 때문). 그때는 아래 대안으로 바꾼다.
 
-**대안(T-1이 실패할 때): Runner는 사용자 서비스로 두고, 시스템 서비스는 그것을 켜고 끄는 껍데기만 한다**
+> 2026-11-28 owner 실행 결과: **통과(PASS 17 / FAIL 0, 정리 0)**. 아래 대안은 **쓰지 않는다**(기록으로만 남김).
+
+**대안(T-1이 실패할 때, 쓰지 않음): Runner는 사용자 서비스로 두고, 시스템 서비스는 그것을 켜고 끄는 껍데기만 한다**
 
 - Runner 본체: 지금처럼 keeproll의 사용자 서비스(`~/.config/systemd/user/agent-wbs-runner.service`, `user@1000.service` 안). Agent scope를 만드는 쪽과 같은 곳이라 격리 구조는 지금과 똑같다.
 - owner 명령은 그대로: `/etc/systemd/system/agent-wbs-runner.service`가 `Type=oneshot`·`RemainAfterExit=yes`로 `ExecStart=/usr/bin/systemctl --user -M keeproll@ start agent-wbs-runner.service`, `ExecStop=… stop …`만 한다. `sudo systemctl start|restart|stop agent-wbs-runner.service`가 그대로 동작한다.
