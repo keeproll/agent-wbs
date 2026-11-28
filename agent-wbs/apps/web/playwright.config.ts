@@ -18,7 +18,7 @@ export default defineConfig({
   use: { ...devices['Desktop Chrome'], baseURL, locale: 'ko-KR', timezoneId: 'Asia/Seoul',
     launchOptions: { args: process.env.AWBS_E2E_TLS_SPKI ? [`--ignore-certificate-errors-spki-list=${process.env.AWBS_E2E_TLS_SPKI}`] : [] },
   },
-  webServer: process.env.AWBS_E2E_BASE_URL ? undefined : {
+  webServer: process.env.AWBS_E2E_BASE_URL ? [] : {
     // e2e 모드 빌드에는 공통 컴포넌트 견본(/_states)이 들어간다(src/app/router.tsx).
     command: `pnpm run build --mode e2e && pnpm run preview --port ${String(port)}`,
     url: baseURL,
