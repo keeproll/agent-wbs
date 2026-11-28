@@ -47,6 +47,8 @@ gitc() { git -C "$repo" -c user.name=w2 -c user.email=w2@test "$@"; }
 gitc init -q && gitc add -A && gitc commit -qm "W1 $W1_REF + W2 installer"
 mkdir -p "$S/bin" "$S/state/systemd"
 cp "$src_repo/agent-wbs/scripts/test/fixtures/fake-bin/systemctl" "$S/bin/systemctl"
+# mv·install은 평소엔 진짜와 같고, FAKE_KILL_*가 있을 때만 「진짜로 한 뒤」 부른 스크립트를 SIGTERM으로 끊는다(3차 리뷰 시험).
+cp "$src_repo/agent-wbs/scripts/test/fixtures/fake-bin/mv" "$src_repo/agent-wbs/scripts/test/fixtures/fake-bin/install" "$S/bin/"
 certs="$S/certs"; OUT="$certs" bash "$src_repo/agent-wbs/scripts/test/fixtures/make-test-certs.sh" >/dev/null
 export PATH="$S/bin:$PATH" FAKE_STATE="$S/state" FAKE_SYSTEMCTL_EXEC=1 FAKE_AWBS_BIN="$P/bin/agent-wbs"
 export AWBS_TEST_OWNER="$(id -un)" AWBS_TEST_SECRET_GROUP="$(id -gn)" AWBS_TEST_SYSTEMD_DIR="$S/state/systemd"
@@ -231,6 +233,70 @@ check "새 CA: share/ca.crt·Runner CA 함께 바뀜" bash -c 'cmp -s "$1" "$3" 
 check "새 CA로 접속됨" curl -fsS --max-time 10 -o /dev/null --cacert "$next/ca.crt" "https://127.0.0.1:$PORT/health/db"
 check "옛 CA로는 접속 거부" bash -c '! curl -fsS --max-time 10 -o /dev/null --cacert "$1" "https://127.0.0.1:$2/health/db" 2>/dev/null' _ "$old_ca" "$PORT"
 grep -E '내미는|파일의' "$S/replace.log" | sed 's/^/   /' | tee -a "$result" >&2 || true
+
+# ---------- 7-3. 3차 리뷰: 진행 기록을 믿지 않고 실제 파일·실행 중 서버로 판정, replace-ca는 목표 상태 기준 멱등 ----------
+log "7-3. CA 교체 중단 시나리오(실제 서버)"
+three_same() { # $1 기대 CA 파일 → etc/tls·share·Runner CA 셋이 모두 그 CA
+  cmp -s "$P/etc/tls/ca.crt" "$1" && cmp -s "$P/share/ca.crt" "$1" && cmp -s "$prefix/agent-runner/etc/ca.crt" "$1"
+}
+served_by() { curl -fsS --max-time 10 -o /dev/null --cacert "$1" "https://127.0.0.1:$PORT/health/db" 2>/dev/null; }
+mkca() { OUT="$1" bash "$src_repo/agent-wbs/scripts/test/fixtures/make-test-certs.sh" >/dev/null; }
+rargs() { echo "$1 --new-thumbprint $(th "$1/ca.crt") --old-thumbprint $(th "$P/etc/tls/ca.crt")"; }
+
+log "   R1 기록 삭제: share/ca.crt까지 바뀐 뒤 끊고 .tls.swap 삭제"
+cur="$S/r-cur1.crt"; cp "$P/etc/tls/ca.crt" "$cur"; n1="$S/ca-r1"; mkca "$n1"; a1="$(rargs "$n1")"
+rm -f "$S/state/count-mv-kill"
+set +e
+FAKE_KILL_MV_MATCH=share/ca.crt "$P/bin/agent-wbs" replace-ca $a1 > "$S/r1-cut.log" 2>&1; rc_cut=$?
+rm -f "$P/etc/.tls.swap"
+"$P/bin/agent-wbs" preflight > "$S/r1-pre.log" 2>&1; rc_pre=$?
+set -e
+check "R1 끊김(코드 $rc_cut) 뒤 preflight 실패 + Runner CA 다름 표시" bash -c '[[ "$2" == 3 ]] && grep -q "CA 사본이 다름: .*agent-runner/etc/ca.crt" "$1"' _ "$S/r1-pre.log" "$rc_pre"
+check "R1 recover-tls → 세 CA가 교체 전 CA로 같음" bash -c '"$1" recover-tls >"$2" 2>&1' _ "$P/bin/agent-wbs" "$S/r1-rec.log"
+check "R1 세 CA = 교체 전" three_same "$cur"
+check "R1 preflight 통과(실행 중 서버도 교체 전 CA)" "$P/bin/agent-wbs" preflight
+check "R1 같은 replace-ca 재실행 성공 → 새 CA로 접속" bash -c '"$1" replace-ca $2 >"$3" 2>&1 && curl -fsS --max-time 10 -o /dev/null --cacert "$4" "https://127.0.0.1:$5/health/db"' _ "$P/bin/agent-wbs" "$a1" "$S/r1-retry.log" "$n1/ca.crt" "$PORT"
+
+log "   R2 기록의 runner 줄 유실: Runner CA까지 바뀐 뒤 끊고 기록을 state=swapping 한 줄로"
+cur="$S/r-cur2.crt"; cp "$P/etc/tls/ca.crt" "$cur"; n2="$S/ca-r2"; mkca "$n2"; a2="$(rargs "$n2")"
+rm -f "$S/state/count-mv-kill"
+set +e
+FAKE_KILL_MV_MATCH=agent-runner/etc/ca.crt "$P/bin/agent-wbs" replace-ca $a2 > "$S/r2-cut.log" 2>&1
+printf 'state=swapping\n' > "$P/etc/.tls.swap"
+"$P/bin/agent-wbs" preflight > "$S/r2-pre.log" 2>&1; rc_pre=$?
+set -e
+check "R2 preflight 실패(끝나지 않은 흔적)" bash -c '[[ "$2" == 3 ]] && grep -q "끝나지 않은 흔적" "$1"' _ "$S/r2-pre.log" "$rc_pre"
+check "R2 recover-tls(기록=broken은 힌트로만)" bash -c '"$1" recover-tls >"$2" 2>&1 && grep -q "진행 기록=broken" "$2"' _ "$P/bin/agent-wbs" "$S/r2-rec.log"
+check "R2 세 CA = 교체 전, 서버도 교체 전 CA" bash -c 'cmp -s "$1/etc/tls/ca.crt" "$3" && cmp -s "$1/share/ca.crt" "$3" && cmp -s "$2/agent-runner/etc/ca.crt" "$3" && curl -fsS --max-time 10 -o /dev/null --cacert "$3" "https://127.0.0.1:$4/health/db"' _ "$P" "$prefix" "$cur" "$PORT"
+check "R2 같은 replace-ca 재실행 성공" bash -c '"$1" replace-ca $2 >"$3" 2>&1' _ "$P/bin/agent-wbs" "$a2" "$S/r2-retry.log"
+
+log "   R3 committed 직후 끊김(서버 restart 전): 파일은 새 CA, 서버는 옛 CA"
+cur="$S/r-cur3.crt"; cp "$P/etc/tls/ca.crt" "$cur"; n3="$S/ca-r3"; mkca "$n3"; a3="$(rargs "$n3")"
+rm -f "$S/state/count-mv-kill"
+set +e
+FAKE_KILL_MV_MATCH=.tls.swap FAKE_KILL_MV_NTH=2 "$P/bin/agent-wbs" replace-ca $a3 > "$S/r3-cut.log" 2>&1
+"$P/bin/agent-wbs" recover-tls > "$S/r3-rec.log" 2>&1
+"$P/bin/agent-wbs" preflight > "$S/r3-pre.log" 2>&1; rc_pre=$?
+"$P/bin/agent-wbs" certcheck > "$S/r3-cc.log" 2>&1; rc_cc=$?
+set -e
+check "R3 recover-tls는 새 묶음 유지(세 CA = 새 CA)" three_same "$n3/ca.crt"
+check "R3 서버는 아직 옛 CA를 내밈(새 CA 접속 실패, 옛 CA 접속 성공)" bash -c '! curl -fsS --max-time 10 -o /dev/null --cacert "$1" "https://127.0.0.1:$3/health/db" 2>/dev/null && curl -fsS --max-time 10 -o /dev/null --cacert "$2" "https://127.0.0.1:$3/health/db"' _ "$n3/ca.crt" "$cur" "$PORT"
+check "R3 preflight·certcheck가 「실행 중 서버가 내미는 인증서가 파일과 다름」으로 실패" bash -c '[[ "$3" == 3 && "$4" == 3 ]] && grep -q "실행 중 서버가 내미는 인증서가 파일과 다름" "$1" && grep -q "실행 중 서버가 내미는 인증서가 파일과 다름" "$2"' _ "$S/r3-pre.log" "$S/r3-cc.log" "$rc_pre" "$rc_cc"
+check "R3 같은 replace-ca 재실행(옛 지문 인자 그대로) → 「이미 새 CA」로 restart까지 이어서 성공" bash -c '"$1" replace-ca $2 >"$3" 2>&1 && grep -q "이미 새 CA" "$3"' _ "$P/bin/agent-wbs" "$a3" "$S/r3-retry.log"
+check "R3 이제 서버가 새 CA를 내밈, 옛 CA 거부" bash -c 'curl -fsS --max-time 10 -o /dev/null --cacert "$1" "https://127.0.0.1:$3/health/db" && ! curl -fsS --max-time 10 -o /dev/null --cacert "$2" "https://127.0.0.1:$3/health/db" 2>/dev/null' _ "$n3/ca.crt" "$cur" "$PORT"
+check "R3 preflight 통과" "$P/bin/agent-wbs" preflight
+
+log "   R4 committed 직후 끊김 → owner가 먼저 restart(서버 restart 후) → 같은 명령 재실행"
+cur="$S/r-cur4.crt"; cp "$P/etc/tls/ca.crt" "$cur"; n4="$S/ca-r4"; mkca "$n4"; a4="$(rargs "$n4")"
+rm -f "$S/state/count-mv-kill"
+set +e
+FAKE_KILL_MV_MATCH=.tls.swap FAKE_KILL_MV_NTH=2 "$P/bin/agent-wbs" replace-ca $a4 > "$S/r4-cut.log" 2>&1
+systemctl restart agent-wbs.service > "$S/r4-restart1.log" 2>&1; rc_r1=$?
+set -e
+check "R4 흔적이 남은 채 restart는 preflight가 막음" bash -c '[[ "$2" != 0 ]] && grep -q "끝나지 않은 흔적" "$1"' _ "$S/r4-restart1.log" "$rc_r1"
+check "R4 recover-tls → restart 성공 → 서버가 새 CA" bash -c '"$1" recover-tls >/dev/null 2>&1 && systemctl restart agent-wbs.service >/dev/null 2>&1 && curl -fsS --max-time 10 -o /dev/null --cacert "$2" "https://127.0.0.1:$3/health/db"' _ "$P/bin/agent-wbs" "$n4/ca.crt" "$PORT"
+check "R4 같은 replace-ca 재실행 → 「이미 새 CA」「이미 이 인증서를 내밉니다」 코드 0" bash -c '"$1" replace-ca $2 >"$3" 2>&1 && grep -q "이미 새 CA" "$3" && grep -q "이미 이 인증서를 내밉니다" "$3"' _ "$P/bin/agent-wbs" "$a4" "$S/r4-retry.log"
+check "R4 세 CA = 새 CA, 흔적·적용 대기 표식 없음" bash -c 'cmp -s "$1/etc/tls/ca.crt" "$3" && cmp -s "$1/share/ca.crt" "$3" && cmp -s "$2/agent-runner/etc/ca.crt" "$3" && ! ls -A "$1/etc" | grep -q "^\.tls" && [[ ! -e "$1/var/tls-apply-pending" ]]' _ "$P" "$prefix" "$n4/ca.crt"
 
 # ---------- 7-1. 리뷰 P1-1: 설치판 restore는 manifest의 이미지(꼬리표+ID)로만 ----------
 log "7-1. 설치판 agent-wbs restore — 백업 manifest 이미지 검증을 거친다"
