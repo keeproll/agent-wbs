@@ -45,7 +45,7 @@ const ymd = `'YYYY-MM-DD'`;
 const isoAt = (column: string) => `to_char(${column} at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 /** 일정 계산 입력. 시각은 DB 시계 하나로 맞춘다. */
-export async function scheduleInput(client: PoolClient, projectId: string, policy: Policy): Promise<{ input: ScheduleInput; ids: Map<string, string> }> {
+export async function scheduleInput(client: PoolClient, projectId: string | null, policy: Policy): Promise<{ input: ScheduleInput; ids: Map<string, string> }> {
   // task_estimates의 색인은 (project_id, task)다. 조건에 project_id를 함께 써야 Task마다 표 전체를 훑지 않는다(srv-perf: 5,000개에 0.6초 → 수 ms).
   const [now, tasks, deps, nodes, sessions, blackouts, caps, usage, heartbeat, runnerLimit, observed] = await Promise.all([
     client.query<{ now: string }>(`select ${isoAt('clock_timestamp()')} as now`),
@@ -106,7 +106,7 @@ export async function scheduleInput(client: PoolClient, projectId: string, polic
   return { input, ids: new Map(tasks.rows.map((task) => [task.task_key, task.id])) };
 }
 
-async function baselines(client: PoolClient, projectId: string): Promise<Baseline[]> {
+async function baselines(client: PoolClient, projectId: string | null): Promise<Baseline[]> {
   const rows = (await client.query<{ id: string; v: number; at: string; expected: { end?: string; trigger?: string; actor?: string; rLo?: number; rHi?: number }; range: { lo: string; hi: string }; rate: string }>(
     `select id,v,${isoAt('created_at')} as at,expected,range,applied_rate::text as rate from schedule_baselines where project_id=$1 order by v`, [projectId])).rows;
   const items = (await client.query<{ baseline: string; task_key: string; start: string; end: string; lo: string; hi: string }>(
@@ -219,8 +219,10 @@ function computeSchedule(input: ScheduleInput) {
  * GET /api/schedule(G§6.2·§6.4, P scheduleVM L4255~4282, 리뷰 F5). 계산은 M1 `schedule()`이고, 기준 대비 값은 마지막 기준(v)과 최초 기준(v1)으로 붙인다.
  * - 프로젝트 시작일은 팀장이 저장한 날짜다(기존 행은 서울 등록일). 계획 진척은 기준 구간의 경과 비율을 공수로 가중한다.
  * - calcVersion은 프로젝트 변경 이벤트 수다. 무엇이든 바뀌면 커지므로 화면이 낡은 계산을 알아챌 수 있다.
+ * - projectId가 null이면(프로젝트 등록 전) Task·기준 일정 없이 계산한다. 가용 용량(Runner 관측)·작업 불가일은 프로젝트와
+ *   무관한 실제 값이라 그대로 준다. 계약(getSchedule)은 404를 선언하지 않으므로 등록 전에도 200이어야 한다(error-copy).
  */
-export async function scheduleView(client: PoolClient, projectId: string) {
+export async function scheduleView(client: PoolClient, projectId: string | null) {
   const policy = await policyOf(client);
   const { input } = await scheduleInput(client, projectId, policy);
   const result = computeSchedule(input);

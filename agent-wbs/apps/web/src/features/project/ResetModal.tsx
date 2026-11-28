@@ -11,12 +11,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
-import { ApiError, apiUrl } from '../../shared/api/client.ts';
+import { ApiError } from '../../shared/api/client.ts';
+import { FileLink } from '../../shared/ui/FileLink.tsx';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { invalidateTopics, useApiQuery } from '../../shared/api/queries.ts';
 import { useSave } from '../../shared/state/useSave.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
-import { canRetry, causeMessage, causeTitle, codeLabel } from '../../shared/ui/errors.ts';
+import { canRetry, causeMessage, causeTitle, reportError } from '../../shared/ui/errors.ts';
 import { useNotice } from '../../shared/ui/feedback.tsx';
 import { ICON, Icon } from '../../shared/ui/Icon.tsx';
 import { AreaLoading } from '../../shared/ui/loading.tsx';
@@ -70,7 +71,7 @@ export function ResetModal({ project, onClose }: { project: RegisteredProject; o
     run: async ({ payload, idempotencyKey }) => {
       setFailure(null);
       try { return await client.call('resetProject', { body: payload, idempotencyKey }); }
-      catch (error) { if (error instanceof ApiError && error.kind !== 'unauthorized') setFailure(error); throw error; }
+      catch (error) { if (error instanceof ApiError && error.kind !== 'unauthorized') { reportError(error, '프로젝트 초기화'); setFailure(error); } throw error; }
     },
     onSuccess: () => {
       onClose();
@@ -114,7 +115,7 @@ export function ResetModal({ project, onClose }: { project: RegisteredProject; o
       {!online && <div className="banner warn"><div className="banner-b">Runner가 연결되어 있지 않습니다. Agent WBS 데이터는 바로 삭제되고, Runner 정리는 다시 연결될 때 실행됩니다. 그전까지 이전 작업의 보고는 초기화 번호가 달라 거부되고, 새 초기 분석은 시작되지 않습니다.</div></div>}
       {failure && (
         <div className="banner danger" data-testid="reset-fail" style={{ marginTop: 10 }}><div className="banner-b">
-          <b>초기화하지 못했습니다 — {causeTitle(failure)}</b> <span className="mono">{codeLabel(failure)}</span>
+          <b>초기화하지 못했습니다 — {causeTitle(failure)}</b>
           <div style={{ marginTop: 4 }}>{causeMessage(failure)}</div>
           {canRetry(failure) && <div className="msg-acts" style={{ marginTop: 6 }}><BusyButton small busy={reset.busy} busyLabel="다시 시도 중…" onClick={() => { void reset.save(); }}>다시 시도</BusyButton></div>}
         </div></div>
@@ -128,7 +129,7 @@ export function ResetModal({ project, onClose }: { project: RegisteredProject; o
           <span className="fhint">{keep ? '유지: 동시 실행 상한 · 실행 정책 · 일정 재조정 정책 · 작업 불가일 · 실행 PC 사양 · 세션 메모리 관측 · Runner 가동 기록' : '삭제: 위 설정과 측정값도 기본값으로 돌아갑니다. Runner가 다시 연결되면 PC 사양을 새로 보고합니다.'}</span>
         </div></div>
         <div className="frow"><span className="flabel">초기화 전 내보내기</span><div className="fctl">
-          <a className="btn sm" href={apiUrl('exportProject', {})} download>데이터 내보내기 (선택)</a>
+          <FileLink className="btn sm" id="exportProject" args={{}} fileName="agent-wbs-export.zip" target="데이터 내보내기">데이터 내보내기 (선택)</FileLink>
           <span className="fhint">zip 파일(데이터 JSON · 보고서 PDF · Evidence)로 받습니다. 비밀값과 메일 받는 사람은 들어가지 않습니다. 받지 않아도 진행할 수 있습니다.</span>
         </div></div>
         <div className="frow"><label className="flabel" htmlFor="rs-confirm">확인 입력 <span className="req">*</span></label><div className="fctl">

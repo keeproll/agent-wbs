@@ -9,7 +9,7 @@ import type { ApiError, CallArgs } from '../../shared/api/client.ts';
 import type { OperationId, ResponseOf } from '../../shared/api/contract.ts';
 import { useRefreshError } from '../../shared/layout/MenuScreen.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
-import { codeLabel } from '../../shared/ui/errors.ts';
+import { loadFailMessage, reportError, withObject } from '../../shared/ui/errors.ts';
 import { AreaLoading, useDelayedFlag } from '../../shared/ui/loading.tsx';
 
 export interface SegOption<T> { value: T; label: string }
@@ -80,11 +80,11 @@ export function QueryGate({ query, label }: { query: UseQueryResult<unknown, Api
   const loading = useDelayedFlag(query.isPending && query.fetchStatus === 'fetching');
   if (query.data !== undefined) return null;
   if (query.isError) {
-    const body = query.error.body?.error;
+    reportError(query.error, `${label} 불러오기`);
     return (
       <div className="banner danger set-err" role="alert">
         <div className="banner-b">
-          <b>{label}을(를) 불러오지 못했습니다</b> ({codeLabel(query.error)}){body ? ` — ${body.message}` : ''}
+          <b>{withObject(label)} 불러오지 못했습니다</b> — {loadFailMessage(query.error)}
         </div>
         <BusyButton small variant="default" busy={query.isFetching} busyLabel="다시 불러오는 중…" onClick={() => { void query.refetch(); }}>다시 시도</BusyButton>
       </div>

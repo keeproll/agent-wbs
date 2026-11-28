@@ -422,7 +422,9 @@ export function registerPlanningRoutes(app: FastifyInstance, pool: Pool): void {
       const client = await pool.connect();
       try {
         await client.query('begin isolation level repeatable read read only');
-        const view = await scheduleView(client, await projectOf(client));
+        // 프로젝트 등록 전에도 실제 가용 용량을 보인다(설정 화면은 등록 전에 열린다). 계약에 404가 없다.
+        const projectId = (await client.query<{ id: string }>('select id from projects')).rows[0]?.id ?? null;
+        const view = await scheduleView(client, projectId);
         await client.query('commit');
         return view;
       } catch (error) {

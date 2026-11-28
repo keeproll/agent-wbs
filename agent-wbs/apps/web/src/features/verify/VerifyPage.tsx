@@ -228,7 +228,7 @@ function ResultsTab({ ctx, sel, filter, onFilter, onSelect, onStep, onOpenTask }
   if (sel && !selected) {
     return (
       <div className="banner danger" role="alert">
-        <div className="banner-b"><b>검증 결과를 찾을 수 없습니다 (404)</b> — 삭제됐거나 잘못된 주소입니다. <button type="button" className="btn sm" onClick={() => { onSelect(''); }}>목록으로</button></div>
+        <div className="banner-b"><b>검증 결과를 찾을 수 없습니다</b> — 삭제됐거나 잘못된 주소입니다. <button type="button" className="btn sm" onClick={() => { onSelect(''); }}>목록으로</button></div>
       </div>
     );
   }

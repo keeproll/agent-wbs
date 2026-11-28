@@ -9,6 +9,7 @@ import { formatDateTime } from '../../../shared/format.ts';
 import { AreaLoading } from '../../../shared/ui/loading.tsx';
 import { DELIVERY, DELIVERY_CLASS } from '../labels.ts';
 import { ListError, Segs } from '../parts.tsx';
+import { ExternalRaw } from '../../../shared/ui/ExternalRaw.tsx';
 
 type Message = ResponseOf<'getTaskMessages'>['items'][number];
 
@@ -52,7 +53,7 @@ export function MessagesTab({ messages }: { messages: UseQueryResult<ResponseOf<
             <div className="msg-b">
               {mlines(m.body).map((ln, i) => (ln.code ? <pre className="code" key={i}><code>{ln.t}</code></pre> : <p key={i}><Segs text={ln.t} /></p>))}
             </div>
-            {!inb && dl === 'Failed' && m.failReason && <div className="banner danger" style={{ marginTop: 6 }}><div className="banner-b"><b>전달 실패</b> — {m.failReason}</div></div>}
+            {!inb && dl === 'Failed' && m.failReason && <div className="banner danger" style={{ marginTop: 6 }}><div className="banner-b"><b>전달 실패</b> — <ExternalRaw inline text={m.failReason} /></div></div>}
           </article>
         );
       })}

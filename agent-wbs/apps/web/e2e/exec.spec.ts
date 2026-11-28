@@ -66,7 +66,9 @@ test.describe('UAT-EXEC-UI 3영역·6단계·다음 작업', () => {
     await page.reload();
     await expect(start).toBeEnabled();
     await start.click();
-    await expect(page.getByRole('alert')).toContainText('Codex 사용량 한도로 새 실행을 보류합니다.');
+    // 서버 자유 글(message)은 화면에 쓰지 않는다 — 코드별 표 문구(error-copy). 원문은 콘솔에만.
+    await expect(page.getByRole('alert')).toContainText('다른 실행이 이미 이 작업을 맡았거나 지금은 맡을 수 없습니다.');
+    await expect(page.getByRole('alert')).not.toContainText('Codex 사용량 한도');
     const body = api.requests('POST /api/tasks/TASK-0006/runs')[0]?.postDataJSON() as unknown;
     expect(body).toEqual({ updatedAt: '2026-11-03T10:58:00.000Z', kind: 'dev' });
 
@@ -111,7 +113,7 @@ test.describe('UAT-EXEC-UI 3영역·6단계·다음 작업', () => {
       if (t) { t.blocked = false; t.lifecycleStatus = 'running'; }
       a.state.attempts['TASK-0008'] = [attempt('ATT-0008-1', 'TASK-0008', 'dev', 'failed', '2026-11-04T00:00:00.000Z', { failure: 'CLI 종료 코드 1' })];
     });
-    await expect(nextBox(page)).toContainText('ATT-0008-1 개발 실패 — CLI 종료 코드 1. 서버가 자동으로 다시 시도합니다 (연속 실패 1/3회).');
+    await expect(nextBox(page)).toContainText('ATT-0008-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 서버가 자동으로 다시 시도합니다 (연속 실패 1/3회).');
     await expect(nextBox(page).getByRole('button')).toHaveCount(0);
     await expect(page.getByLabel('ATT-0008-1 실행 기록')).toContainText('실패 사유 — CLI 종료 코드 1');
 
@@ -226,13 +228,13 @@ test.describe('UAT-EXEC-09 중단·재개', () => {
     await expect(center(page).locator('.st').first()).toHaveText('중단 · 재개 대기');
     await expect(page.getByLabel('ATT-0005-1 실행 기록')).toContainText('중단 사유 — Runner 수동 중지');
     await expect(rail(page).getByRole('button', { name: /ATT-0005-1 개발 · Claude 중단/ })).toBeVisible();
-    await expect(nextBox(page)).toContainText('ATT-0005-1 개발 중단 — Runner 수동 중지 — 실행이 끊겨 재개가 필요합니다. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).');
+    await expect(nextBox(page)).toContainText('ATT-0005-1 개발 중단 — 실행이 끊겼습니다. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).');
     await expect(center(page)).toContainText('프로세스 종료를 확인하지 못했습니다');
 
     api.on('POST /api/attempts/att-ATT-0005-1/resume', (route) => json(route, 409, errorBody('CLAIM_REJECTED', { message: '이전 실행의 프로세스 종료가 확인되지 않아 재개할 수 없습니다.' })));
     const resume = nextBox(page).getByRole('button', { name: 'Claude 개발 재개 요청' });
     await resume.click();
-    await expect(page.getByRole('alert')).toContainText('이전 실행의 프로세스 종료가 확인되지 않아 재개할 수 없습니다.');
+    await expect(page.getByRole('alert')).toContainText('다른 실행이 이미 이 작업을 맡았거나 지금은 맡을 수 없습니다.');
 
     // 해제 보고 뒤 재개: 서버가 새 시도를 만든다
     api.state.runner = runnerState();

@@ -1,12 +1,13 @@
 /**
  * 동시 수정 충돌 창(MOD-01) — 409 VERSION_CONFLICT를 받으면 연다.
  * 원본은 「마지막 이력 한 줄」을 보여 줬지만(MM-20) 제품은 서버가 돌려준 같은 대상의 변경 목록(details.changes)을 보인다.
+ * 원본 머리글의 「409 VERSION_CONFLICT」 표시는 쓰지 않는다(코드는 화면에 보이지 않기, owner 2026-11-28).
  * 선택지: 최신 내용 불러오기(내 변경 버림) / 최신 내용에 내 변경 다시 적용.
  */
 import type { ApiError } from '../api/client.ts';
 import { formatDateTime } from '../format.ts';
 import { BusyButton } from './BusyButton.tsx';
-import { causeMessage, causeTitle, codeLabel } from './errors.ts';
+import { causeMessage, causeTitle, reportError } from './errors.ts';
 import { ICON, Icon } from './Icon.tsx';
 import { Modal } from './Modal.tsx';
 
@@ -45,10 +46,11 @@ export interface ConflictModalProps {
 
 export function ConflictModal({ error, mine, at, onReload, onReapply, onClose, busy = false, failure = null, failureTitle = '다시 적용하지 못했습니다' }: ConflictModalProps) {
   const changes = conflictChanges(error);
+  reportError(error, `충돌 — ${mine}`);
+  if (failure) reportError(failure, `${failureTitle} — ${mine}`);
   return (
     <Modal
       title="다른 변경이 먼저 저장되었습니다"
-      meta={<span className="mono muted">{error.status} {error.code}</span>}
       style={{ width: 'min(620px,100%)' }}
       onCancel={onClose}
       initialFocus=".modal-f .btn"
@@ -63,7 +65,7 @@ export function ConflictModal({ error, mine, at, onReload, onReapply, onClose, b
         <div className="banner danger" role="alert" style={{ marginTop: 0, marginBottom: 10 }}>
           <Icon d={ICON.warning} />
           <div className="banner-b">
-            <b>{failureTitle} — {causeTitle(failure)}</b> <span className="mono">{codeLabel(failure)}</span>
+            <b>{failureTitle} — {causeTitle(failure)}</b>
             <div>{causeMessage(failure)}</div>
           </div>
         </div>

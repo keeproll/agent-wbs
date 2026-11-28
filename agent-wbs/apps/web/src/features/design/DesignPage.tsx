@@ -29,6 +29,7 @@ import {
   fileRows, hasRunningJob, isTab, layers, parseErrors, parseRef, pendingDecisions, summaryLine, tabBadges, TABS, visibleLinks,
   type DecisionItem, type DriftItem, type Overview, type Tab, type TaskInfo,
 } from './model.ts';
+import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 
 const TITLE = '설계';
 /** 진행 중 반영 job의 상태 다시 읽기 간격 */
@@ -210,7 +211,7 @@ function DesignBody({ project }: { project: ProjectState }) {
  * 계약 파일 읽기 실패(UAT-DESIGN-01 a). 「다시 읽기」는 서버의 최신 해석 결과를 다시 읽는다.
  * 실제 재해석은 Runner가 하고 서버가 성공을 기록한 뒤에만 배너가 사라진다(원본 「다시 읽기 (Mock: 수정됨)」처럼 화면이 지우지 않는다).
  */
-function ParseErrorBanner({ errs, reload, files }: { errs: string[]; reload: (signal?: AbortSignal) => Promise<void>; files: Overview['files'] }) {
+function ParseErrorBanner({ errs, reload, files }: { errs: ReturnType<typeof parseErrors>; reload: (signal?: AbortSignal) => Promise<void>; files: Overview['files'] }) {
   const notify = useNotice();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -230,7 +231,7 @@ function ParseErrorBanner({ errs, reload, files }: { errs: string[]; reload: (si
   };
   return (
     <div className="banner danger" role="alert"><div className="banner-b" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-      <span style={{ marginRight: 'auto' }}>{errs.map((e) => <span key={e} style={{ display: 'block' }}><b>계약 파일 읽기 실패</b> — {e}</span>)}</span>
+      <span style={{ marginRight: 'auto' }}>{errs.map((e) => <span key={e.key} style={{ display: 'block' }}><b>계약 파일 읽기 실패</b> — {e.text}<ExternalRaw text={e.raw} /></span>)}</span>
       <BusyButton busy={busy} busyLabel="읽는 중…" variant="default" small onClick={() => { void again(); }}>다시 읽기</BusyButton>
     </div></div>
   );

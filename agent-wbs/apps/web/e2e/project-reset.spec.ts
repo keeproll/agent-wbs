@@ -107,8 +107,8 @@ test('UAT-RESET-UI b: 정리 전 등록은 서버가 CLEANUP_PENDING으로 막�
   await dialog.getByRole('button', { name: '모두 삭제하고 초기화' }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('초기화하지 못했습니다');
-  await expect(bar).toContainText('409 EPOCH_MISMATCH');
-  await expect(dialog.getByTestId('reset-fail')).toContainText('초기화 번호가 바뀌었습니다.');
+  await expect(bar).toContainText('프로젝트가 초기화됨');
+  await expect(dialog.getByTestId('reset-fail')).toContainText('프로젝트가 초기화되어 이전 요청을 받을 수 없습니다.');
   await expect(dialog.getByTestId('reset-fail').getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   await expect(dialog).toBeVisible();
 });
@@ -119,9 +119,9 @@ test('초기화 500: 모달 안에 원인과 「다시 시도」(같은 키), �
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('확인 입력').fill(NAME);
   await dialog.getByRole('button', { name: '모두 삭제하고 초기화' }).click();
-  await expect(page.getByRole('alert')).toContainText('500 INTERNAL');
+  await expect(page.getByRole('alert')).toContainText('서버에서 요청을 처리하지 못했습니다');
   const fail = dialog.getByTestId('reset-fail');
-  await expect(fail).toContainText('초기화하지 못했습니다 — 서버 오류 500 INTERNAL');
+  await expect(fail).toContainText('초기화하지 못했습니다 — 서버 오류');
   await expect(dialog.getByLabel('확인 입력')).toHaveValue(NAME);
   api.on('POST /api/project/reset', (route) => {
     api.on('GET /api/project', (r) => json(r, 200, { ...NO_PROJECT, epoch: 2 }));

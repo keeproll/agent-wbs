@@ -46,7 +46,7 @@ test('1. 선행 연결이 실패해도 Task는 한 번만 만들고, 이미 만�
   await w.getByRole('button', { name: 'Task 생성', exact: true }).click();
 
   const bar = page.getByRole('alert').filter({ hasText: '선행 Task를 연결하지 못했습니다' });
-  await expect(bar).toContainText('404 TASK_NOT_FOUND');
+  await expect(bar).toContainText('Task를 찾을 수 없음');
   await expect(w).toContainText('TASK-0013을(를) 이미 만들었습니다');
   // 다시 누르는 버튼은 생성이 아니라 선행 연결이다.
   await expect(w.getByRole('button', { name: 'Task 생성', exact: true })).toHaveCount(0);
@@ -123,7 +123,7 @@ test('3. 선행 연결 충돌(409)의 「다시 적용」은 최신 버전으로
   const w = await fillToStep3(page, '충돌 시험');
   await pred(page, 'TASK-0005').check();
   await w.getByRole('button', { name: 'Task 생성', exact: true }).click();
-  const modal = page.getByRole('alertdialog').filter({ hasText: 'VERSION_CONFLICT' });
+  const modal = page.getByRole('alertdialog').filter({ hasText: '다른 변경이 먼저 저장되었습니다' });
   await expect(modal).toBeVisible();
   await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
   await expect(page).toHaveURL('/wbs/TASK-0013?tab=spec');
@@ -140,7 +140,7 @@ test('3-1. 선행 연결 충돌의 「최신 불러오기」는 선행을 붙이
   const w = await fillToStep3(page, '충돌 불러오기');
   await pred(page, 'TASK-0005').check();
   await w.getByRole('button', { name: 'Task 생성', exact: true }).click();
-  const modal = page.getByRole('alertdialog').filter({ hasText: 'VERSION_CONFLICT' });
+  const modal = page.getByRole('alertdialog').filter({ hasText: '다른 변경이 먼저 저장되었습니다' });
   const before = api.requests('GET /api/tasks/TASK-0013').length;
   await modal.getByRole('button', { name: '최신 내용 불러오기 (내 변경 버림)' }).click();
   await expect(modal).toHaveCount(0);
@@ -163,7 +163,7 @@ test('4. 상세 첫 조회가 503이면 상세 자리에 원인과 다시 시도
   // M3 통합: 상세 자리는 M3-03 TaskDetail이 그린다. 첫 조회 실패는 그 상세 안의 「Task 불러오기 실패」 카드로 보인다(원인 코드·다시 시도).
   const err = detail.getByRole('region', { name: 'Task 불러오기 실패' });
   await expect(err).toContainText('TASK-0004 상세를 불러오지 못했습니다');
-  await expect(err).toContainText('503 UNAVAILABLE');
+  await expect(err).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(detail).not.toHaveAttribute('aria-busy', 'true');
   fail = false;
   await err.getByRole('button', { name: '다시 시도' }).click();
@@ -179,7 +179,7 @@ test('4-1. 목록에 없는 Task 주소를 열었는데 상세 조회가 503이�
   await expect(page.locator('.resbar')).toHaveText('필터 결과 1건');
   await page.evaluate(() => { history.pushState({}, '', '/wbs/TASK-0004'); dispatchEvent(new PopStateEvent('popstate')); });
   const banner = page.getByRole('alert').filter({ hasText: 'TASK-0004 상세를 불러오지 못했습니다' });
-  await expect(banner).toContainText('503 UNAVAILABLE');
+  await expect(banner).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(banner.getByRole('button', { name: '다시 시도' })).toBeVisible();
   await expect(banner.getByRole('button', { name: '닫기' })).toBeVisible();
 });
@@ -258,11 +258,11 @@ test('F2. 충돌창의 「최신 불러오기」가 실패(503)하면 창을 닫
     await route.fallback();
   });
   await w.getByRole('button', { name: 'Task 생성', exact: true }).click();
-  const modal = page.getByRole('alertdialog').filter({ hasText: 'VERSION_CONFLICT' });
+  const modal = page.getByRole('alertdialog').filter({ hasText: '다른 변경이 먼저 저장되었습니다' });
   await expect(modal).toBeVisible();
   failReload = true;
   await modal.getByRole('button', { name: '최신 내용 불러오기 (내 변경 버림)' }).click();
-  await expect(modal).toContainText('503 UNAVAILABLE');
+  await expect(modal).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(modal).toBeVisible();
   await expect(page.locator('.notice')).toHaveCount(0);
   failReload = false;

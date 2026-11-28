@@ -15,7 +15,7 @@ import { ApiError } from '../../shared/api/client.ts';
 import { safeReturnPath } from '../../shared/auth/login-link.ts';
 import { useDocumentTitle } from '../../shared/layout/Page.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
-import { codeLabel } from '../../shared/ui/errors.ts';
+import { reportError } from '../../shared/ui/errors.ts';
 import { ICON, Icon } from '../../shared/ui/Icon.tsx';
 import { LOGIN_LINK_COMMAND } from './login-command.ts';
 import { markLoggedIn } from '../../shared/state/sessionDrafts.ts';
@@ -77,6 +77,7 @@ export function LoginPage() {
       void navigate(next, { replace: true });
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
+      reportError(error, 'PIN 로그인');
       if (error.kind === 'rateLimited') {
         const until = Date.now() + (error.retryAfterSec ?? 60) * 1000;
         setWaitUntil(until);
@@ -115,7 +116,6 @@ export function LoginPage() {
             <Icon d={ICON.warning} />
             <div className="banner-b">
               {problemText(problem, wait)}
-              {problem.error && <> <span className="mono">({codeLabel(problem.error)})</span></>}
             </div>
           </div>
         )}

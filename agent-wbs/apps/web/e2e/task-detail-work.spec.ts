@@ -161,13 +161,13 @@ test('시나리오 3 의존성: 선행 지정 → 실행 차단 표시, 순환 �
   await page.getByRole('searchbox', { name: '선행 Task 검색' }).fill('TASK-0011');
   await page.getByRole('listitem').filter({ hasText: 'TASK-0011' }).click();
   const block = page.locator('.addbox').getByRole('alert');
-  await expect(block).toContainText('저장 차단 — 이 선행 관계를 추가하면 순환 의존성이 생깁니다.');
+  await expect(block).toContainText('저장 차단 — 이 연결을 추가하면 Task들이 서로를 기다리는 순환이 생깁니다.');
   await expect(block).toContainText('TASK-0010 → TASK-0011 → TASK-0010');
   await expect(page.getByRole('table', { name: '선행 Task' })).not.toContainText('TASK-0011');
   // 자기 참조
   await page.getByRole('searchbox', { name: '선행 Task 검색' }).fill('TASK-0010');
   await page.getByRole('listitem').filter({ hasText: '(현재 Task)' }).click();
-  await expect(block).toContainText('자기 자신을 선행으로 지정할 수 없습니다.');
+  await expect(block).toContainText('Task를 자기 자신의 선행 Task로 연결할 수 없습니다.');
 
   // 미완료 선행 추가 → 실행 차단
   await page.getByRole('searchbox', { name: '선행 Task 검색' }).fill('TASK-0005');

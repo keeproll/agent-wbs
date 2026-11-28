@@ -10,6 +10,7 @@
  */
 import { OPERATIONS } from '@awbs/shared/api';
 import { LOADING_RULES } from '../state/loading.ts';
+import { errorCopy, fieldText } from '../ui/errors.ts';
 import type { BodyOf, ErrorBody, ErrorCode, FileOperationId, FileParamsOf, FileQueryOf, OperationId, ParamsOf, QueryOf, ResponseOf } from './contract.ts';
 
 /**
@@ -35,17 +36,26 @@ export class ApiError extends Error {
   readonly body: ErrorBody | null;
   /** 429의 Retry-After(초) */
   readonly retryAfterSec: number | null;
+  /**
+   * 화면(클라이언트)이 직접 만든 이유 문장. 서버 응답이 아니라 화면 코드가 쓴 문구라 그대로 보여도 된다(staleTargetError).
+   * 서버가 보낸 자유 글은 여기에 넣지 않는다(shared/ui/errors.ts).
+   */
+  localReason: string | null = null;
   constructor(kind: ErrorKind, status: number | null, code: ApiError['code'], body: ErrorBody | null, retryAfterSec: number | null = null) {
-    super(body?.error.message ?? code);
+    // 화면이 실수로 error.message를 그려도 서버 본문·코드가 나가지 않게 문구 표 문장을 쓴다. 원문은 body(개발자용)에 있다.
+    super(errorCopy({ code, kind }).what);
     this.kind = kind;
     this.status = status;
     this.code = code;
     this.body = body;
     this.retryAfterSec = retryAfterSec;
   }
-  /** 서버가 알려 준 고칠 항목(400의 errors) */
+  /**
+   * 서버가 알려 준 고칠 항목(400의 errors). message는 화면용으로 정리된 문장이다(shared/ui/errors.ts fieldText):
+   * 코드·상태 숫자가 섞였거나 한글 문장이 아니면 규칙별 일반 안내로 바뀐다. 원문은 body.error.errors(개발자용).
+   */
   get fieldErrors(): ErrorBody['error']['errors'] {
-    return this.body?.error.errors ?? [];
+    return (this.body?.error.errors ?? []).map((field) => ({ ...field, message: fieldText(field) }));
   }
 }
 
@@ -57,9 +67,11 @@ export class ApiError extends Error {
  * 예: 다른 창이 같은 CP 항목을 먼저 제외했다 → 「제외하려던 항목이 최신 변경 제안에 없습니다.」
  */
 export function staleTargetError(message: string, fix: string, action: string): ApiError {
-  return new ApiError('rejected', null, 'VERSION_CONFLICT', {
+  const error = new ApiError('rejected', null, 'VERSION_CONFLICT', {
     error: { code: 'VERSION_CONFLICT', message, action, fix, errors: [], details: {}, requestId: '' },
   } as ErrorBody);
+  error.localReason = `${message} ${fix}`;
+  return error;
 }
 
 function kindOf(status: number, code: string): ErrorKind {

@@ -25,7 +25,7 @@ test('#1 화면 표시 뒤 프로젝트 갱신이 실패해도 편집 중인 초
   pending = { seq: 5, topic: 'project' };
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('최신 내용을 불러오지 못했습니다', { timeout: 8_000 });
-  await expect(bar).toContainText('503 UNAVAILABLE');
+  await expect(bar).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(page.getByLabel('제목')).toHaveValue('사라지면 안 되는 초안');
   await expect(page.getByRole('region', { name: /화면을 불러오지 못했습니다/ })).toHaveCount(0);
 
@@ -44,7 +44,7 @@ test('#3 재시도는 처음 요청 내용과 멱등 키를 그대로 보내고,
   await box.fill('첫 입력');
   await page.getByRole('button', { name: '메시지 초안 만들기' }).click();
   const bar = page.getByRole('alert');
-  await expect(bar).toContainText('503 UNAVAILABLE');
+  await expect(bar).toContainText('Agent WBS 서버가 응답하지 않습니다');
 
   await box.fill('수정된 입력');
   // 결과를 모르는 이전 요청이 있으면 새 저장을 보내지 않고 먼저 해결하라고 안내한다.
@@ -80,7 +80,7 @@ test('재리뷰 #2 오류 막대를 닫아도 결과 모르는 요청은 남는�
   await page.goto('/_states');
   await page.getByLabel('메시지').fill('첫 입력');
   await page.getByRole('button', { name: '메시지 초안 만들기' }).click();
-  await expect(page.getByRole('alert')).toContainText('NETWORK_ERROR');
+  await expect(page.getByRole('alert')).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   await page.getByRole('alert').getByRole('button', { name: '닫기' }).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
 
@@ -105,7 +105,7 @@ test('재리뷰 #1 이전 요청의 재시도가 성공해도 그 뒤에 고친 
   await page.getByRole('button', { name: '편집' }).click();
   await page.getByLabel('제목').fill('첫 입력 A');
   await page.getByRole('button', { name: '저장', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('500 INTERNAL');
+  await expect(page.getByRole('alert')).toContainText('서버에서 요청을 처리하지 못했습니다');
   await page.getByLabel('제목').fill('나중 입력 B');
 
   api.on('PATCH /api/tasks/TASK-0001', (route, request) => {
@@ -139,7 +139,7 @@ test('#4 충돌 뒤 다시 적용이 실패하면 창을 닫지 않고 실패 �
   await dialog.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('alert')).toContainText('다시 적용하지 못했습니다');
-  await expect(dialog.getByRole('alert')).toContainText('500 INTERNAL');
+  await expect(dialog.getByRole('alert')).toContainText('서버에서 요청을 처리하지 못했습니다');
   await expect(page.getByLabel('제목')).toHaveValue('내 제목');
 
   api.on('PATCH /api/tasks/TASK-0001', (route, request) => json(route, 200, { task: { taskKey: 'TASK-0001', title: (request.postDataJSON() as { title: string }).title, updatedAt: '2026-11-26T01:09:00Z' }, changes: [] }));
@@ -161,7 +161,7 @@ test('#4 다시 적용 중 최신 내용을 읽지 못해도 창 안에서 알�
   api.on('GET /api/tasks/TASK-0001', (route) => route.abort('connectionrefused'));
   const dialog = page.getByRole('alertdialog', { name: '다른 변경이 먼저 저장되었습니다' });
   await dialog.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('NETWORK_ERROR');
+  await expect(dialog.getByRole('alert')).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   await expect(dialog).toBeVisible();
 });
 
@@ -176,7 +176,7 @@ test('#6 로그아웃이 실패하면 화면에 실패와 다시 시도를 보�
   slow.release();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('로그아웃하지 못했습니다 — 서버 오류');
-  await expect(bar).toContainText('500 INTERNAL');
+  await expect(bar).toContainText('서버에서 요청을 처리하지 못했습니다');
   await expect(page).toHaveURL('/dashboard');
 
   let loggedOut = false;
@@ -196,7 +196,7 @@ test('모달 안 저장이 실패하면 오류 막대가 모달 위에 떠서 �
   const dialog = page.getByRole('dialog', { name: '창에서 저장' });
   await dialog.getByLabel('창 제목').fill('창에서 고친 제목');
   await dialog.getByRole('button', { name: '창에서 저장' }).click();
-  const bar = page.getByRole('alert').filter({ hasText: '500 INTERNAL' });
+  const bar = page.getByRole('alert').filter({ hasText: '서버에서 요청을 처리하지 못했습니다' });
   await expect(bar).toBeVisible();
   // 맨 위에 있는 요소가 오류 막대의 버튼이어야 한다(overlay에 가려지지 않음).
   const retry = bar.getByRole('button', { name: '다시 시도' });
@@ -233,7 +233,7 @@ test('충돌 창의 최신 불러오기가 실패하면 창을 닫지 않고 이
   api.on('GET /api/tasks/TASK-0001', (route) => json(route, 503, errorBody('UNAVAILABLE')));
   await dialog.getByRole('button', { name: '최신 내용 불러오기 (내 변경 버림)' }).click();
   await expect(dialog.getByRole('alert')).toContainText('최신 내용을 불러오지 못했습니다');
-  await expect(dialog.getByRole('alert')).toContainText('503 UNAVAILABLE');
+  await expect(dialog.getByRole('alert')).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(page.getByLabel('제목')).toHaveValue('내 제목');
   await expect(page.locator('.notice')).toHaveCount(0);
 

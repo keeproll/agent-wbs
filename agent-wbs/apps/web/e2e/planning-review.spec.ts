@@ -102,7 +102,7 @@ test('5: 재조정 이력 첫 조회가 실패하면 오류와 「다시 시도�
   api.on('GET /api/schedule', (route) => (fail ? json(route, 503, errorBody('UNAVAILABLE')) : json(route, 200, SCHEDULE)));
   await page.goto('/planning?tab=replans');
   const card = page.getByRole('region', { name: '재조정 이력을 불러오지 못했습니다' });
-  await expect(card).toContainText('503 UNAVAILABLE');
+  await expect(card).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(page.getByText('재조정 이력 불러오는 중')).toHaveCount(0);
   await expect(page.getByText('현재 일정을 불러오지 못했습니다', { exact: false })).toBeVisible();
   fail = false;
@@ -118,7 +118,7 @@ test('충돌 창: 최신 불러오기 중에 창을 닫으면(Esc) 늦게 온 �
   server.state.proposals = server.state.proposals.map((p) => (p.id === CP2.id ? { ...p, updatedAt: '2026-11-05T10:59:00.000Z' } as Proposal : p));
   await page.getByRole('button', { name: '반려' }).click();
   const dialog = page.getByRole('alertdialog');
-  await expect(dialog).toContainText('VERSION_CONFLICT');
+  await expect(dialog).toContainText('다른 변경이 먼저 저장되었습니다');
   // M3 통합: 최신 읽기는 단건 조회(getProposal)다. 그 요청을 붙잡아 「불러오는 중에 닫기」를 만든다.
   const slow = hold((route) => json(route, 200, server.state.proposals.find((p) => p.id === CP2.id)));
   api.on(`GET /api/proposals/${CP2.id}`, slow.handler);

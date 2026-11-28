@@ -38,7 +38,7 @@ test('실패 뒤 첫 칸을 선택하고 앞자리가 같은 PIN도 끝까지 �
   await page.goto('/login');
   await fillPin(page, '261127');
   await page.getByRole('button', { name: '로그인', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('401 LOGIN_FAILED');
+  await expect(page.getByRole('alert')).toContainText('로그인하지 못했습니다');
   const first = page.getByRole('textbox', { name: 'PIN 1번째 숫자', exact: true });
   await expect(first).toBeFocused();
   expect(await first.evaluate(input => [(input as HTMLInputElement).selectionStart, (input as HTMLInputElement).selectionEnd])).toEqual([0, 1]);
@@ -178,12 +178,12 @@ test('UAT-AUTH-03 틀린 PIN 반복: 실패 안내, 429는 Retry-After 동안 �
     await fillPin(page, '000000');
     await submit.click();
     await expect(page.getByRole('alert')).toContainText('로그인하지 못했습니다. 서버 시간대의 오늘 날짜 PIN을 확인한 뒤 다시 입력하세요.');
-    await expect(page.getByRole('alert')).toContainText('401 LOGIN_FAILED');
+    await expect(page.getByRole('alert')).toContainText('로그인하지 못했습니다');
   }
   await fillPin(page, '000000');
   await submit.click();
   await expect(page.getByRole('alert')).toContainText('로그인 시도가 너무 많습니다');
-  await expect(page.getByRole('alert')).toContainText('429 RATE_LIMITED');
+  await expect(page.getByRole('alert')).toContainText('로그인 시도가 너무 많습니다');
   await expect(page.getByRole('button', { name: /초 뒤 다시 시도/ })).toBeDisabled();
   await page.clock.runFor(3_250);
   await expect(page.getByRole('button', { name: '로그인', exact: true })).toBeEnabled({ timeout: 6_000 });

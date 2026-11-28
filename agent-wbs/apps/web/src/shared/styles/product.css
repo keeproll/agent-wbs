@@ -75,3 +75,8 @@ h3.h4l { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 /* 13. 표 스크롤 상자를 위치 기준으로 둔다. 안쪽의 화면 읽기 전용 글자(.sr, position:absolute)가 상자 밖 문서 폭을 늘리지 않게 한다.
        없으면 390px에서 Gate 표의 숨은 사유 글자 때문에 페이지가 약 965px로 넓어졌다(M3-07 리뷰 5, D-28). */
 .tbl-x { position: relative; }
+
+/* 외부 응답 원문(shared/ui/ExternalRaw.tsx, error-copy). 원본에 없는 구분 줄 — 우리 문구와 외부 시스템 원문을 섞지 않으려고 따로 둔다.
+   원문은 길 수 있어 줄바꿈을 허용한다. */
+.ext-raw { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.ext-raw .mono { font-size: 12px; }
