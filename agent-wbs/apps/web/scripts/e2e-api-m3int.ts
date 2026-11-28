@@ -40,7 +40,7 @@ try {
   const apiPort = await freePort();
   const webPort = await freePort();
   const env = {
-    ...process.env,
+    ...process.env, AWBS_LOGIN_PIN_FILE: undefined,
     DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_test_m3int`,
     TEST_DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_test_m3int`,
     AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_LOGIN_PIN: '739284',
