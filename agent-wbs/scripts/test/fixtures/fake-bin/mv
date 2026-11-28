@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# 시험용 실패 주입: 마지막 인자(대상)가 FAKE_FAIL_MV_MATCH의 글자를 포함하는 「첫 번째」 호출만 실패한다(되돌리기의 같은 대상 mv는 통과).
-# 몇 번째를 실패시킬지는 FAKE_FAIL_MV_NTH(기본 1). 횟수는 $FAKE_STATE/count-mv 에 적는다. 없으면 진짜 mv.
+# 시험용 실패 주입(없으면 진짜 mv와 같다)
+#   FAKE_FAIL_MV_MATCH  : 대상(마지막 인자)에 이 글자가 든 FAKE_FAIL_MV_NTH(기본 1)번째 호출만 실패
+#   FAKE_KILL_MV_MATCH  : 대상에 이 글자가 든 FAKE_KILL_MV_NTH(기본 1)번째 호출은 「진짜로 옮긴 뒤」 부른 프로세스에 SIGTERM
+#                         (명령이 오류를 돌려주는 경우가 아니라 성공한 직후 프로그램 자체가 끊기는 경우를 흉내 낸다)
+# 횟수는 $FAKE_STATE/count-mv, count-mv-kill 에 적는다.
 dest="${*: -1}"
+st="${FAKE_STATE:-/tmp}"
 if [[ -n "${FAKE_FAIL_MV_MATCH:-}" && "$dest" == *"$FAKE_FAIL_MV_MATCH"* ]]; then
-  f="${FAKE_STATE:-/tmp}/count-mv"; n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
+  n=$(( $(cat "$st/count-mv" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$st/count-mv"
   if [[ "$n" == "${FAKE_FAIL_MV_NTH:-1}" ]]; then echo "주입한 mv 실패: $dest" >&2; exit 1; fi
+fi
+if [[ -n "${FAKE_KILL_MV_MATCH:-}" && "$dest" == *"$FAKE_KILL_MV_MATCH"* ]]; then
+  n=$(( $(cat "$st/count-mv-kill" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$st/count-mv-kill"
+  if [[ "$n" == "${FAKE_KILL_MV_NTH:-1}" ]]; then /usr/bin/mv "$@"; rc=$?; kill -TERM "$PPID"; exit "$rc"; fi
 fi
 exec /usr/bin/mv "$@"

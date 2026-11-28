@@ -4,6 +4,7 @@
 #
 #   agent-wbs status                        서비스·컨테이너 상태, 인증서 만료일, 이미지 꼬리표, /health/db
 #   agent-wbs logs <api|worker|web|postgres|migrate> [-f]
+#   agent-wbs unlock-login                  로그인 잠금 해제(주소별·전체 PIN 실패 잠금을 초기화. PIN·세션·Runner 토큰은 그대로)
 #   agent-wbs runner-token <Runner ID> <공개키 파일>
 #   agent-wbs revoke-runner                 Runner 토큰 폐기(토큰은 표준 입력으로만 받는다)
 #   agent-wbs runner-enroll [--reissue [--revoke-from-env <옛 .env>]]   같은 PC Runner 토큰 자동 등록(<prefix>/agent-runner/bin/agent-wbs-runner enroll)
@@ -96,9 +97,32 @@ check_etc_perms() { # etc/ 아래 비밀·인증서. 값은 읽지 않는다.
     local pin="$ETC/secrets/login-pin" want_uid="${AWBS_TEST_API_UID:-1000}"
     [[ -n "${AWBS_TEST_OWNER:-}" ]] && want_uid="$(id -u "$OWNER")"
     if [[ ! -f "$pin" || -L "$pin" ]]; then say "  없음(또는 일반 파일 아님): $pin (install.sh --ask-login-pin)"; bad=1
-    elif [[ "$(stat -c '%u %a' "$pin")" != "$want_uid 600" ]]; then say "  주인·권한이 다름: $pin (지금 $(stat -c '%u %a' "$pin"), 기대 uid $want_uid 600)"; bad=1; fi
+    elif [[ "$(stat -c '%u %a' "$pin")" != "$want_uid 600" ]]; then say "  주인·권한이 다름: $pin (지금 $(stat -c '%u %a' "$pin"), 기대 uid $want_uid 600)"; bad=1
+    elif ! pin_bytes_ok "$pin" || ! pin_strong "$(head -c 6 "$pin")"; then
+      say "  PIN 파일 내용이 서버 규칙과 다름: $pin (숫자 6자리 + 줄바꿈 하나만, 쉬운 번호 아님. 값은 보이지 않음)"; bad=1; fi
   fi
   return "$bad"
+}
+
+# ---------- 로그인 PIN 파일 ----------
+# PIN 파일의 「원래 바이트」를 본다. 셸 문자열($(cat …))은 NUL 바이트를 버리므로 쓰지 않는다.
+# 서버(loadLoginPin)와 같은 규칙: 7바이트 이하, 마지막 줄바꿈(LF) 하나만 떼면 ASCII 숫자 정확히 6개.
+pin_bytes_ok() { # $1 파일 → 0이면 형식 맞음(값은 출력하지 않음)
+  local size hex
+  size="$(stat -c %s "$1" 2>/dev/null)" || return 1
+  [[ "$size" == 6 || "$size" == 7 ]] || return 1
+  hex="$(od -An -v -tx1 -N8 "$1" | tr -d ' \n')"
+  [[ "$hex" =~ ^(3[0-9]){6}(0a)?$ && ${#hex} == $((size * 2)) ]]
+}
+# PIN 규칙은 서버(apps/api/src/platform/login-pin.ts validateLoginPin)와 같다(install.sh pin_strong과 같은 식).
+pin_strong() {
+  local p="$1" a
+  [[ "$p" =~ ^[0-9]{6}$ ]] || return 1
+  a="${p:0:1}"; [[ "$p" == "$a$a$a$a$a$a" ]] && return 1
+  [[ "$p" == "${p:0:2}${p:0:2}${p:0:2}" || "$p" == "${p:0:3}${p:0:3}" ]] && return 1
+  [[ "012345678901234" == *"$p"* || "987654321098765" == *"$p"* ]] && return 1
+  case "$p" in 121212|112233|123123|123321|654321) return 1 ;; esac
+  return 0
 }
 
 # ---------- 인증서 ----------
@@ -162,6 +186,7 @@ earliest_expiry() {
 }
 
 cmd_certcheck() {
+  [[ -d "$ETC" ]] && { tls_recover || warn "인증서 교체 흔적을 맞추지 못했습니다"; }
   local dir="$ETC/tls" days name end n
   [[ -d "$dir" ]] || die "인증서 폴더가 없습니다: $dir"
   for n in ca "${LEAFS[@]}"; do
@@ -199,6 +224,7 @@ port_owner_is_stack() { # 포트를 쓰는 것이 우리 web 컨테이너인가
 
 cmd_preflight() {
   load_env
+  tls_recover || die "인증서 교체 흔적을 자동으로 맞추지 못했습니다. 위 줄을 보세요." 3
   local bad=0 kind days name end
   say "preflight: $AWBS_STACK (포트 $AWBS_WEB_PORT)"
   if ! tag_ok "${AWBS_IMAGE_TAG:-}"; then say "  AWBS_IMAGE_TAG가 없거나 형식이 잘못됨($ENV_FILE)"; bad=1
@@ -271,6 +297,7 @@ cmd_stop() {
 # ---------- 상태·로그·운영 명령 ----------
 cmd_status() {
   load_env
+  tls_recover || true
   say "== 서비스"
   systemctl is-active "$UNIT" 2>/dev/null | sed "s/^/$UNIT: /" || true
   say "== 이미지 꼬리표: ${AWBS_IMAGE_TAG:-없음}, 지금 판: $(readlink "$ROOT/current" 2>/dev/null || echo 없음)"
@@ -410,19 +437,78 @@ probe_serials() { # $1 검증에 쓸 CA 파일
 expected_serials() { local dir="$1" n out=(); for n in "${LEAFS[@]}"; do out+=("$n=$(cert_serial "$dir/$n.crt")"); done; echo "${out[*]}"; }
 
 # 인증서 묶음 교체. 파일을 하나씩 덮어쓰지 않는다(중간에 실패하면 crt와 key가 서로 다른 판으로 섞인다).
-#   1) 새 폴더(etc/.tls.stage.<pid>)에 지금 묶음을 복사하고 새 파일을 같은 주인·권한으로 쓴다 → 2) 그 폴더를 점검한다(CA 검증·키 짝·SAN)
-#   3) share/ca.crt·Runner CA 사본도 .new 로 먼저 써 둔다 → 4) 폴더 이름을 바꿔 한 번에 교체한다
+# 폴더 이름 바꾸기는 두 번(옛 것 → 보관 이름, 새 것 → 제자리)이라 한 번에 끝나는 동작이 아니다. 그래서 진행 기록(journal)을 남긴다.
+#   준비: etc/.tls.next 에 지금 묶음 복사 + 새 파일 쓰기 → 점검(CA 검증·키 짝·SAN) → share/Runner CA는 .new(새 것)·.prev(지금 것 사본)
+#   기록 etc/.tls.swap = state=swapping  ← 여기부터 끊기면 다음 실행이 「되돌린다」
+#   etc/tls → etc/.tls.prev, etc/.tls.next → etc/tls, share.new → share, runner.new → runner
+#   기록 state=committed  ← 여기부터 끊기면 다음 실행이 「마저 정리한다」(새 묶음 유지)
+#   보관 이름·.prev 정리 → 기록 지움
+# 프로세스가 어느 지점에서 죽어도(SIGTERM·전원) 다음 agent-wbs 실행(preflight·renew-cert·replace-ca·certcheck·status)이 tls_recover로 맞춘다.
 # 돌려주는 값: 0 바뀜 / 1 실패, 바꾸기 전 그대로 / 2 실패했고 되돌리기도 실패(보관본으로 손 복구 필요)
 # $1 원본 폴더, $2 CA도 바꿀지(1/0), $3 share/ca.crt로 쓸 파일(없으면 그대로), $4 Runner CA로 쓸 파일(없으면 그대로)
+TLS_NEXT() { echo "$ETC/.tls.next"; }
+TLS_PREV() { echo "$ETC/.tls.prev"; }
+TLS_JOURNAL() { echo "$ETC/.tls.swap"; }
+
+journal_write() { # $1 state, $2 runner CA 경로(없으면 빈 값). 임시 파일 → mv 로 한 번에 바꾼다.
+  local j; j="$(TLS_JOURNAL)"
+  printf 'state=%s\nrunner=%s\n' "$1" "$2" > "$j.tmp" && mv -f "$j.tmp" "$j"
+}
+
+# 남은 교체 흔적을 보고 일관된 상태로 맞춘다. 0 정상(할 일 없음 또는 맞춤) / 1 맞추지 못함(손 복구 필요)
+tls_recover() {
+  local j next prev share="$ROOT/share/ca.crt" state runner bad=0
+  j="$(TLS_JOURNAL)"; next="$(TLS_NEXT)"; prev="$(TLS_PREV)"
+  rm -f "$j.tmp"
+  if [[ ! -e "$j" ]]; then
+    # 기록 전에 끊겼다: 운영 파일은 하나도 바뀌지 않았다. 준비물만 지운다.
+    [[ -e "$next" || -e "$share.new" || -e "$share.prev" ]] && say "  지난 인증서 교체가 시작 전에 멈춤: 준비물만 지웁니다"
+    rm -rf "$next"; rm -f "$share.new" "$share.prev"
+    local r; r="$(runner_ca_file)"; [[ -n "$r" ]] && rm -f "$r.new" "$r.prev"
+    if [[ -d "$prev" && ! -e "$ETC/tls" ]]; then mv -T "$prev" "$ETC/tls" || return 1; fi
+    # 이전 판(ce0aac6)의 이름(.tls.prev.<pid>·.tls.stage.<pid>)이 남은 경우: etc/tls가 없으면 가장 최근 보관 이름을 되돌린다.
+    local old_prev; old_prev="$(ls -1dt "$ETC"/.tls.prev.* 2>/dev/null | head -n1 || true)"
+    if [[ ! -e "$ETC/tls" && -n "$old_prev" ]]; then say "  옛 이름의 보관 폴더를 되돌립니다: $old_prev"; mv -T "$old_prev" "$ETC/tls" || return 1; fi
+    [[ -e "$ETC/tls" ]] && rm -rf "$ETC"/.tls.stage.* "$ETC"/.tls.prev.*
+    return 0
+  fi
+  state="$(sed -n 's/^state=//p' "$j")"; runner="$(sed -n 's/^runner=//p' "$j")"
+  case "$state" in
+    committed)
+      say "  지난 인증서 교체는 끝났지만 정리 전에 멈춤: 새 묶음을 유지하고 정리합니다"
+      [[ -d "$ETC/tls" ]] || { say "  복구 실패: etc/tls가 없습니다(보관 이름 $prev)"; return 1; }
+      rm -rf "$prev" "$next"; rm -f "$share.new" "$share.prev"
+      [[ -n "$runner" ]] && rm -f "$runner.new" "$runner.prev"
+      ;;
+    swapping)
+      say "  지난 인증서 교체가 중간에 멈춤: 교체 전 묶음으로 되돌립니다"
+      if [[ -d "$prev" ]]; then
+        if [[ -e "$ETC/tls" ]]; then rm -rf "$next" && mv -T "$ETC/tls" "$next" || bad=1; fi
+        ((bad)) || mv -T "$prev" "$ETC/tls" || bad=1
+      fi
+      [[ -d "$ETC/tls" ]] || bad=1
+      if [[ -e "$share.prev" ]]; then mv -f "$share.prev" "$share" || bad=1; fi
+      if [[ -n "$runner" && -e "$runner.prev" ]]; then mv -f "$runner.prev" "$runner" || bad=1; fi
+      if ((bad)); then say "  복구 실패: 옛 묶음 $prev, 옛 share $share.prev 를 확인하세요(기록 $j 는 남겨 둠)"; return 1; fi
+      rm -rf "$next"; rm -f "$share.new"; [[ -n "$runner" ]] && rm -f "$runner.new"
+      ;;
+    *) say "  알 수 없는 교체 기록: $j"; return 1 ;;
+  esac
+  rm -f "$j"
+  return 0
+}
+recover_or_die() { tls_recover || die "인증서 교체 흔적을 자동으로 맞추지 못했습니다. 위 줄의 경로를 확인하세요."; }
+
 apply_tls_set() {
   local src="$1" with_ca="$2" share_src="${3:-}" runner_src="${4:-}" runner_ca n f mode
-  local stage="$ETC/.tls.stage.$$" prev="$ETC/.tls.prev.$$" share="$ROOT/share/ca.crt"
+  local stage prev share="$ROOT/share/ca.crt"
+  stage="$(TLS_NEXT)"; prev="$(TLS_PREV)"
   runner_ca="$(runner_ca_file)"; [[ -n "$runner_src" ]] || runner_ca=""
   local files=(); for n in "${LEAFS[@]}"; do files+=("$n.crt" "$n.key"); done
   ((with_ca)) && files+=(ca.crt)
+  tls_recover || return 2
   discard() { rm -rf "$stage"; rm -f "$share.new" "$share.prev"; [[ -n "$runner_ca" ]] && rm -f "$runner_ca.new" "$runner_ca.prev"; return 0; }
-  # 1·2·3: 준비. 여기서 실패하면 지금 파일은 하나도 바뀌지 않았다.
-  rm -rf "$stage"
+  # 준비. 여기서 실패하거나 끊기면 운영 파일은 하나도 바뀌지 않았다(기록 없음 → 다음 실행이 준비물만 지움).
   cp -a "$ETC/tls" "$stage" || { say "  준비 실패(복사): $stage"; discard; return 1; }
   for f in "${files[@]}"; do
     mode=644; [[ "$f" == *.key ]] && mode=640
@@ -437,29 +523,20 @@ apply_tls_set() {
     install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$runner_src" "$runner_ca.new" && cp -a "$runner_ca" "$runner_ca.prev" ||
       { say "  준비 실패(Runner CA)"; discard; return 1; }
   fi
-  # 4: 교체. 실패하면 바꾼 것만 되돌린다.
-  mv -T "$ETC/tls" "$prev" || { say "  교체 실패(옛 폴더 옮기기)"; discard; return 1; }
-  if ! mv -T "$stage" "$ETC/tls"; then
-    say "  교체 실패(새 폴더 넣기)"
-    mv -T "$prev" "$ETC/tls" || { say "  되돌리기 실패: 옛 인증서는 $prev 에 있습니다"; return 2; }
-    discard; return 1
-  fi
-  local undo_share=0
-  revert_all() { # 폴더·share를 옛 것으로
-    local bad=0
-    mv -T "$ETC/tls" "$stage" && mv -T "$prev" "$ETC/tls" || { say "  되돌리기 실패: 옛 인증서는 $prev 에 있습니다"; bad=1; }
-    if ((undo_share)); then mv -f "$share.prev" "$share" || { say "  되돌리기 실패: 옛 share/ca.crt는 $share.prev"; bad=1; }; fi
-    ((bad)) && return 2
-    discard; return 1
+  # 교체. 기록을 먼저 남긴다. 어디서 실패해도 tls_recover가 교체 전으로 되돌린다.
+  journal_write swapping "$runner_ca" || { say "  교체 기록을 쓸 수 없음"; discard; return 1; }
+  local step=""
+  { step="옛 폴더 옮기기"; mv -T "$ETC/tls" "$prev"; } &&
+  { step="새 폴더 넣기"; mv -T "$stage" "$ETC/tls"; } &&
+  { step="share/ca.crt"; [[ -z "$share_src" ]] || mv -f "$share.new" "$share"; } &&
+  { step="Runner CA"; [[ -z "$runner_ca" ]] || mv -f "$runner_ca.new" "$runner_ca"; } &&
+  { step="완료 기록"; journal_write committed "$runner_ca"; } || {
+    say "  교체 실패($step): 되돌립니다"
+    tls_recover && return 1
+    return 2
   }
-  if [[ -n "$share_src" ]]; then
-    mv -f "$share.new" "$share" || { say "  교체 실패(share/ca.crt)"; revert_all; return $?; }
-    undo_share=1
-  fi
-  if [[ -n "$runner_ca" ]]; then
-    mv -f "$runner_ca.new" "$runner_ca" || { say "  교체 실패(Runner CA)"; revert_all; return $?; }
-  fi
-  rm -rf "$prev"; discard
+  # 끝: 정리(여기서 끊기면 다음 실행이 committed 기록을 보고 마저 정리한다)
+  tls_recover >/dev/null || true
   return 0
 }
 
@@ -472,7 +549,10 @@ tls_set_failed() {
 }
 
 save_tls_old() { # 지금 파일을 var/tls-old/<시각>/ 에 보관. 출력: 보관 폴더
-  local dest="$ROOT/var/tls-old/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  local dest="$ROOT/var/tls-old/$(date -u +%Y%m%dT%H%M%SZ)-$$" f
+  for f in ca.crt web.crt web.key api.crt api.key db.crt db.key; do
+    [[ -r "$ETC/tls/$f" ]] || die "지금 인증서 묶음이 온전하지 않습니다(없음: etc/tls/$f). 보관하지 않고 멈춥니다."
+  done
   mkdir -p "$ROOT/var/tls-old" && chmod 0700 "$ROOT/var" "$ROOT/var/tls-old"
   cp -a "$ETC/tls" "$dest"
   [[ -r "$ROOT/share/ca.crt" ]] && cp -a "$ROOT/share/ca.crt" "$dest/share-ca.crt"
@@ -498,6 +578,7 @@ cmd_renew_cert() {
   load_env
   local new="${1:?사용법: agent-wbs renew-cert <새 인증서 폴더>}" ca="$ROOT/share/ca.crt" min=$((300 * 86400))
   new="$(cd "$new" && pwd)"
+  recover_or_die
   say "1. 새 파일 점검(지금 CA로 검증, 키 짝, SAN, 남은 기간 300일 이상)"
   if [[ -e "$new/ca.crt" ]] && ! cmp -s "$new/ca.crt" "$ca"; then
     die "새 폴더의 ca.crt가 지금 CA와 다릅니다. renew-cert는 같은 CA 전용입니다. CA를 바꿀 때는 replace-ca를 쓰세요(설계 5.9)."
@@ -537,6 +618,7 @@ cmd_replace_ca() {
     die "사용법: agent-wbs replace-ca <새 폴더> --new-thumbprint <새 CA 지문> --old-thumbprint <옛 CA 지문>" 2
   new="$(cd "$new" && pwd)"
   local ca="$new/ca.crt" min=$((300 * 86400))
+  recover_or_die
   say "1. 새 CA 점검(자기 서명, CA:TRUE, 이름 제약, 지문, 남은 기간 5년 이상)"
   [[ -r "$ca" ]] || die "새 CA가 없습니다: $ca"
   [[ "$(norm_thumb "$old_thumb")" == "$(cert_thumb "$ROOT/share/ca.crt")" ]] ||
@@ -588,6 +670,7 @@ main() {
       local rb; rb="$(dirname "$ROOT")/agent-runner/bin/agent-wbs-runner"
       [[ -x "$rb" ]] || die "Runner가 설치돼 있지 않습니다: $rb (sudo bash install.sh --only=runner)" 2
       exec "$rb" "$([[ "$cmd" == runner-enroll ]] && echo enroll || echo legacy-rollback)" "$@" ;;
+    unlock-login) exec_api auth unlock-login ;;
     jobs) exec_api auth jobs "$@" ;;
     backup) cmd_backup ;;
     restore) cmd_restore "$@" ;;
@@ -604,7 +687,8 @@ main() {
     replace-ca) cmd_replace_ca "$@" ;;
     certcheck) cmd_certcheck ;;
     check-tls-dir) cmd_check_tls_dir "$@" ;;
-    ''|-h|--help|help) sed -n '2,25p' "$self" | sed 's/^# \{0,1\}//' ;;
+    recover-tls) load_env; tls_recover || die "인증서 교체 흔적을 자동으로 맞추지 못했습니다." ;;
+    ''|-h|--help|help) sed -n '2,24p' "$self" | sed 's/^# \{0,1\}//' ;;
     *) die "알 수 없는 명령: $cmd ('agent-wbs help')" 2 ;;
   esac
 }

@@ -220,6 +220,13 @@ else
   ok "비밀 3개를 새로 만듦(가져올 옛 폴더 없음)"
 fi
 
+# 인증서 교체(renew-cert·replace-ca)가 중간에 끊긴 흔적이 있으면 먼저 맞춘다(되돌리거나 마저 정리).
+# 왜: 흔적을 두고 세면 etc/tls가 없는 것을 「처음 설치」로 오해해 다른 인증서를 넣을 수 있다.
+if ((installed)) && compgen -G "$P/etc/.tls.*" >/dev/null; then
+  if ((dry_run)); then fail "인증서 교체가 중간에 멈춘 흔적이 있습니다($P/etc/.tls.*). dry-run 없이 실행하면 먼저 맞춥니다."
+  elif out="$(AWBS_ROOT="$P" bash "$kit/agent-wbs" recover-tls 2>&1)"; then ok "멈춘 인증서 교체 흔적을 맞춤"; printf '%s\n' "$out" | sed 's/^/       /'
+  else fail "멈춘 인증서 교체 흔적을 맞추지 못했습니다"; printf '%s\n' "$out" | sed 's/^/       /'; fi
+fi
 have_tls=0 n=0
 tls_files=(ca.crt web.crt web.key api.crt api.key db.crt db.key)
 for f in "${tls_files[@]}"; do [[ -e "$P/etc/tls/$f" ]] && n=$((n + 1)); done
@@ -280,7 +287,16 @@ pin_strong() { # $1 PIN → 0이면 받을 수 있음. 값은 출력하지 않�
   case "$p" in 121212|112233|123123|123321|654321) return 1 ;; esac
   return 0
 }
-pin_file_ok() { local v; v="$(cat "$1")"; pin_strong "$v"; }
+# PIN 파일의 「원래 바이트」를 본다. 셸 문자열($(cat …))은 NUL 바이트를 버리므로 쓰지 않는다.
+# 서버(loadLoginPin)와 같은 규칙: 7바이트 이하, 마지막 줄바꿈(LF) 하나만 떼면 ASCII 숫자 정확히 6개.
+pin_bytes_ok() { # $1 파일 → 0이면 형식 맞음(값은 출력하지 않음)
+  local size hex
+  size="$(stat -c %s "$1" 2>/dev/null)" || return 1
+  [[ "$size" == 6 || "$size" == 7 ]] || return 1
+  hex="$(od -An -v -tx1 -N8 "$1" | tr -d ' \n')"
+  [[ "$hex" =~ ^(3[0-9]){6}(0a)?$ && ${#hex} == $((size * 2)) ]]
+}
+pin_file_ok() { pin_bytes_ok "$1" && pin_strong "$(head -c 6 "$1")"; }
 # API 실행 계정: 앱 이미지의 node(uid 1000). PIN 파일은 이 계정 소유 0600이어야 API가 읽는다(PIN 계약).
 API_UID="${AWBS_TEST_API_UID:-1000}"
 ((test_mode)) && API_UID="$(id -u "$OWNER")"
@@ -384,8 +400,8 @@ if [[ ! -e "$P/etc/secrets/login-pin" ]] && [[ -n "$pin_file" || $ask_pin == 1 ]
     fi
     printf '%s\n' "$p1" > "$pin_tmp"; unset p1 p2
   fi
-  # 마지막 줄바꿈 하나만 허용(계약). 파일 그대로 넣되 크기 7바이트 이하인지 본다.
-  (( $(stat -c %s "$pin_tmp") <= 7 )) || { rm -f "$pin_tmp"; die "PIN 파일에는 숫자 6자리와 줄바꿈 하나만 넣으세요."; }
+  # 넣기 직전에 원래 바이트를 다시 본다(점검 뒤 파일이 바뀌었을 수 있다). 숫자 6개 + 선택적 LF 하나만.
+  pin_file_ok "$pin_tmp" || { rm -f "$pin_tmp"; die "PIN 파일에는 숫자 6자리와 줄바꿈 하나만 넣으세요(쉬운 번호 아님)."; }
   install -o "$API_UID" -g "$OWNER_GROUP" -m 0600 "$pin_tmp" "$P/etc/secrets/.login-pin.new.$$" || { rm -f "$pin_tmp" "$P/etc/secrets/.login-pin.new.$$"; die "PIN 파일 쓰기 실패"; }
   rm -f "$pin_tmp"
   mv -n "$P/etc/secrets/.login-pin.new.$$" "$P/etc/secrets/login-pin"
