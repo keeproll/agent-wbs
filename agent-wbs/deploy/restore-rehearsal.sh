@@ -19,6 +19,20 @@
 #      잘못된 공개키는 토큰을 받지 못하는지, token 방식 Runner의 봉인 키 등록·봉인 조회가 정상(404 아님)인지
 # 이미지는 미리 build.sh로 만들어 둔다. 이 스크립트는 이미지를 만들지 않는다.
 #   AWBS_IMAGE_TAG=<꼬리표> bash agent-wbs/deploy/restore-rehearsal.sh
+#
+# 두 종류(설계 docs/ops/install-and-tls-design.md 2.6). 설치판에서는 `sudo agent-wbs rehearsal [tls|http]`가 아래 값을 채워 부른다.
+#   ① 현재 판 TLS 복원 시험(REHEARSAL_MODE=tls): 새 이미지·새 compose·TLS로 백업→복원→대조. 주소는 https, curl은 모두 --cacert(검증 끄기 금지)
+#   ② 이행 전 HTTP 이미지 복원 시험(REHEARSAL_MODE=http): 옛 이미지를 그 판의 옛 compose(http)로 되살린다. 새 TLS 헬스체크를 옛 이미지에 붙이지 않는다
+# 바꿀 수 있는 값(모두 생략 가능)
+#   REHEARSAL_MODE      tls | http. 생략하면 compose 파일에 ca_crt가 있으면 tls, 없으면 http
+#   REHEARSAL_COMPOSE   compose 파일(기본: 이 폴더의 compose.prod.yaml). ②에서는 옛 판의 compose 파일
+#   REHEARSAL_PREFIX    임시 구성 이름 앞부분(기본 awbs-rh → awbs-rh-src·awbs-rh-dst·awbs-rh-neg). 운영 이름(awbs-prod)은 거부한다
+#   REHEARSAL_SRC_PORT, REHEARSAL_DST_PORT   화면 포트(기본 25481, 25482)
+#   REHEARSAL_TLS_FROM  (tls) 인증서 폴더(ca.crt, web·api·db의 crt·key). 설치판은 <prefix>/agent-wbs/etc/tls. 리허설 폴더에 복사해 쓴다
+#   REHEARSAL_CA_FILE   (tls) curl·Runner가 믿을 CA(기본: REHEARSAL_TLS_FROM/ca.crt). 설치판은 <prefix>/agent-wbs/share/ca.crt
+#   AWBS_SECRET_GID     (tls) 비밀·키 파일 그룹 번호(기본: awbs-secret 그룹). 컨테이너는 이 그룹으로만 파일을 읽는다
+#   REHEARSAL_SKIP_RUNNER_PROGRAM=1   실제 Runner 프로그램 실행(9단계 뒷부분)을 건너뛴다. heartbeat 대조는 그대로 한다
+#                       (TLS판 Runner는 CA 고정 어댑터(W4)가 있어야 붙는다. 그 전에는 건너뛰고 결과에 그렇게 적는다)
 # 끝나면 임시 구성을 `docker compose down -v`로 지운다(그 구성의 컨테이너·이름 있는 볼륨만). docker volume prune은 쓰지 않는다.
 set -euo pipefail
 umask 077
@@ -26,26 +40,49 @@ umask 077
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 work="${REHEARSAL_HOME:-$HOME/.agentwbs/rehearsal/$stamp}"
-src=awbs-rh-src
-dst=awbs-rh-dst
-src_port=25481
-dst_port=25482
+compose_file="${REHEARSAL_COMPOSE:-$here/compose.prod.yaml}"
+[[ -r "$compose_file" ]] || { echo "compose 파일이 없습니다: $compose_file" >&2; exit 2; }
+mode="${REHEARSAL_MODE:-}"
+if [[ -z "$mode" ]]; then if grep -q 'ca_crt' "$compose_file"; then mode=tls; else mode=http; fi; fi
+case "$mode" in tls|http) ;; *) echo "REHEARSAL_MODE는 tls 또는 http: $mode" >&2; exit 2 ;; esac
+name="${REHEARSAL_PREFIX:-awbs-rh}"
+[[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,30}$ && "$name" != awbs-prod* ]] || { echo "REHEARSAL_PREFIX 형식이 잘못되었거나 운영 이름입니다: $name" >&2; exit 2; }
+src="$name-src"
+dst="$name-dst"
+src_port="${REHEARSAL_SRC_PORT:-25481}"
+dst_port="${REHEARSAL_DST_PORT:-25482}"
+# backup.sh·restore.sh도 같은 compose 파일을 쓴다.
+export AWBS_COMPOSE_FILE="$compose_file"
+scheme=http
+curl_tls=()
+if [[ "$mode" == tls ]]; then
+  scheme=https
+  : "${REHEARSAL_TLS_FROM:?REHEARSAL_TLS_FROM=<인증서 폴더>를 정하세요(설치판: <prefix>/agent-wbs/etc/tls)}"
+  ca_file="${REHEARSAL_CA_FILE:-$REHEARSAL_TLS_FROM/ca.crt}"
+  [[ -r "$ca_file" ]] || { echo "CA 파일을 읽을 수 없습니다: $ca_file" >&2; exit 2; }
+  AWBS_SECRET_GID="${AWBS_SECRET_GID:-$(getent group awbs-secret | cut -d: -f3)}"
+  [[ "$AWBS_SECRET_GID" =~ ^[0-9]+$ ]] || { echo "AWBS_SECRET_GID(비밀 파일 그룹 번호)를 정하세요" >&2; exit 2; }
+  export AWBS_SECRET_GID
+  # 검증을 끄지 않는다(-k 금지). 리허설 주소도 우리 CA로 검증한다.
+  curl_tls=(--cacert "$ca_file")
+fi
+ccurl() { curl "${curl_tls[@]}" "$@"; }
 repo="$(cd "$here/../.." && pwd)"
 : "${AWBS_IMAGE_TAG:?AWBS_IMAGE_TAG=<꼬리표>를 정하세요(build.sh로 만든 이미지)}"
 for image in "awbs-app:$AWBS_IMAGE_TAG" "awbs-web:$AWBS_IMAGE_TAG"; do
   docker image inspect "$image" >/dev/null 2>&1 || { echo "이미지 $image 가 없습니다. 먼저 build.sh로 만드세요." >&2; exit 3; }
 done
-neg=awbs-rh-neg
+neg="$name-neg"
 export AWBS_PROD_HOME="$work" AWBS_DB_NAME=awbs_test_rehearsal AWBS_IMAGE_TAG
 result="$work/rehearsal-result.txt"
 
 log() { printf '[rehearsal %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "$result" >&2; }
-dc() { local stack="$1" port="$2"; shift 2; AWBS_STACK="$stack" AWBS_WEB_PORT="$port" docker compose -p "$stack" -f "$here/compose.prod.yaml" "$@"; }
+dc() { local stack="$1" port="$2"; shift 2; AWBS_STACK="$stack" AWBS_WEB_PORT="$port" docker compose -p "$stack" -f "$compose_file" "$@"; }
 psql_on() { local stack="$1"; shift; docker exec -i "$stack-postgres" psql -X -q -v ON_ERROR_STOP=1 -U awbs_owner -d "$AWBS_DB_NAME" "$@"; }
 
 for stack in "$src" "$dst" "$neg"; do
   for thing in "$stack-pgdata" "$stack-data"; do
-    if docker volume inspect "$thing" >/dev/null 2>&1; then echo "이전 리허설의 볼륨 $thing 이(가) 남아 있습니다. 지운 뒤 다시 실행하세요: docker compose -p $stack -f agent-wbs/deploy/compose.prod.yaml down -v" >&2; exit 3; fi
+    if docker volume inspect "$thing" >/dev/null 2>&1; then echo "이전 리허설의 볼륨 $thing 이(가) 남아 있습니다. 지운 뒤 다시 실행하세요: docker compose -p $stack -f $compose_file down -v" >&2; exit 3; fi
   done
 done
 for port in "$src_port" "$dst_port"; do
@@ -58,14 +95,24 @@ cleanup() {
   if [[ "${KEEP:-}" == 1 ]]; then log "KEEP=1: 임시 구성을 남김($src, $dst)"; return; fi
   dc "$src" "$src_port" down -v --remove-orphans >/dev/null 2>&1 || true
   dc "$dst" "$dst_port" down -v --remove-orphans >/dev/null 2>&1 || true
-  AWBS_STACK="$neg" docker compose -p "$neg" -f "$here/compose.prod.yaml" down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -rf "$work/secrets" "$work/cookies" "$work/runner"
+  AWBS_STACK="$neg" docker compose -p "$neg" -f "$compose_file" down -v --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$work/secrets" "$work/tls" "$work/cookies" "$work/runner"
   echo "[rehearsal] 임시 구성과 리허설 비밀 파일을 지웠습니다. 기록: $result" >&2
 }
 trap cleanup EXIT
 
-log "작업 폴더 $work, 이미지 꼬리표 $AWBS_IMAGE_TAG, git $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+log "작업 폴더 $work, 종류 $mode($([[ $mode == tls ]] && echo '현재 판 TLS 복원' || echo '이행 전 HTTP 이미지 복원')), compose $compose_file, 이미지 꼬리표 $AWBS_IMAGE_TAG, git $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 bash "$here/prod-init.sh" >/dev/null
+if [[ "$mode" == tls ]]; then
+  # 리허설 전용 비밀과 운영 인증서 사본을 비밀 그룹 0640으로 둔다(설계 2.2.1). 컨테이너는 group_add로 그 그룹만 받는다.
+  # db 인증서 이름이 서비스 이름 postgres라서 스택 이름과 상관없이 같은 인증서가 맞는다(설계 2.6).
+  mkdir -p "$work/tls"
+  for f in ca.crt web.crt web.key api.crt api.key db.crt db.key; do cp "$REHEARSAL_TLS_FROM/$f" "$work/tls/$f"; done
+  chgrp "$AWBS_SECRET_GID" "$work/tls" "$work/tls"/* "$work/secrets" "$work/secrets"/*
+  chmod 0750 "$work/tls" "$work/secrets"
+  chmod 0644 "$work/tls"/*.crt
+  chmod 0640 "$work/tls"/*.key "$work/secrets"/*
+fi
 
 log "1. 원본 구성 기동($src)"
 dc "$src" "$src_port" up -d --wait >&2
@@ -85,19 +132,26 @@ log "1-1. 앱 DB 권한 확인(원본)"
 db_check "$src" "$src_port"
 
 log "2. 시험 자료 넣기(seed demo)"
-# seed demo는 DB 주소가 이 컴퓨터(127.0.0.1)일 때만 실행된다(packages/db/src/test-database.ts). 그래서 DB 컨테이너의 네트워크 공간 안에서 돌린다.
-docker run --rm --network "container:$src-postgres" -e AWBS_DB_HOST=127.0.0.1 -e AWBS_DB_NAME \
-  -v "$work/secrets/db-password:/run/secrets/db_password:ro" -v "$work/secrets/secret-key:/run/secrets/secret_key:ro" \
-  "awbs-app:$AWBS_IMAGE_TAG" seed-demo >&2
+if [[ "$mode" == tls ]]; then
+  # TLS판: stack 네트워크에서 서비스 이름 postgres로 verify-full 접속한다(db 인증서 이름이 postgres). CA는 compose와 같은 ca_crt 자리에 붙인다.
+  docker run --rm --network "$src-net" --group-add "$AWBS_SECRET_GID" -e AWBS_DB_HOST=postgres -e AWBS_DB_NAME \
+    -v "$work/secrets/db-password:/run/secrets/db_password:ro" -v "$work/secrets/secret-key:/run/secrets/secret_key:ro" \
+    -v "$work/tls/ca.crt:/run/secrets/ca_crt:ro" "awbs-app:$AWBS_IMAGE_TAG" seed-demo >&2
+else
+  # HTTP판(옛 이미지): seed demo는 DB 주소가 이 컴퓨터(127.0.0.1)일 때만 실행된다(packages/db/src/test-database.ts). 그래서 DB 컨테이너의 네트워크 공간 안에서 돌린다.
+  docker run --rm --network "container:$src-postgres" -e AWBS_DB_HOST=127.0.0.1 -e AWBS_DB_NAME \
+    -v "$work/secrets/db-password:/run/secrets/db_password:ro" -v "$work/secrets/secret-key:/run/secrets/secret_key:ro" \
+    "awbs-app:$AWBS_IMAGE_TAG" seed-demo >&2
+fi
 marker="$(dc "$src" "$src_port" exec -T worker sh -c 'umask 077; d=/home/node/.agentwbs/wbs/rehearsal; mkdir -p "$d"; head -c 65536 /dev/urandom > "$d/marker.bin"; sha256sum "$d/marker.bin" | cut -d" " -f1')"
 log "   데이터 파일 표식 sha256=$marker"
 
 mkdir -p "$work/cookies" "$work/api" && chmod 0700 "$work/cookies" "$work/api"
 api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
-  local stack="$1" port="$2" name="$3" origin="http://127.0.0.1:$2" jar="$work/cookies/$3" link token
+  local stack="$1" port="$2" name="$3" origin="$scheme://127.0.0.1:$2" jar="$work/cookies/$3" link token
   link="$(dc "$stack" "$port" exec -T api awbs-entrypoint auth login-link)"
   token="${link##*#login-token=}"
-  curl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
+  ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
     --data "{\"method\":\"link\",\"token\":\"$token\"}" "$origin/api/auth/session"
   mkdir -p "$work/api/$name" && chmod 0700 "$work/api/$name"
   local path file
@@ -105,7 +159,7 @@ api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
     '/api/messages?limit=100' '/api/evidence?limit=100' /api/settings/models /api/settings/workflow /api/settings/subagents \
     /api/settings/mail/smtp /api/settings/mail/recipients /api/settings/app-url; do
     file="$work/api/$name/$(printf '%s' "$path" | tr '/?=&' '____').json"
-    printf '%s ' "$(curl -sS -b "$jar" -o "$file" -w '%{http_code}' "$origin$path")" >> "$work/api/$name/status.txt"
+    printf '%s ' "$(ccurl -sS -b "$jar" -o "$file" -w '%{http_code}' "$origin$path")" >> "$work/api/$name/status.txt"
     echo "$path" >> "$work/api/$name/status.txt"
   done
 }
@@ -147,7 +201,7 @@ env -u AWBS_IMAGE_TAG AWBS_STACK="$dst" bash "$here/restore.sh" "$backup" 2>&1 |
 
 log "6. 대상 앱 기동"
 dc "$dst" "$dst_port" up -d --wait >&2
-health="$(curl -fsS "http://127.0.0.1:$dst_port/health/db")"
+health="$(ccurl -fsS "$scheme://127.0.0.1:$dst_port/health/db")"
 log "   /health/db → $health"
 
 log "6-1. 앱 DB 권한 확인(대상: 역할을 되살린 뒤 migrate가 앱 로그인 비밀번호를 맞춤)"
@@ -205,21 +259,29 @@ token="$(dc "$dst" "$dst_port" exec -T api awbs-entrypoint auth runner-token "$r
 old_token="$(dc "$dst" "$dst_port" exec -T api awbs-entrypoint auth runner-token runner-main /dev/stdin < "$work/runner/pub.pem")"
 server_epoch="$(psql_on "$dst" -tAc 'select epoch from public.system_state where id=1')"
 heartbeat() { # $1 토큰 → HTTP 코드. Runner의 heartbeat 요청과 같은 모양(src/api/runner.ts beat)
-  curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $1" -H "x-project-epoch: $server_epoch" -H 'Content-Type: application/json' \
-    --data "{\"runnerId\":\"$runner_id\",\"version\":\"0.0.0\",\"epoch\":$server_epoch}" "http://127.0.0.1:$dst_port/api/runner/heartbeat"
+  ccurl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $1" -H "x-project-epoch: $server_epoch" -H 'Content-Type: application/json' \
+    --data "{\"runnerId\":\"$runner_id\",\"version\":\"0.0.0\",\"epoch\":$server_epoch}" "$scheme://127.0.0.1:$dst_port/api/runner/heartbeat"
 }
 new_code="$(heartbeat "$token")"
 old_code="$(heartbeat "$old_token")"
 log "   heartbeat: 이 Runner의 ID로 발급한 토큰 → $new_code, 옛 안내(runner-main) 토큰 → $old_code"
 [[ "$new_code" == 204 && "$old_code" == 403 ]] || { log "   실패: heartbeat 결과가 기대(204/403)와 다릅니다"; exit 1; }
 # 실제 Runner 프로그램도 잠깐 띄워 세션 시작 보고가 서버에 들어가는지 본다(자동 실행·CLI 갱신은 끈 상태).
+# TLS판: Runner는 우리 CA만 믿는다(AWBS_CA_FILE, production 설정이라 https 필수). NODE_EXTRA_CA_CERTS는 쓰지 않는다(설계 5.5).
+runner_env=(AWBS_URL="$scheme://127.0.0.1:$dst_port")
+[[ "$mode" == tls ]] && runner_env+=(AWBS_CA_FILE="$ca_file" NODE_ENV=production)
+skip_runner="${REHEARSAL_SKIP_RUNNER_PROGRAM:-0}"
+if [[ "$skip_runner" == 1 ]]; then
+  log "   실제 Runner 프로그램 실행은 건너뜀(REHEARSAL_SKIP_RUNNER_PROGRAM=1). heartbeat 대조만 함"
+else
 set +e
-env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" AWBS_URL="http://127.0.0.1:$dst_port" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
+env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
   timeout -s TERM 20 node "$repo/agent-runner/src/main.ts" > "$work/runner/runner.log" 2>&1
 set -e
 sessions="$(psql_on "$dst" -tAc "select count(*) from public.runner_sessions where runner_id='$runner_id'")"
 log "   실제 Runner 20초 실행: 서버의 세션 기록 $sessions 개(runner_id=$runner_id)"
 [[ "$sessions" -ge 1 ]] || { log "   실패: Runner 세션이 서버에 기록되지 않았습니다(로그 $work/runner/runner.log)"; exit 1; }
+fi
 # gh-cred의 키 형식 검사가 앱 로그인 entrypoint(auth)에서도 동작하는지: 공개키가 아닌 파일은 토큰을 내주지 않아야 한다.
 printf 'not a public key\n' > "$work/runner/bad.pem"
 set +e
@@ -231,16 +293,21 @@ log "   잘못된 공개키로 토큰 발급 시도 → 종료 코드 $bad_code 
 
 # 봉인 키 등록(token 방식): 시험용 GitHub 토큰을 화면 API로 저장하고, Runner를 token 방식으로 잠깐 띄운다.
 # GitHub API 주소는 닫힌 로컬 포트로 둔다. 바깥 GitHub에는 아무 요청도 나가지 않는다.
-origin="http://127.0.0.1:$dst_port"; jar="$work/cookies/dst"
-csrf="$(curl -fsS -b "$jar" "$origin/api/session" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).csrfToken))')"
-gh_version="$(curl -fsS -b "$jar" "$origin/api/settings/github" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).updatedAt ?? ""))')"
-gh_put="$(curl -sS -o "$work/runner/gh-put.json" -w '%{http_code}' -X PUT -b "$jar" -H "Origin: $origin" -H "x-csrf-token: $csrf" -H "Idempotency-Key: rehearsal-gh-$(date +%s)" \
+# AWBS_GITHUB_API_URL=http://127.0.0.1:9 는 「시험 전용」 fake 경계다. 운영 설정에서는 https만 허용한다(W4). 리허설에서만 이 값을 쓴다.
+origin="$scheme://127.0.0.1:$dst_port"; jar="$work/cookies/dst"
+csrf="$(ccurl -fsS -b "$jar" "$origin/api/session" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).csrfToken))')"
+gh_version="$(ccurl -fsS -b "$jar" "$origin/api/settings/github" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).updatedAt ?? ""))')"
+gh_put="$(ccurl -sS -o "$work/runner/gh-put.json" -w '%{http_code}' -X PUT -b "$jar" -H "Origin: $origin" -H "x-csrf-token: $csrf" -H "Idempotency-Key: rehearsal-gh-$(date +%s)" \
   -H 'Content-Type: application/json' --data "{\"mode\":\"token\",\"token\":\"github_pat_rehearsal_dummy_0000000000\",\"updatedAt\":$( [[ -n "$gh_version" ]] && echo "\"$gh_version\"" || echo null )}" "$origin/api/settings/github")"
 log "   시험용 GitHub 토큰 저장(token 방식) → HTTP $gh_put"
 [[ "$gh_put" == 200 ]] || { log "   실패: GitHub 설정 저장 $(cat "$work/runner/gh-put.json")"; exit 1; }
-since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+if [[ "$skip_runner" == 1 ]]; then
+  log "   token 방식 Runner 실행은 건너뜀(REHEARSAL_SKIP_RUNNER_PROGRAM=1)"
+else
+# 시계가 몇 초씩 뒤로 갈 수 있어 로그 시작 시각을 10초 앞당긴다(같은 요청을 다시 세지 않게 경로·코드만 본다).
+since="$(date -u -d '-10 seconds' +%Y-%m-%dT%H:%M:%SZ)"
 set +e
-env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" AWBS_URL="$origin" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
+env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
   AWBS_GITHUB_REPO=https://github.com/keeproll/agent-wbs-sandbox AWBS_GITHUB_MODE=token AWBS_GITHUB_API_URL=http://127.0.0.1:9 \
   AWBS_ATTEMPT_AUTO=0 AWBS_CI_AUTO=0 timeout -s TERM 25 node "$repo/agent-runner/src/main.ts" > "$work/runner/runner-token.log" 2>&1
 set -e
@@ -253,7 +320,9 @@ codes="$(docker logs --since "$since" "$dst-api" 2>&1 | node -e '
     console.log(out.join(" ")); });')"
 log "   token 방식 Runner 25초 실행: $codes"
 [[ "$codes" =~ key=20[01] && "$codes" =~ credential=200 ]] || { log "   실패: 봉인 키 등록·조회가 정상이 아닙니다(로그 $work/runner/runner-token.log)"; exit 1; }
+fi
 unset token old_token csrf
 
 if ((differ)); then log "결과: 표 지문·데이터 파일·새 변경은 통과, API 본문 $differ 개 다름(위 diff 확인)"; exit 1; fi
-log "결과: 통과(표 지문·데이터 파일·API 응답·새 변경·앱 DB 권한·이미지 고정·Runner 연결 모두 정상)"
+if [[ "$skip_runner" == 1 ]]; then log "결과: 통과($mode, 표 지문·데이터 파일·API 응답·새 변경·앱 DB 권한·이미지 고정·heartbeat 정상. 실제 Runner 프로그램 실행은 건너뜀)"
+else log "결과: 통과($mode, 표 지문·데이터 파일·API 응답·새 변경·앱 DB 권한·이미지 고정·Runner 연결 모두 정상)"; fi

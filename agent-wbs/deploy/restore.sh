@@ -28,7 +28,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 backup="${1:?사용법: AWBS_STACK=<대상 이름> bash agent-wbs/deploy/restore.sh <백업 폴더>}"
 backup="$(cd "$backup" && pwd)"
 export AWBS_STACK="${AWBS_STACK:-awbs-prod}"
-compose=(docker compose -p "$AWBS_STACK" -f "$here/compose.prod.yaml")
+# compose 파일 경로. 기본은 이 폴더의 compose.prod.yaml. 옛 이미지로 복원할 때는 그 판의 compose 파일을 넘긴다(설계 2.6 ②).
+compose_file="${AWBS_COMPOSE_FILE:-$here/compose.prod.yaml}"
+compose=(docker compose -p "$AWBS_STACK" -f "$compose_file")
 pg="$AWBS_STACK-postgres"
 
 log() { printf '[restore %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
@@ -131,7 +133,7 @@ log "데이터 파일 되살리기($AWBS_STACK-data)"
 chmod 0600 "$backup/fingerprint.restored.tsv"
 
 log "복원 완료. 앱 켜기(이 명령 그대로):"
-echo "AWBS_STACK=$AWBS_STACK AWBS_IMAGE_TAG=$tag AWBS_DB_NAME=$db AWBS_PROD_HOME=${AWBS_PROD_HOME:-$HOME/.agentwbs/prod} docker compose -p $AWBS_STACK -f $here/compose.prod.yaml up -d --wait" >&2
+echo "AWBS_STACK=$AWBS_STACK AWBS_IMAGE_TAG=$tag AWBS_DB_NAME=$db AWBS_PROD_HOME=${AWBS_PROD_HOME:-$HOME/.agentwbs/prod} docker compose -p $AWBS_STACK -f $compose_file up -d --wait" >&2
 if [[ "$AWBS_STACK" == awbs-prod ]]; then
   echo "운영 이름으로 되살렸다면 켜기 전에: bash $here/set-image.sh $tag" >&2
 fi

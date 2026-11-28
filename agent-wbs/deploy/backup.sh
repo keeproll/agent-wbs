@@ -2,7 +2,8 @@
 # Agent WBS 운영 백업(M8-06). 저장소 맨 위 폴더에서 실행한다.
 #   bash agent-wbs/deploy/backup.sh
 #
-# 만드는 것: $AWBS_PROD_HOME/backups/<UTC 시각>/ (폴더 0700, 파일 0600)
+# 만드는 것: $AWBS_BACKUP_DIR/<UTC 시각>/ (폴더 0700, 파일 0600)
+#   AWBS_BACKUP_DIR 기본값은 $AWBS_PROD_HOME/backups. 설치판(agent-wbs backup)은 <prefix>/agent-wbs/var/backups 를 넘긴다.
 #   db.dump          DB 전체(pg_dump custom 형식)
 #   roles.sql        DB 역할(awbs_data_owner·awbs_app 등). 비밀번호 해시는 넣지 않는다(--no-role-passwords)
 #   data.tar         데이터 파일(evidence·PDF) 볼륨
@@ -23,15 +24,19 @@ umask 077
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export AWBS_STACK="${AWBS_STACK:-awbs-prod}"
 home="${AWBS_PROD_HOME:-$HOME/.agentwbs/prod}"
+backups="${AWBS_BACKUP_DIR:-$home/backups}"
+case "$backups" in /*) ;; *) echo "AWBS_BACKUP_DIR는 절대 경로여야 합니다: $backups" >&2; exit 2 ;; esac
 db="${AWBS_DB_NAME:-awbs}"
-compose=(docker compose -p "$AWBS_STACK" -f "$here/compose.prod.yaml")
+# compose 파일 경로. 기본은 이 폴더의 compose.prod.yaml. 리허설의 「이행 전 HTTP 이미지 복원」은 옛 판 파일을 넘긴다.
+compose_file="${AWBS_COMPOSE_FILE:-$here/compose.prod.yaml}"
+compose=(docker compose -p "$AWBS_STACK" -f "$compose_file")
 pg="$AWBS_STACK-postgres"
 
 log() { printf '[backup %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 psql_db() { docker exec -i "$pg" psql -X -q -v ON_ERROR_STOP=1 -U awbs_owner -d "$db" "$@"; }
 
 if [[ "$(docker inspect -f '{{.State.Running}}' "$pg" 2>/dev/null)" != "true" ]]; then
-  echo "DB 컨테이너 $pg 가 켜져 있지 않습니다. 먼저 켜세요: docker compose -p $AWBS_STACK -f $here/compose.prod.yaml --env-file ${home}/deploy.env up -d --wait postgres" >&2
+  echo "DB 컨테이너 $pg 가 켜져 있지 않습니다. 먼저 켜세요: docker compose -p $AWBS_STACK -f $compose_file --env-file ${home}/deploy.env up -d --wait postgres" >&2
   exit 1
 fi
 
@@ -51,15 +56,15 @@ export AWBS_IMAGE_TAG="${image##*:}"
 [[ "${web_image##*:}" == "$AWBS_IMAGE_TAG" ]] || { echo "app($image)과 web($web_image) 꼬리표가 다릅니다. 같은 꼬리표로 띄운 뒤 백업하세요." >&2; exit 1; }
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-out="$home/backups/$stamp"
-mkdir -p "$home" "$home/backups" && chmod 0700 "$home" "$home/backups"
+out="$backups/$stamp"
+mkdir -p "$backups" && chmod 0700 "$backups"
 mkdir -m 0700 "$out"
 
 mapfile -t was_running < <("${compose[@]}" ps --status running --services 2>/dev/null | grep -xE 'api|worker' || true)
 restart() {
   if ((${#was_running[@]})); then
     log "멈췄던 서비스를 다시 켭니다: ${was_running[*]}"
-    "${compose[@]}" start "${was_running[@]}" >&2 || log "다시 켜기 실패. 직접 실행: AWBS_IMAGE_TAG=$AWBS_IMAGE_TAG docker compose -p $AWBS_STACK -f $here/compose.prod.yaml up -d --wait"
+    "${compose[@]}" start "${was_running[@]}" >&2 || log "다시 켜기 실패. 직접 실행: AWBS_IMAGE_TAG=$AWBS_IMAGE_TAG docker compose -p $AWBS_STACK -f $compose_file up -d --wait"
   fi
 }
 trap restart EXIT

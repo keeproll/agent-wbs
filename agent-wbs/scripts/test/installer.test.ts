@@ -1,0 +1,476 @@
+// 설치기(install.sh·bin/agent-wbs·uninstall.sh) 시험. 설계 docs/ops/install-and-tls-design.md 8장 T-16·T-17·T-19, 3.2(시작 정리), 5.9(갱신 거부).
+// sudo 없이 돈다: 임시 prefix + 가짜 systemctl·docker(fixtures/fake-bin) + 시험 모드(AWBS_TEST_*: 주인 이름만 바꾸고 권한 검사는 그대로).
+// 실제 docker·systemd가 필요한 부분(T-2·T-11·T-12·T-18)은 deploy/install/test/real-docker.sh 가 따로 증명한다.
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { execFile, execFileSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile, chmod, lstat, readlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
+const me = userInfo().username;
+const myGroup = execFileSync('id', ['-gn']).toString().trim();
+const myGid = execFileSync('id', ['-g']).toString().trim();
+
+let root = '';
+let repo = '';
+let certs = '';
+let oldSecrets = '';
+
+interface Run { code: number; out: string }
+
+function sh(cmd: string, args: string[], env: Record<string, string>, input?: string): Promise<Run> {
+  return new Promise((resolve) => {
+    const child = execFile(cmd, args, { env, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
+      resolve({ code, out: `${stdout}${stderr}` });
+    });
+    if (input !== undefined) { child.stdin?.end(input); }
+  });
+}
+
+function baseEnv(state: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: `${join(fixtures, 'fake-bin')}:/usr/local/bin:/usr/bin:/bin`,
+    HOME: join(root, 'home'),
+    LANG: 'C.UTF-8',
+    FAKE_STATE: state,
+    AWBS_TEST_OWNER: me,
+    AWBS_TEST_SECRET_GROUP: myGroup,
+    AWBS_TEST_SYSTEMD_DIR: join(state, 'systemd'),
+    ...extra,
+  };
+}
+
+async function newState(name: string): Promise<string> {
+  const state = join(root, 'state', name);
+  await mkdir(join(state, 'systemd'), { recursive: true });
+  return state;
+}
+
+function install(state: string, prefix: string, args: string[] = [], extra: Record<string, string> = {}): Promise<Run> {
+  return sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...args], baseEnv(state, extra));
+}
+
+function awbs(state: string, prefix: string, args: string[], extra: Record<string, string> = {}, input?: string): Promise<Run> {
+  return sh(join(prefix, 'agent-wbs/bin/agent-wbs'), args, baseEnv(state, extra), input);
+}
+
+const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).toString().trim();
+const commit = (msg: string) => { git('add', '-A'); git('commit', '-qm', msg); return git('rev-parse', '--short', 'HEAD'); };
+const mode = async (p: string) => ((await stat(p)).mode & 0o777).toString(8);
+const calls = async (state: string) => (existsSync(join(state, 'calls')) ? await readFile(join(state, 'calls'), 'utf8') : '');
+
+function makeCerts(out: string, env: Record<string, string> = {}): void {
+  execFileSync('bash', [join(fixtures, 'make-test-certs.sh')], { env: { ...process.env, OUT: out, ...env } });
+}
+
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'awbs-W2-inst-'));
+  await mkdir(join(root, 'home'), { recursive: true });
+  // 시험용 저장소: 지금 작업 트리의 설치기·deploy·계약·문서만 복사해 커밋한다(작업 트리가 더러워도 시험할 수 있게).
+  repo = join(root, 'repo');
+  await mkdir(join(repo, 'agent-wbs'), { recursive: true });
+  await mkdir(join(repo, 'docs'), { recursive: true });
+  await cp(join(repoRoot, 'install.sh'), join(repo, 'install.sh'));
+  await cp(join(repoRoot, 'agent-wbs/deploy'), join(repo, 'agent-wbs/deploy'), { recursive: true });
+  await cp(join(repoRoot, 'agent-wbs/contracts'), join(repo, 'agent-wbs/contracts'), { recursive: true });
+  await cp(join(repoRoot, 'docs/ops'), join(repo, 'docs/ops'), { recursive: true });
+  git('init', '-q');
+  commit('base');
+  certs = join(root, 'certs');
+  makeCerts(certs);
+  // 옛 운영 비밀 폴더 흉내(실제 ~/.agentwbs/prod 는 절대 쓰지 않는다)
+  oldSecrets = join(root, 'old-prod');
+  await mkdir(join(oldSecrets, 'secrets'), { recursive: true });
+  const hex = (n: number) => execFileSync('od', ['-An', `-N${n}`, '-tx1', '/dev/urandom']).toString().replace(/\s/g, '');
+  await writeFile(join(oldSecrets, 'secrets/db-password'), `${hex(24)}\n`, { mode: 0o600 });
+  await writeFile(join(oldSecrets, 'secrets/db-app-password'), `${hex(24)}\n`, { mode: 0o600 });
+  await writeFile(join(oldSecrets, 'secrets/secret-key'), `${hex(32)}\n`, { mode: 0o600 });
+}, 60_000);
+
+afterAll(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+
+describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', () => {
+  test('처음 설치 → 같은 커밋으로 다시 설치하면 바뀐 것 0', async () => {
+    const state = await newState('t17');
+    const prefix = join(root, 'p17');
+    const first = await install(state, prefix);
+    expect(first.out).toContain('완료: 바뀐 것');
+    expect(first.code, first.out).toBe(0);
+    const P = join(prefix, 'agent-wbs');
+    // 레이아웃·권한(설계 2.2)
+    expect(await mode(P)).toBe('755');
+    expect(await mode(join(P, 'etc'))).toBe('755');
+    expect(await mode(join(P, 'etc/agent-wbs.env'))).toBe('644');
+    expect(await mode(join(P, 'etc/secrets'))).toBe('750');
+    expect(await mode(join(P, 'etc/tls'))).toBe('750');
+    expect(await mode(join(P, 'var'))).toBe('700');
+    for (const f of ['db-password', 'db-app-password', 'secret-key']) {
+      expect(await mode(join(P, 'etc/secrets', f))).toBe('640');
+      // 옛 비밀을 「복사」만 했다: 내용 같음, 옛 파일 그대로
+      expect(await readFile(join(P, 'etc/secrets', f))).toEqual(await readFile(join(oldSecrets, 'secrets', f)));
+      expect(existsSync(join(oldSecrets, 'secrets', f))).toBe(true);
+    }
+    for (const f of ['web.key', 'api.key', 'db.key']) expect(await mode(join(P, 'etc/tls', f))).toBe('640');
+    for (const f of ['ca.crt', 'web.crt', 'api.crt', 'db.crt']) expect(await mode(join(P, 'etc/tls', f))).toBe('644');
+    expect(existsSync(join(P, 'etc/tls/ca-offline'))).toBe(false);
+    expect(await readFile(join(P, 'share/ca.crt'))).toEqual(await readFile(join(certs, 'ca.crt')));
+    const env = await readFile(join(P, 'etc/agent-wbs.env'), 'utf8');
+    const head = git('rev-parse', '--short', 'HEAD');
+    expect(env).toContain(`AWBS_IMAGE_TAG=${head}`);
+    expect(env).toContain(`AWBS_PROD_HOME=${P}/etc`);
+    expect(env).toContain(`AWBS_SECRET_GID=${myGid}`);
+    expect(env).toContain('AWBS_WEB_PORT=8443');
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${head}`);
+    expect(existsSync(join(P, 'current/contracts.sha256'))).toBe(true);
+    expect(existsSync(join(P, 'current/deploy/compose.prod.yaml'))).toBe(true);
+    // 서비스 파일: Docker Desktop 판(docker.service 의존 없음), wait-docker 180, ExecStopPost 정리
+    const unit = await readFile(join(state, 'systemd/agent-wbs.service'), 'utf8');
+    expect(unit).toContain(`ExecStartPre=${prefix}/agent-wbs/bin/agent-wbs wait-docker 180`);
+    expect(unit).toContain(`ExecStopPost=${prefix}/agent-wbs/bin/agent-wbs after-start`);
+    expect(unit).toContain('RuntimeDirectory=agent-wbs');
+    expect(unit).not.toContain('docker.service');
+    expect(await readFile(join(state, 'systemd/agent-wbs-certcheck.timer'), 'utf8')).toContain('OnCalendar=daily');
+    const c = await calls(state);
+    expect(c).toContain('systemctl enable agent-wbs.service');
+    expect(c).toContain('systemctl enable --now agent-wbs-certcheck.timer');
+    expect(c).not.toMatch(/systemctl (start|restart) agent-wbs\.service/);
+    expect(c).toMatch(/docker build .*-t awbs-app:/);
+    expect(c).not.toMatch(/docker volume (rm|prune)|system prune/);
+    // 설치 기록(비밀값 없음)
+    const logs = await readdir(join(P, 'var/install-log'));
+    expect(logs.length).toBe(1);
+
+    const second = await install(state, prefix);
+    expect(second.code, second.out).toBe(0);
+    expect(second.out).toContain('완료: 바뀐 것 0 개');
+    expect(second.out).not.toContain('바꿈:');
+    // 두 번째는 다시 빌드하지 않는다
+    expect((await calls(state)).match(/docker build .*awbs-app/g)?.length).toBe(1);
+  });
+
+  test('계약이 바뀐 판은 --contract-change-checked 없이 멈추고, 붙이면 진행 → use로 되돌리기 → 제거', async () => {
+    const state = await newState('t17u');
+    const prefix = join(root, 'p17u');
+    const P = join(prefix, 'agent-wbs');
+    expect((await install(state, prefix)).code).toBe(0);
+    const v1 = git('rev-parse', '--short', 'HEAD');
+
+    // 문서만 바뀐 판: 계약 그대로 → 진행(서버가 꺼져 있어 자동 백업 불가 → --skip-backup 없으면 멈춤)
+    await writeFile(join(repo, 'docs/ops/w2-note.md'), '시험\n');
+    const v2 = commit('docs only');
+    const noBackup = await install(state, prefix);
+    expect(noBackup.code).toBe(3);
+    expect(noBackup.out).toContain('자동 백업');
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${v1}`);
+    const up2 = await install(state, prefix, ['--skip-backup']);
+    expect(up2.code, up2.out).toBe(0);
+    expect(up2.out).toContain('서버 계약 그대로');
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${v2}`);
+    expect(await readFile(join(P, 'etc/agent-wbs.env'), 'utf8')).toContain(`AWBS_IMAGE_TAG=${v2}`);
+
+    // 계약 파일이 바뀐 판
+    const api = join(repo, 'agent-wbs/contracts/openapi.json');
+    const spec = JSON.parse(await readFile(api, 'utf8')) as { info: Record<string, unknown> };
+    spec.info['x-w2-test'] = 'contract change';
+    await writeFile(api, JSON.stringify(spec, null, 2));
+    const v3 = commit('contract change');
+    const stopped = await install(state, prefix, ['--skip-backup']);
+    expect(stopped.code).toBe(3);
+    expect(stopped.out).toContain('서버 계약이 바뀌었습니다');
+    expect(stopped.out).toContain('--contract-change-checked');
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${v2}`);
+    expect(existsSync(join(P, 'releases', v3))).toBe(false);
+    const go = await install(state, prefix, ['--skip-backup', '--contract-change-checked']);
+    expect(go.code, go.out).toBe(0);
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${v3}`);
+
+    // 되돌리기: 서비스가 꺼져 있으면 reload하지 않는다. 켜져 있으면 reload.
+    const back = await awbs(state, prefix, ['use', v2]);
+    expect(back.code, back.out).toBe(0);
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${v2}`);
+    expect(await readFile(join(P, 'etc/agent-wbs.env'), 'utf8')).toContain(`AWBS_IMAGE_TAG=${v2}`);
+    expect(await calls(state)).not.toContain('systemctl reload agent-wbs.service');
+    await mkdir(join(state, 'active'), { recursive: true });
+    await writeFile(join(state, 'active/agent-wbs.service'), '');
+    const back2 = await awbs(state, prefix, ['use', v1]);
+    expect(back2.code, back2.out).toBe(0);
+    expect(await calls(state)).toContain('systemctl reload agent-wbs.service');
+    expect((await awbs(state, prefix, ['use', 'nosuch'])).code).not.toBe(0);
+    await rm(join(state, 'active/agent-wbs.service'));
+
+    // 제거: 프로그램만 내리고 etc/·var/는 남긴다. docker 볼륨 명령은 없다.
+    const un = await sh(join(P, 'bin/uninstall.sh'), [], baseEnv(state));
+    expect(un.code, un.out).toBe(0);
+    for (const gone of ['bin', 'releases', 'current', 'share']) expect(existsSync(join(P, gone))).toBe(false);
+    for (const kept of ['etc/agent-wbs.env', 'etc/secrets/secret-key', 'etc/tls/web.key', 'var/backups', 'var/install-log']) expect(existsSync(join(P, kept))).toBe(true);
+    expect(existsSync(join(state, 'systemd/agent-wbs.service'))).toBe(false);
+    expect(await calls(state)).not.toMatch(/docker volume|prune/);
+    expect(un.out).toContain('남김');
+
+    // 다시 설치하면 남은 etc/를 그대로 쓴다(비밀을 새로 만들지 않음)
+    const before = await readFile(join(P, 'etc/secrets/secret-key'));
+    const again = await install(state, prefix, ['--skip-backup']);
+    expect(again.code, again.out).toBe(0);
+    expect(await readFile(join(P, 'etc/secrets/secret-key'))).toEqual(before);
+
+    // --purge: 폴더 이름이 틀리면 아무것도 지우지 않는다. 맞으면 etc/var까지. 볼륨은 지우는 명령만 보여 준다.
+    const wrong = await sh(join(P, 'bin/uninstall.sh'), ['--purge'], baseEnv(state), 'no\n');
+    expect(wrong.code).toBe(1);
+    expect(existsSync(join(P, 'bin/agent-wbs'))).toBe(true);
+    const purge = await sh(join(P, 'bin/uninstall.sh'), ['--purge'], baseEnv(state), `${P}\n`);
+    expect(purge.code, purge.out).toBe(0);
+    expect(existsSync(P)).toBe(false);
+    expect(purge.out).toContain('docker volume rm awbs-prod-pgdata awbs-prod-data');
+    expect(await calls(state)).not.toMatch(/docker volume|prune/);
+  }, 120_000);
+
+  test('--dry-run과 --prepare는 서비스 파일을 설치하지 않는다', async () => {
+    const state = await newState('prep');
+    const prefix = join(root, 'pprep');
+    const dry = await install(state, prefix, ['--dry-run']);
+    expect(dry.code, dry.out).toBe(0);
+    expect(dry.out).toContain('dry-run');
+    expect(existsSync(prefix)).toBe(false);
+    const prep = await install(state, prefix, ['--prepare']);
+    expect(prep.code, prep.out).toBe(0);
+    expect(prep.out).toContain('systemd-analyze verify 통과');
+    expect(await readdir(join(state, 'systemd'))).toEqual([]);
+    expect(await calls(state)).not.toContain('systemctl enable');
+    const act = await install(state, prefix, ['--activate']);
+    expect(act.code, act.out).toBe(0);
+    expect(existsSync(join(state, 'systemd/agent-wbs.service'))).toBe(true);
+    expect(await calls(state)).toContain('systemctl enable agent-wbs.service');
+  });
+});
+
+describe('T-16 설치기 안전장치', () => {
+  test('비밀 하나가 빠진 가져오기는 멈추고 새 비밀을 만들지 않는다', async () => {
+    const state = await newState('t16');
+    const partial = join(root, 'old-partial');
+    await mkdir(join(partial, 'secrets'), { recursive: true });
+    await cp(join(oldSecrets, 'secrets/db-password'), join(partial, 'secrets/db-password'));
+    await cp(join(oldSecrets, 'secrets/secret-key'), join(partial, 'secrets/secret-key'));
+    const prefix = join(root, 'p16');
+    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
+    expect(r.code).toBe(3);
+    expect(r.out).toContain('가져올 비밀이 없습니다');
+    expect(r.out).toContain('아무것도 바꾸지 않았습니다');
+    expect(existsSync(prefix)).toBe(false);
+    expect(await readdir(join(partial, 'secrets'))).toHaveLength(2);
+    // 형식이 틀린 비밀(값은 출력하지 않음)
+    await writeFile(join(partial, 'secrets/db-app-password'), 'short\n');
+    const bad = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
+    expect(bad.code).toBe(3);
+    expect(bad.out).toContain('형식이 맞지 않습니다');
+    expect(bad.out).not.toContain('short');
+    expect(existsSync(prefix)).toBe(false);
+  });
+
+  test('Windows 드라이브(/mnt/c/…) prefix는 거부한다', async () => {
+    const state = await newState('drvfs');
+    const r = await install(state, '/mnt/c/awbs-W2-never');
+    expect(r.code).toBe(3);
+    expect(r.out).toContain('Windows 드라이브');
+    expect(existsSync('/mnt/c/awbs-W2-never')).toBe(false);
+  });
+
+  test('인증서 폴더가 틀리면(키 짝 불일치·다른 CA) 멈춘다', async () => {
+    const state = await newState('badtls');
+    const bad = join(root, 'certs-badkey');
+    makeCerts(bad, { BAD_KEY: 'api' });
+    const prefix = join(root, 'pbadtls');
+    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${bad}`, '--new-secrets'], baseEnv(state));
+    expect(r.code).toBe(3);
+    expect(r.out).toContain('키 짝 불일치: api');
+    expect(existsSync(prefix)).toBe(false);
+  });
+
+  test('시험 모드는 실제 홈의 인증서·운영 비밀 기본 경로를 쓰지 않는다', async () => {
+    const state = await newState('nodefault');
+    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${join(root, 'pnd')}`], baseEnv(state));
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('--tls-from');
+  });
+
+  test('커밋하지 않은 변경이 있으면 멈춘다', async () => {
+    const state = await newState('dirty');
+    await writeFile(join(repo, 'dirty.txt'), 'x');
+    const r = await install(state, join(root, 'pdirty'));
+    await rm(join(repo, 'dirty.txt'));
+    expect(r.code).toBe(3);
+    expect(r.out).toContain('커밋하지 않은 변경');
+  });
+});
+
+describe('서비스 시작·멈춤 래퍼(설계 3.2)', () => {
+  let state = '';
+  let prefix = '';
+  beforeAll(async () => {
+    state = await newState('wrap');
+    prefix = join(root, 'pwrap');
+    const r = await install(state, prefix, ['--new-secrets']);
+    expect(r.code, r.out).toBe(0);
+  });
+  const rt = async (marker: boolean) => {
+    const dir = await mkdtemp(join(root, 'rt-'));
+    if (marker) await writeFile(join(dir, 'up-attempted'), '');
+    return dir;
+  };
+
+  test('after-start: 표식이 있고 결과가 success가 아닐 때만 down', async () => {
+    const cases: [boolean, string, boolean][] = [[true, 'timeout', true], [true, 'exit-code', true], [true, 'signal', true], [true, 'success', false], [false, 'exit-code', false]];
+    for (const [marker, result, expectDown] of cases) {
+      await rm(join(state, 'calls'), { force: true });
+      const r = await awbs(state, prefix, ['after-start'], { RUNTIME_DIRECTORY: await rt(marker), SERVICE_RESULT: result });
+      expect(r.code, `${marker} ${result} ${r.out}`).toBe(0);
+      expect((await calls(state)).includes('down --timeout 30'), `${marker} ${result}`).toBe(expectDown);
+    }
+  });
+
+  test('after-start: docker가 응답하지 않으면 0이 아닌 코드와 「남았을 수 있음」', async () => {
+    const r = await awbs(state, prefix, ['after-start'], { RUNTIME_DIRECTORY: await rt(true), SERVICE_RESULT: 'timeout', FAKE_DOCKER_DOWN: '1' });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('남았을 수 있음');
+  });
+
+  test('start는 up 직전에 표식을 남기고, stop은 docker가 없거나 down이 실패하면 실패로 끝난다', async () => {
+    const dir = await rt(false);
+    const r = await awbs(state, prefix, ['start'], { RUNTIME_DIRECTORY: dir, FAKE_COMPOSE_FAIL: 'up' });
+    expect(r.code).not.toBe(0);
+    expect(existsSync(join(dir, 'up-attempted'))).toBe(true);
+    expect((await awbs(state, prefix, ['stop'], { FAKE_DOCKER_DOWN: '1' })).code).not.toBe(0);
+    expect((await awbs(state, prefix, ['stop'], { FAKE_COMPOSE_FAIL: 'down' })).code).not.toBe(0);
+    expect((await awbs(state, prefix, ['stop'])).code).toBe(0);
+  });
+
+  test('wait-docker: 응답하면 바로 통과, 끝까지 없으면 실패', async () => {
+    expect((await awbs(state, prefix, ['wait-docker', '5'])).code).toBe(0);
+    const t0 = Date.now();
+    const r = await awbs(state, prefix, ['wait-docker', '3'], { FAKE_DOCKER_DOWN: '1' });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('3초 안에 응답하지 않습니다');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(2_000);
+  });
+
+  test('preflight: 이미지 없음·권한 틀림·만료 인증서는 시작 거부', async () => {
+    const P = join(prefix, 'agent-wbs');
+    const tag = (await readFile(join(P, 'etc/agent-wbs.env'), 'utf8')).match(/AWBS_IMAGE_TAG=(.*)/)?.[1] ?? '';
+    const ok = await awbs(state, prefix, ['preflight']);
+    expect(ok.code, ok.out).toBe(0);
+    const images = await readFile(join(state, 'images'), 'utf8');
+    await writeFile(join(state, 'images'), images.split('\n').filter((l) => !l.startsWith(`awbs-web:${tag} `)).join('\n'));
+    const noImg = await awbs(state, prefix, ['preflight']);
+    expect(noImg.code).toBe(3);
+    expect(noImg.out).toContain(`이미지 없음: awbs-web:${tag}`);
+    await writeFile(join(state, 'images'), images);
+    await chmod(join(P, 'etc/tls/api.key'), 0o644);
+    const perm = await awbs(state, prefix, ['preflight']);
+    expect(perm.code).toBe(3);
+    expect(perm.out).toContain('주인·권한이 다름');
+    await chmod(join(P, 'etc/tls/api.key'), 0o640);
+  });
+});
+
+describe('T-19 만료 경고 · 갱신 거부(T-11 일부) · CA 교체 거부(T-12 일부)', () => {
+  const setup = async (name: string, certEnv: Record<string, string> = {}) => {
+    const state = await newState(name);
+    const prefix = join(root, `p-${name}`);
+    const dir = join(root, `certs-${name}`);
+    makeCerts(dir, certEnv);
+    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets'], baseEnv(state));
+    expect(r.code, r.out).toBe(0);
+    return { state, prefix, dir };
+  };
+
+  test('leaf보다 CA가 먼저 끝나면 CA 만료일 기준으로 경고', async () => {
+    const { state, prefix } = await setup('t19', { CA_DAYS: '20', LEAF_DAYS: '397' });
+    const r = await awbs(state, prefix, ['certcheck']);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/가장 먼저 끝나는 것: ca\.crt .*\((19|20)일 남음\)/);
+    expect(r.out).toContain('경고: CA가');
+    // 서버 인증서가 먼저 끝나는 경우
+    const leaf = await setup('t19leaf', { CA_DAYS: '3650', LEAF_DAYS: '10' });
+    const r2 = await awbs(leaf.state, leaf.prefix, ['certcheck']);
+    expect(r2.code).toBe(1);
+    expect(r2.out).toContain('경고: 서버 인증서가');
+    // 정상
+    const good = await setup('t19ok');
+    const r3 = await awbs(good.state, good.prefix, ['certcheck']);
+    expect(r3.code, r3.out).toBe(0);
+    expect(r3.out).toContain('정상');
+  });
+
+  test('renew-cert: 잘못된 키·다른 CA·CA 남은 기간 300일 미만은 교체 전에 거부, 옛 파일 그대로', async () => {
+    const { state, prefix, dir } = await setup('renew');
+    const P = join(prefix, 'agent-wbs');
+    const before = await readFile(join(P, 'etc/tls/web.crt'));
+    const badKey = join(root, 'renew-badkey');
+    makeCerts(badKey, { CA_DIR: dir, BAD_KEY: 'web' });
+    const r1 = await awbs(state, prefix, ['renew-cert', badKey]);
+    expect(r1.code).not.toBe(0);
+    expect(r1.out).toContain('키 짝 불일치: web');
+    const otherCa = join(root, 'renew-otherca');
+    makeCerts(otherCa);
+    const r2 = await awbs(state, prefix, ['renew-cert', otherCa]);
+    expect(r2.code).not.toBe(0);
+    expect(r2.out).toContain('replace-ca');
+    await rm(join(otherCa, 'ca.crt'));
+    const r2b = await awbs(state, prefix, ['renew-cert', otherCa]);
+    expect(r2b.code).not.toBe(0);
+    expect(r2b.out).toContain('CA 검증 실패');
+    expect(await readFile(join(P, 'etc/tls/web.crt'))).toEqual(before);
+    expect(existsSync(join(P, 'var/tls-old'))).toBe(false);
+
+    // 짧은 CA로 설치된 곳의 갱신은 CA 교체를 안내하고 멈춘다
+    const short = await setup('renewshort', { CA_DAYS: '200', LEAF_DAYS: '397' });
+    const fresh = join(root, 'renewshort-new');
+    makeCerts(fresh, { CA_DIR: short.dir });
+    const r3 = await awbs(short.state, short.prefix, ['renew-cert', fresh]);
+    expect(r3.code).not.toBe(0);
+    expect(r3.out).toContain('CA 교체');
+
+    // 올바른 갱신(서비스 꺼짐): 교체·보관, 권한 그대로
+    const good = join(root, 'renew-good');
+    makeCerts(good, { CA_DIR: dir });
+    const r4 = await awbs(state, prefix, ['renew-cert', good]);
+    expect(r4.code, r4.out).toBe(0);
+    expect(await readFile(join(P, 'etc/tls/web.crt'))).toEqual(await readFile(join(good, 'web.crt')));
+    expect(await mode(join(P, 'etc/tls/web.key'))).toBe('640');
+    const old = await readdir(join(P, 'var/tls-old'));
+    expect(old).toHaveLength(1);
+    expect(await readFile(join(P, 'var/tls-old', old[0] ?? '', 'web.crt'))).toEqual(before);
+    expect(existsSync(join(P, 'var/tls-old', old[0] ?? '', 'ca-offline'))).toBe(false);
+  });
+
+  test('replace-ca: 지문이 틀리거나 옛 CA로 만든 인증서면 거부', async () => {
+    const { state, prefix, dir } = await setup('replace');
+    const P = join(prefix, 'agent-wbs');
+    const thumb = (f: string) => execFileSync('openssl', ['x509', '-in', f, '-noout', '-fingerprint', '-sha1']).toString().split('=')[1]?.replace(/[:\s]/g, '') ?? '';
+    const next = join(root, 'replace-next');
+    makeCerts(next);
+    const oldT = thumb(join(dir, 'ca.crt'));
+    const newT = thumb(join(next, 'ca.crt'));
+    const before = await readFile(join(P, 'share/ca.crt'));
+    expect((await awbs(state, prefix, ['replace-ca', next, '--new-thumbprint', newT, '--old-thumbprint', newT])).out).toContain('--old-thumbprint');
+    expect((await awbs(state, prefix, ['replace-ca', next, '--new-thumbprint', oldT, '--old-thumbprint', oldT])).out).toContain('--new-thumbprint');
+    // 새 CA 폴더에 옛 CA로 서명한 leaf가 섞임
+    const mixed = join(root, 'replace-mixed');
+    await cp(next, mixed, { recursive: true });
+    for (const f of ['web.crt', 'web.key']) await cp(join(dir, f), join(mixed, f));
+    const r = await awbs(state, prefix, ['replace-ca', mixed, '--new-thumbprint', newT, '--old-thumbprint', oldT]);
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('CA 검증 실패: web.crt');
+    expect(await readFile(join(P, 'share/ca.crt'))).toEqual(before);
+    // 올바른 교체(서비스 꺼짐): etc/tls/ca.crt·share/ca.crt가 함께 바뀐다
+    const ok = await awbs(state, prefix, ['replace-ca', next, '--new-thumbprint', newT.toLowerCase(), '--old-thumbprint', oldT]);
+    expect(ok.code, ok.out).toBe(0);
+    expect(await readFile(join(P, 'share/ca.crt'))).toEqual(await readFile(join(next, 'ca.crt')));
+    expect(await readFile(join(P, 'etc/tls/ca.crt'))).toEqual(await readFile(join(next, 'ca.crt')));
+    expect((await lstat(join(P, 'share/ca.crt'))).mode & 0o777).toBe(0o644);
+  });
+});

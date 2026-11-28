@@ -1,0 +1,8 @@
+# Agent WBS 인증서 만료 확인. agent-wbs-certcheck.timer가 매일 부른다. install.sh가 만든다.
+# 30일 아래로 남으면 경고를 남기고 실패로 끝난다(systemctl status·journalctl -u agent-wbs-certcheck 에 보인다). 설계 5.9
+[Unit]
+Description=Agent WBS certificate expiry check
+
+[Service]
+Type=oneshot
+ExecStart=@PREFIX@/agent-wbs/bin/agent-wbs certcheck

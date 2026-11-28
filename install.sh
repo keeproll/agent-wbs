@@ -1,0 +1,444 @@
+#!/usr/bin/env bash
+# Agent WBS 설치·업그레이드(설계 docs/ops/install-and-tls-design.md 2.6). 저장소 맨 위 폴더에서:
+#   sudo bash install.sh --prefix=/opt              처음 설치·다시 설치·업그레이드(같은 명령)
+#   sudo bash install.sh --prefix=/opt --dry-run    점검과 「무엇을 할지」만 보여 준다. 아무것도 바꾸지 않는다
+#   sudo bash install.sh --prefix=/opt --prepare    이행 준비(6.1 3단계): 서비스 파일은 검증만, 설치·enable 하지 않음
+#   sudo bash install.sh --prefix=/opt --activate   이행 전환(6.1 7단계): 서비스 파일 설치·enable(옛 서버가 멈춰 있어야 함)
+#
+# 그 밖의 옵션
+#   --tls-from=<폴더>          인증서 폴더(기본 /home/<sudo 사용자>/awbs-tls). ca.crt, web·api·db 의 .crt/.key. ca-offline/은 복사하지 않는다
+#   --import-secrets=<폴더>    옛 운영 비밀 폴더(기본: /home/<sudo 사용자>/.agentwbs/prod 가 있으면 그것). <폴더>/secrets/ 의 세 파일을 「복사」만 한다
+#   --new-secrets             옛 폴더가 있어도 가져오지 않고 새 비밀을 만든다(처음 쓰는 PC에서만)
+#   --contract-change-checked 서버 계약이 바뀐 업그레이드를 operations §4.4 절차를 끝낸 뒤 진행할 때
+#   --skip-backup             서버가 꺼져 있어 업그레이드 전 자동 백업을 할 수 없을 때(owner 판단)
+#   --only=server             서버만(지금 판은 server만 있다. Runner(--only=runner)는 W3에서 붙는다)
+#   --web-port=<포트>          기본 8443(O-1)
+#   --stack=<이름>             compose project 이름. 기본 awbs-prod(바꾸지 않는다. 시험·리허설 전용)
+#   --image-tag=<꼬리표>        이미 있는 이미지를 쓰고 빌드하지 않는다(판 이름도 이 꼬리표)
+#
+# 규칙(설계 2.6 공통 원칙)
+#   - etc/ 아래 파일은 없을 때만 만든다. 비밀 값은 읽어 보이지 않고 권한·형식만 확인한다.
+#   - 같은 커밋으로 두 번 실행하면 두 번째는 바뀌는 것이 없다.
+#   - 점검이 하나라도 실패하면 아무것도 바꾸지 않는다.
+#   - 새 판은 releases/<꼬리표>.tmp 에 다 만든 뒤 이름을 바꾸고, current 링크는 mv -T 로 한 번에 바꾼다.
+#   - docker 볼륨은 만들거나 지우지 않는다. docker volume prune·system prune은 쓰지 않는다.
+#
+# 시험 전용 환경 변수(운영에서 쓰지 않는다): AWBS_TEST_OWNER, AWBS_TEST_SECRET_GROUP, AWBS_TEST_SYSTEMD_DIR
+#   하나라도 있으면 「시험 모드」: root가 아니어도 되고, 주인 이름만 그 값으로 바꾼다. 비밀·인증서 폴더는 명령 인자로만 받는다.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+kit="$repo/agent-wbs/deploy/install"
+
+prefix=/opt mode=install dry_run=0 tls_from="" import_dir="" new_secrets=0 contract_ok=0 skip_backup=0
+only=server web_port=8443 stack=awbs-prod image_tag=""
+for arg in "$@"; do
+  case "$arg" in
+    --prefix=*) prefix="${arg#*=}" ;;
+    --dry-run) dry_run=1 ;;
+    --prepare) mode=prepare ;;
+    --activate) mode=activate ;;
+    --tls-from=*) tls_from="${arg#*=}" ;;
+    --import-secrets=*) import_dir="${arg#*=}" ;;
+    --new-secrets) new_secrets=1 ;;
+    --contract-change-checked) contract_ok=1 ;;
+    --skip-backup) skip_backup=1 ;;
+    --only=*) only="${arg#*=}" ;;
+    --web-port=*) web_port="${arg#*=}" ;;
+    --stack=*) stack="${arg#*=}" ;;
+    --image-tag=*) image_tag="${arg#*=}" ;;
+    -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "알 수 없는 옵션: $arg (--help)" >&2; exit 2 ;;
+  esac
+done
+
+say() { printf '%s\n' "$*"; }
+die() { printf '실패: %s\n' "$*" >&2; exit "${2:-1}"; }
+changes=0
+changed() { changes=$((changes + 1)); say "  바꿈: $*"; }
+kept() { say "  그대로: $*"; }
+
+test_mode=0
+[[ -n "${AWBS_TEST_OWNER:-}${AWBS_TEST_SECRET_GROUP:-}${AWBS_TEST_SYSTEMD_DIR:-}" ]] && test_mode=1
+OWNER="${AWBS_TEST_OWNER:-root}"
+SECRET_GROUP="${AWBS_TEST_SECRET_GROUP:-awbs-secret}"
+SYSTEMD_DIR="${AWBS_TEST_SYSTEMD_DIR:-/etc/systemd/system}"
+OWNER_GROUP="$(id -gn "$OWNER")"
+((test_mode)) && say "※ 시험 모드(AWBS_TEST_*): 주인 $OWNER, 비밀 그룹 $SECRET_GROUP, 서비스 파일 폴더 $SYSTEMD_DIR"
+
+[[ "$only" == server ]] || die "--only=$only 는 아직 없습니다. 지금 판은 서버(--only=server)만 설치합니다(Runner는 W3)." 2
+[[ "$web_port" =~ ^[0-9]{2,5}$ ]] || die "--web-port 형식: $web_port" 2
+[[ "$stack" =~ ^[a-z0-9][a-z0-9_-]{0,40}$ ]] || die "--stack 형식: $stack" 2
+if ((test_mode == 0)); then
+  [[ $EUID == 0 ]] || die "sudo로 실행하세요: sudo bash install.sh --prefix=$prefix" 2
+fi
+
+# 빌드·git은 저장소 주인(sudo를 부른 사람)으로 한다. 왜: root로 git을 돌리면 dubious ownership으로 거부되고, 우회 설정을 root에 넣지 않는다.
+if [[ $EUID == 0 ]]; then
+  build_user="${SUDO_USER:-}"
+  [[ -n "$build_user" && "$build_user" != root ]] || die "sudo로 실행해야 합니다(root 셸에서 직접 실행하면 빌드할 사용자를 알 수 없음)." 2
+  as_user() { runuser -u "$build_user" -- "$@"; }
+else
+  build_user="$(id -un)"
+  as_user() { "$@"; }
+fi
+user_home="$(getent passwd "$build_user" | cut -d: -f6)"
+
+# 시험 모드에서는 기본 경로(실제 홈의 인증서·운영 비밀)를 절대 쓰지 않는다. 왜: 시험이 운영 비밀을 읽거나 복사하면 안 된다.
+if ((test_mode)); then
+  [[ -n "$tls_from" ]] || die "시험 모드는 --tls-from을 직접 정해야 합니다." 2
+  [[ -n "$import_dir" || $new_secrets == 1 ]] || die "시험 모드는 --import-secrets 또는 --new-secrets를 직접 정해야 합니다." 2
+fi
+tls_from="${tls_from:-$user_home/awbs-tls}"
+if [[ -z "$import_dir" && $new_secrets == 0 && -d "$user_home/.agentwbs/prod" ]]; then import_dir="$user_home/.agentwbs/prod"; fi
+
+P="$prefix/agent-wbs"
+ENV_FILE="$P/etc/agent-wbs.env"
+run_log="$(mktemp)"
+exec > >(tee -a "$run_log") 2>&1
+finish_log() {
+  if [[ -d "$P/var" && $dry_run == 0 ]]; then
+    mkdir -p "$P/var/install-log" && chmod 0700 "$P/var/install-log"
+    cp "$run_log" "$P/var/install-log/$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
+  fi
+  rm -f "$run_log"
+}
+trap finish_log EXIT
+
+say "Agent WBS 설치: prefix=$prefix 방식=$mode$([[ $dry_run == 1 ]] && echo ' (dry-run)') 저장소=$repo"
+
+# ================= 1. 점검(아무것도 바꾸지 않는다) =================
+fails=()
+fail() { fails+=("$*"); say "  FAIL $*"; }
+ok() { say "  OK   $*"; }
+
+say "1. 점검"
+# prefix 위치. 리눅스 권한(0600·0640)을 지키지 못하는 곳(Windows 드라이브 등)은 거부한다(설계 2.2).
+case "$prefix" in
+  /*) ;;
+  *) fail "prefix는 절대 경로여야 합니다: $prefix" ;;
+esac
+if [[ "$prefix" == *"/../"* || "$prefix" == *"/.." || "$prefix" == *"/./"* || "$prefix" == */ && "$prefix" != / ]]; then
+  fail "prefix에 ..·.·끝의 / 를 쓰지 마세요: $prefix"
+fi
+if [[ "$prefix" =~ ^/mnt/[A-Za-z](/|$) ]]; then
+  fail "prefix가 Windows 드라이브(/mnt/<드라이브>)입니다. 리눅스 권한이 지켜지지 않아 비밀 파일을 둘 수 없습니다: $prefix"
+else
+  probe="$prefix"; while [[ ! -e "$probe" ]]; do probe="$(dirname "$probe")"; done
+  fstype="$(findmnt -n -o FSTYPE -T "$probe" 2>/dev/null || echo unknown)"
+  case "$fstype" in
+    9p|v9fs|drvfs|fuseblk|vfat|exfat|msdos|ntfs|ntfs3|cifs|smb3|smbfs) fail "prefix의 파일시스템($fstype)은 리눅스 권한을 지키지 못합니다: $prefix" ;;
+    *) ok "prefix 위치 $prefix (파일시스템 $fstype)" ;;
+  esac
+fi
+[[ -d /run/systemd/system ]] && command -v systemctl >/dev/null && ok "systemd" || fail "systemd가 없습니다(/run/systemd/system)"
+if command -v docker >/dev/null && timeout 20 docker info >/dev/null 2>&1; then
+  ok "docker 응답"
+  cv="$(docker compose version --short 2>/dev/null || true)"
+  [[ "${cv%%.*}" =~ ^[0-9]+$ && "${cv%%.*}" -ge 2 ]] && ok "docker compose $cv" || fail "docker compose v2 이상이 필요합니다(지금: ${cv:-없음})"
+else
+  fail "docker가 응답하지 않습니다(Docker Desktop이 켜져 있는지 확인)"
+fi
+command -v openssl >/dev/null || fail "openssl이 없습니다"
+
+# 저장소: 커밋하지 않은 변경이 있으면 멈춘다. 왜: 판 이름(커밋)과 내용이 달라지면 되돌릴 때 어느 코드인지 알 수 없다.
+commit="" commit_full=""
+if dirty="$(as_user git -C "$repo" status --porcelain 2>/dev/null)"; then
+  [[ -z "$dirty" ]] && ok "저장소에 커밋하지 않은 변경 없음" || fail "저장소에 커밋하지 않은 변경이 있습니다(git status). 커밋한 뒤 다시 실행하세요."
+  commit="$(as_user git -C "$repo" rev-parse --short HEAD)"
+  commit_full="$(as_user git -C "$repo" rev-parse HEAD)"
+else
+  fail "git 저장소를 읽을 수 없습니다: $repo"
+fi
+tag="${image_tag:-$commit}"
+[[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || fail "꼬리표 형식이 잘못되었습니다: $tag"
+if [[ -n "$image_tag" ]]; then
+  for k in app web; do docker image inspect "awbs-$k:$image_tag" >/dev/null 2>&1 && ok "이미지 awbs-$k:$image_tag 있음" || fail "--image-tag 이미지가 없습니다: awbs-$k:$image_tag"; done
+fi
+
+installed=0; [[ -e "$ENV_FILE" ]] && installed=1
+current_rel=""; [[ -L "$P/current" ]] && current_rel="$(basename "$(readlink "$P/current")")"
+upgrade=0; ((installed)) && [[ -n "$current_rel" && "$current_rel" != "$tag" ]] && upgrade=1
+say "  상태: $( ((installed)) && echo "이미 설치됨(지금 판 ${current_rel:-없음})" || echo '처음 설치')$( ((upgrade)) && echo " → 업그레이드 $tag")"
+
+# 비밀: 이미 있으면 그대로. 없으면 가져오기(세 파일 모두, 형식 맞아야 함) 또는 새로 만들기.
+secret_files=(db-password db-app-password secret-key)
+secret_ok() { # $1 파일, $2 종류 → 값은 출력하지 않고 길이·문자 종류만 본다
+  local v; v="$(cat "$1")"
+  case "$2" in
+    secret-key) [[ "$v" =~ ^[0-9a-fA-F]{64}$ ]] ;;
+    *) [[ "$v" =~ ^[A-Za-z0-9]{48}$ ]] ;;
+  esac
+}
+have_secrets=0 n=0
+for f in "${secret_files[@]}"; do [[ -e "$P/etc/secrets/$f" ]] && n=$((n + 1)); done
+if ((n == 3)); then have_secrets=1; ok "비밀 3개 이미 있음(그대로 둠)"
+elif ((n > 0)); then fail "etc/secrets에 비밀이 일부만 있습니다($n/3). 손으로 확인하세요(새로 만들어 채우지 않음)."
+elif [[ -n "$import_dir" ]]; then
+  bad=0
+  for f in "${secret_files[@]}"; do
+    s="$import_dir/secrets/$f"
+    if [[ ! -r "$s" ]]; then fail "가져올 비밀이 없습니다: $s (새로 만들어 채우지 않고 멈춤)"; bad=1
+    elif ! secret_ok "$s" "$f"; then fail "가져올 비밀의 형식이 맞지 않습니다: $s (값은 보이지 않음)"; bad=1; fi
+  done
+  ((bad)) || ok "가져올 비밀 3개 확인($import_dir/secrets, 형식만 봄)"
+else
+  ok "비밀 3개를 새로 만듦(가져올 옛 폴더 없음)"
+fi
+
+have_tls=0 n=0
+tls_files=(ca.crt web.crt web.key api.crt api.key db.crt db.key)
+for f in "${tls_files[@]}"; do [[ -e "$P/etc/tls/$f" ]] && n=$((n + 1)); done
+if ((n == 7)); then have_tls=1; ok "인증서 7개 이미 있음(그대로 둠)"
+elif ((n > 0)); then fail "etc/tls에 인증서가 일부만 있습니다($n/7)."
+else
+  for f in "${tls_files[@]}"; do [[ -r "$tls_from/$f" ]] || fail "인증서 파일이 없습니다: $tls_from/$f (owner-cert.md 2단계)"; done
+  if out="$(bash "$kit/agent-wbs" check-tls-dir "$tls_from" 2>&1)"; then ok "인증서 폴더 $tls_from: CA 검증·키 짝·SAN·기간"
+  else fail "인증서 폴더 점검 실패: $tls_from"; printf '%s\n' "$out" | sed 's/^/       /'; fi
+fi
+
+if getent group "$SECRET_GROUP" >/dev/null; then ok "그룹 $SECRET_GROUP 있음"
+elif ((test_mode)); then fail "시험 모드 그룹이 없습니다: $SECRET_GROUP"
+else command -v groupadd >/dev/null && ok "그룹 $SECRET_GROUP 을 만듦" || fail "groupadd가 없습니다"; fi
+
+# 같은 이름의 컨테이너가 이 prefix가 아닌 compose(옛 운영)로 떠 있는가
+foreign=""
+if command -v docker >/dev/null; then
+  foreign="$(docker ps -a --filter "label=com.docker.compose.project=$stack" --format '{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null | grep -v "^$P/" | sort -u | head -n1 || true)"
+fi
+if [[ -n "$foreign" ]]; then
+  if [[ "$mode" == prepare ]]; then ok "옛 $stack 구성이 떠 있음(준비 단계라 그대로 둠): $foreign"
+  else fail "$stack 이름의 컨테이너가 다른 compose 파일($foreign)로 있습니다. 옛 서버를 먼저 down(볼륨 남김)하세요(설계 6.1 6단계)."; fi
+fi
+if ((installed == 0)) && [[ "$mode" != prepare ]]; then
+  if (exec 3<>"/dev/tcp/127.0.0.1/$web_port") 2>/dev/null; then fail "포트 $web_port 를 이미 누가 쓰고 있습니다"; else ok "포트 $web_port 비어 있음"; fi
+fi
+
+# 서버 계약 변경 감지(업그레이드). 새 판의 계약 파일 지문이 지금 판과 다르면 멈춘다(operations §4.4).
+contracts_of_head() {
+  local tmp; tmp="$(mktemp -d)"
+  as_user git -C "$repo" archive HEAD agent-wbs/contracts | tar -x -C "$tmp"
+  (cd "$tmp/agent-wbs/contracts" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+  rm -rf "$tmp"
+}
+if ((upgrade)) && [[ -n "$commit" ]]; then
+  if [[ -r "$P/current/contracts.sha256" ]] && cmp -s <(contracts_of_head) "$P/current/contracts.sha256"; then
+    ok "서버 계약 그대로(contracts.sha256 같음)"
+  elif ((contract_ok)); then
+    ok "서버 계약이 바뀜 — --contract-change-checked 로 진행(owner가 operations §4.4 절차를 끝냄)"
+  else
+    fail "서버 계약이 바뀌었습니다($current_rel → $tag). operations §4.4(옛 job 정리) 절차를 끝낸 뒤 --contract-change-checked 를 붙여 다시 실행하세요."
+  fi
+  if ((skip_backup == 0)); then
+    [[ "$(docker inspect -f '{{.State.Running}}' "$stack-postgres" 2>/dev/null)" == true ]] && ok "업그레이드 전 백업 가능(DB 켜져 있음)" ||
+      fail "업그레이드 전 자동 백업을 하려면 서버가 켜져 있어야 합니다. 켜거나, owner 판단으로 --skip-backup 을 붙이세요."
+  fi
+fi
+
+if ((${#fails[@]})); then
+  say ""
+  say "점검 실패 ${#fails[@]}건. 아무것도 바꾸지 않았습니다."
+  exit 3
+fi
+
+say ""
+say "할 일:"
+((installed)) || say "  - $P 폴더 만들기, 그룹 $SECRET_GROUP, etc/(비밀 $([[ -n "$import_dir" ]] && echo "가져오기: $import_dir/secrets" || echo '새로 만들기'), 인증서 복사: $tls_from)"
+say "  - 이미지 awbs-app:$tag·awbs-web:$tag $([[ -n "$image_tag" ]] && echo '(이미 있음, 빌드 안 함)' || echo '(없으면 빌드)')"
+say "  - releases/$tag, current → $tag$( ((upgrade)) && echo " (업그레이드 전 백업 $([[ $skip_backup == 1 ]] && echo '건너뜀' || echo '함'))")"
+case "$mode" in
+  prepare) say "  - 서비스 파일은 검증만(systemd-analyze verify), 설치·enable 안 함" ;;
+  *) say "  - 서비스 파일 설치($SYSTEMD_DIR/agent-wbs.service, agent-wbs-certcheck.{service,timer}) → daemon-reload → enable(시작은 안 함)" ;;
+esac
+if ((dry_run)); then say ""; say "dry-run: 여기서 멈춥니다(바뀐 것 0)."; exit 0; fi
+
+# ================= 2. 변경 =================
+say ""
+say "2. 그룹·폴더"
+if ! getent group "$SECRET_GROUP" >/dev/null; then groupadd --system "$SECRET_GROUP"; changed "그룹 $SECRET_GROUP"; fi
+gid="$(getent group "$SECRET_GROUP" | cut -d: -f3)"
+mkdir_mode() { # $1 경로 $2 주인:그룹 $3 권한
+  if [[ ! -d "$1" ]]; then install -d -o "${2%%:*}" -g "${2##*:}" -m "$3" "$1"; changed "폴더 $1"; return; fi
+  local want="${2%%:*} ${2##*:} $3" got; got="$(stat -c '%U %G %a' "$1")"
+  [[ "$got" == "$want" ]] || { chown "$2" "$1"; chmod "$3" "$1"; changed "폴더 권한 $1 ($got → $want)"; }
+}
+[[ -d "$prefix" ]] || { install -d -m 0755 "$prefix"; changed "폴더 $prefix"; }
+mkdir_mode "$P" "$OWNER:$OWNER_GROUP" 755
+for d in bin share releases etc; do mkdir_mode "$P/$d" "$OWNER:$OWNER_GROUP" 755; done
+mkdir_mode "$P/var" "$OWNER:$OWNER_GROUP" 700
+mkdir_mode "$P/var/backups" "$OWNER:$OWNER_GROUP" 700
+mkdir_mode "$P/etc/secrets" "$OWNER:$SECRET_GROUP" 750
+mkdir_mode "$P/etc/tls" "$OWNER:$SECRET_GROUP" 750
+
+say "3. 비밀(etc/secrets) — 있으면 덮어쓰지 않는다"
+put_file() { # $1 원본 $2 대상 $3 그룹 $4 권한. 임시 파일 → mv(이미 있으면 거부)
+  install -o "$OWNER" -g "$3" -m "$4" "$1" "$2.new.$$"
+  mv -n "$2.new.$$" "$2"; [[ ! -e "$2.new.$$" ]] || { rm -f "$2.new.$$"; die "이미 생긴 파일이 있어 멈춤: $2"; }
+}
+if ((have_secrets)); then
+  for f in "${secret_files[@]}"; do kept "etc/secrets/$f (값은 보지 않음)"; done
+elif [[ -n "$import_dir" ]]; then
+  for f in "${secret_files[@]}"; do
+    put_file "$import_dir/secrets/$f" "$P/etc/secrets/$f" "$SECRET_GROUP" 0640
+    cmp -s "$import_dir/secrets/$f" "$P/etc/secrets/$f" || die "복사한 비밀이 원본과 다릅니다: $f"
+    changed "etc/secrets/$f ← 옛 파일 복사(원본과 같음, 옛 파일은 그대로 둠)"
+  done
+else
+  gen="$(mktemp -d)"
+  od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$gen/db-password"
+  od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > "$gen/db-app-password"
+  od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$gen/secret-key"
+  for f in "${secret_files[@]}"; do echo >> "$gen/$f"; put_file "$gen/$f" "$P/etc/secrets/$f" "$SECRET_GROUP" 0640; changed "etc/secrets/$f (새로 만듦)"; done
+  rm -rf "$gen"
+  say "  주의: etc/secrets/secret-key를 잃으면 DB에 암호화한 토큰을 다시 열 수 없습니다. 따로 한 벌 보관하세요(operations §3.2)."
+fi
+
+say "4. 인증서(etc/tls, share/ca.crt) — 있으면 덮어쓰지 않는다. CA 키는 복사하지 않는다"
+if ((have_tls)); then
+  for f in "${tls_files[@]}"; do kept "etc/tls/$f"; done
+else
+  for f in "${tls_files[@]}"; do
+    m=0644; [[ "$f" == *.key ]] && m=0640
+    put_file "$tls_from/$f" "$P/etc/tls/$f" "$SECRET_GROUP" "$m"; changed "etc/tls/$f"
+  done
+fi
+if [[ -e "$P/share/ca.crt" ]] && cmp -s "$P/share/ca.crt" "$P/etc/tls/ca.crt"; then kept "share/ca.crt"
+else
+  install -o "$OWNER" -g "$OWNER_GROUP" -m 0644 "$P/etc/tls/ca.crt" "$P/share/.ca.crt.new" && mv -f "$P/share/.ca.crt.new" "$P/share/ca.crt"
+  changed "share/ca.crt(공개 CA 사본, 사람 계정의 curl 확인용)"
+fi
+
+say "5. 설정(etc/agent-wbs.env)"
+if [[ ! -e "$ENV_FILE" ]]; then
+  t="$(mktemp)"
+  cat > "$t" <<EOF
+# Agent WBS 서버 설정(비밀 아님). install.sh가 처음 한 번 만들었다. 다시 설치해도 덮어쓰지 않는다.
+# 바꾸는 명령: agent-wbs use <꼬리표>(AWBS_IMAGE_TAG). compose 입력 인터페이스: docs/ops/server-tls-interface.md
+AWBS_STACK=$stack
+AWBS_IMAGE_TAG=$tag
+AWBS_WEB_PORT=$web_port
+AWBS_PROD_HOME=$P/etc
+AWBS_SECRET_GID=$gid
+AWBS_DB_NAME=awbs
+EOF
+  install -o "$OWNER" -g "$OWNER_GROUP" -m 0644 "$t" "$ENV_FILE"; rm -f "$t"
+  changed "etc/agent-wbs.env"
+else
+  kept "etc/agent-wbs.env"
+  grep -qx "AWBS_SECRET_GID=$gid" "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_SECRET_GID가 그룹 $SECRET_GROUP($gid)과 다릅니다. 손으로 확인하세요."
+  grep -qx "AWBS_STACK=$stack" "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_STACK이 --stack=$stack 과 다릅니다."
+fi
+
+say "6. 이미지"
+if [[ -n "$image_tag" ]]; then kept "이미지 awbs-app:$tag·awbs-web:$tag (--image-tag)"
+elif [[ "$(docker image inspect -f '{{index .Config.Labels "org.agentwbs.commit"}}' "awbs-app:$tag" 2>/dev/null)" == "$commit_full" &&
+        "$(docker image inspect -f '{{index .Config.Labels "org.agentwbs.commit"}}' "awbs-web:$tag" 2>/dev/null)" == "$commit_full" ]]; then
+  kept "이미지 awbs-app:$tag·awbs-web:$tag (이 커밋으로 이미 만듦)"
+else
+  say "  빌드(사용자 $build_user): bash agent-wbs/deploy/build.sh"
+  built="$(as_user bash "$repo/agent-wbs/deploy/build.sh" | tail -n1)"
+  [[ "$built" == "$tag" ]] || die "빌드 결과 꼬리표($built)가 기대($tag)와 다릅니다."
+  changed "이미지 awbs-app:$tag·awbs-web:$tag (빌드)"
+fi
+
+say "7. 판(releases/$tag)"
+make_release() { # $1 만들 폴더
+  local out="$1" tmp; tmp="$(mktemp -d)"
+  as_user git -C "$repo" archive HEAD agent-wbs/deploy agent-wbs/contracts docs/ops | tar -x -C "$tmp"
+  mkdir -p "$out/docs"
+  cp -a "$tmp/agent-wbs/deploy" "$out/deploy"
+  cp -a "$tmp/docs/ops" "$out/docs/ops"
+  (cd "$tmp/agent-wbs/contracts" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$out/contracts.sha256"
+  printf 'commit=%s\nimage_tag=%s\n' "$commit_full" "$tag" > "$out/RELEASE"
+  rm -rf "$tmp"
+  (cd "$out" && find . -type f ! -name MANIFEST.sha256 -print0 | sort -z | xargs -0 sha256sum) > "$out/MANIFEST.sha256"
+  chown -R "$OWNER:$OWNER_GROUP" "$out"
+  find "$out" -type d -exec chmod 0755 {} + ; find "$out" -type f -exec chmod go+r,go-w,u+r {} +
+}
+rel="$P/releases/$tag"
+if [[ -d "$rel" ]]; then
+  check="$(mktemp -d)"; make_release "$check/r"
+  if cmp -s "$check/r/MANIFEST.sha256" "$rel/MANIFEST.sha256" && (cd "$rel" && sha256sum --check --quiet MANIFEST.sha256); then
+    kept "releases/$tag (내용 지문 같음)"; rm -rf "$check"
+  else
+    rm -rf "$check"; die "releases/$tag 가 이미 있는데 내용이 다릅니다. 손으로 확인하세요(지우지 않음)."
+  fi
+else
+  rm -rf "$rel.tmp"; make_release "$rel.tmp"; mv -T "$rel.tmp" "$rel"; changed "releases/$tag"
+fi
+
+if ((upgrade)); then
+  say "8. 업그레이드 전 백업"
+  if ((skip_backup)); then say "  건너뜀(--skip-backup)"
+  else AWBS_ROOT="$P" bash "$P/bin/agent-wbs" backup || die "백업 실패. 업그레이드를 멈춥니다(current는 그대로 $current_rel)."; fi
+fi
+
+say "9. 관리 명령(bin/)"
+for f in agent-wbs uninstall.sh; do
+  if [[ -e "$P/bin/$f" ]] && cmp -s "$rel/deploy/install/$f" "$P/bin/$f"; then kept "bin/$f"
+  else install -o "$OWNER" -g "$OWNER_GROUP" -m 0755 "$rel/deploy/install/$f" "$P/bin/.$f.new" && mv -f "$P/bin/.$f.new" "$P/bin/$f"; changed "bin/$f"; fi
+done
+
+say "10. 지금 판(current)"
+if [[ "$current_rel" == "$tag" ]]; then kept "current → releases/$tag"
+elif [[ "$mode" == prepare && -n "$current_rel" ]]; then say "  준비 단계: current는 그대로($current_rel)"
+else ln -sfn "releases/$tag" "$P/current.tmp" && mv -T "$P/current.tmp" "$P/current"; changed "current → releases/$tag (전: ${current_rel:-없음})"; fi
+if grep -qx "AWBS_IMAGE_TAG=$tag" "$ENV_FILE"; then kept "AWBS_IMAGE_TAG=$tag"
+elif [[ "$mode" != prepare || -z "$current_rel" ]]; then
+  t="$(mktemp)"; sed "s|^AWBS_IMAGE_TAG=.*|AWBS_IMAGE_TAG=$tag|" "$ENV_FILE" > "$t"
+  install -o "$OWNER" -g "$OWNER_GROUP" -m 0644 "$t" "$ENV_FILE.new" && mv -f "$ENV_FILE.new" "$ENV_FILE"; rm -f "$t"
+  changed "AWBS_IMAGE_TAG=$tag"
+fi
+
+say "11. 서비스 파일"
+units="$(mktemp -d)"
+docker_after="" docker_requires=""
+if systemctl cat docker.service >/dev/null 2>&1; then docker_after=" docker.service"; docker_requires="Requires=docker.service"
+  say "  docker 종류: Docker Engine(docker.service 있음) → Requires/After=docker.service"
+else say "  docker 종류: Docker Desktop(docker.service 없음) → 시작 전에 wait-docker 180초"; fi
+render() { sed -e "s|@PREFIX@|$prefix|g" -e "s|@DOCKER_AFTER@|$docker_after|" -e "s|@DOCKER_REQUIRES@|$docker_requires|" "$1"; }
+render "$rel/deploy/install/agent-wbs.service.in" > "$units/agent-wbs.service"
+render "$rel/deploy/install/agent-wbs-certcheck.service.in" > "$units/agent-wbs-certcheck.service"
+cp "$rel/deploy/install/agent-wbs-certcheck.timer" "$units/agent-wbs-certcheck.timer"
+if verify_out="$(systemd-analyze verify "$units/agent-wbs.service" "$units/agent-wbs-certcheck.service" "$units/agent-wbs-certcheck.timer" 2>&1)"; then
+  ok "systemd-analyze verify 통과"
+else
+  printf '%s\n' "$verify_out" | sed 's/^/       /'; rm -rf "$units"; die "서비스 파일 검증 실패"
+fi
+if [[ "$mode" == prepare ]]; then
+  say "  준비 단계: 서비스 파일을 설치하지 않습니다(검증만). 전환 때 --activate"
+else
+  reload_needed=0
+  for u in agent-wbs.service agent-wbs-certcheck.service agent-wbs-certcheck.timer; do
+    if [[ -e "$SYSTEMD_DIR/$u" ]] && cmp -s "$units/$u" "$SYSTEMD_DIR/$u"; then kept "$SYSTEMD_DIR/$u"
+    else install -m 0644 "$units/$u" "$SYSTEMD_DIR/.$u.new" && mv -f "$SYSTEMD_DIR/.$u.new" "$SYSTEMD_DIR/$u"; changed "$SYSTEMD_DIR/$u"; reload_needed=1; fi
+  done
+  ((reload_needed)) && systemctl daemon-reload
+  if systemctl is-enabled --quiet agent-wbs.service 2>/dev/null; then kept "agent-wbs.service enable"
+  else systemctl enable agent-wbs.service; changed "agent-wbs.service enable(부팅 때 자동 시작, 지금 시작은 안 함)"; fi
+  if systemctl is-enabled --quiet agent-wbs-certcheck.timer 2>/dev/null; then kept "agent-wbs-certcheck.timer enable"
+  else systemctl enable --now agent-wbs-certcheck.timer; changed "agent-wbs-certcheck.timer enable --now(매일 인증서 확인)"; fi
+fi
+rm -rf "$units"
+
+if ((upgrade)) && [[ "$mode" != prepare ]]; then
+  say "12. 새 판 적용"
+  if systemctl is-active --quiet agent-wbs.service; then
+    systemctl reload agent-wbs.service || die "reload 실패. 되돌리기: sudo $P/bin/agent-wbs use $current_rel"
+    if curl -fsS --max-time 15 --cacert "$P/share/ca.crt" -o /dev/null "https://127.0.0.1:$web_port/health/db"; then ok "https://127.0.0.1:$web_port/health/db 정상"
+    else die "health 확인 실패. 되돌리기: sudo $P/bin/agent-wbs use $current_rel"; fi
+  else
+    say "  서비스가 꺼져 있습니다. 다음 start 때 새 판으로 뜹니다."
+  fi
+fi
+
+say ""
+say "완료: 바뀐 것 $changes 개"
+if [[ "$mode" == prepare ]]; then
+  say "다음(전환): 옛 서버 down(볼륨 남김) → sudo bash install.sh --prefix=$prefix --activate"
+elif ! systemctl is-active --quiet agent-wbs.service 2>/dev/null; then
+  say "시작: sudo systemctl start agent-wbs.service"
+  say "확인: curl --cacert $P/share/ca.crt https://127.0.0.1:$web_port/health/db"
+fi

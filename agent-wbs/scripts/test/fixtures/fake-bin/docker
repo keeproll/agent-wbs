@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# 시험용 가짜 docker. 부른 명령을 $FAKE_STATE/calls 에 적는다. 이미지 목록은 $FAKE_STATE/images("이름 커밋" 줄).
+# FAKE_DOCKER_DOWN=1 이면 docker가 응답하지 않는 것처럼 실패한다. FAKE_COMPOSE_FAIL=down 이면 compose down이 실패한다.
+set -u
+s="${FAKE_STATE:?FAKE_STATE}"; mkdir -p "$s"; touch "$s/images"
+echo "docker $*" >> "$s/calls"
+[[ "${FAKE_DOCKER_DOWN:-}" == 1 || -e "$s/docker-down" ]] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+case "${1:-}" in
+  info) exit 0 ;;
+  compose)
+    shift
+    [[ "${1:-}" == version ]] && { echo 5.7.1; exit 0; }
+    for a in "$@"; do
+      case "$a" in
+        down) [[ "${FAKE_COMPOSE_FAIL:-}" == down ]] && exit 1; exit 0 ;;
+        up) [[ "${FAKE_COMPOSE_FAIL:-}" == up ]] && exit 1; exit 0 ;;
+      esac
+    done
+    exit 0 ;;
+  ps) exit 0 ;;
+  image)
+    # docker image inspect [-f 형식] 이름
+    name="${*: -1}"; line="$(grep -m1 "^$name " "$s/images")" || exit 1
+    if [[ "$*" == *'.Config.Labels'* ]]; then echo "${line#* }"; elif [[ "$*" == *'.Id'* ]]; then echo "sha256:$(printf '%s' "$name" | sha256sum | cut -c1-64)"; fi
+    exit 0 ;;
+  build)
+    t=""; c=""; prev=""
+    for a in "$@"; do [[ "$prev" == -t ]] && t="$a"; [[ "$prev" == --label ]] && c="${a#org.agentwbs.commit=}"; prev="$a"; done
+    echo "$t $c" >> "$s/images"; exit 0 ;;
+  inspect) exit 1 ;;
+  volume) [[ "${2:-}" == rm || "${2:-}" == prune ]] && { echo "금지된 명령: docker $*" >&2; exit 99; }; exit 0 ;;
+  *) exit 0 ;;
+esac

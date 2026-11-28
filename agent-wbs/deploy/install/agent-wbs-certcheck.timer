@@ -1,0 +1,12 @@
+# Agent WBS 인증서 만료 확인을 하루 한 번 부른다. install.sh가 설치한다.
+# 왜 타이머인가: 서버가 397일 내내 켜져 있으면 시작 때의 경고는 한 번도 보이지 않는다(설계 5.9).
+[Unit]
+Description=Daily Agent WBS certificate expiry check
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
