@@ -136,35 +136,66 @@ export function taskKeysOf(value: unknown): string[] {
 
 /**
  * Runner 준비 점검 한 줄(설정 → Runner 준비 상태, 작업 실행 「실행할 수 없는 이유」).
- * Runner는 실패·경고의 detail에 명령 stderr·예외 원문(예: 「spawn … ENOENT」)을 붙인다(agent-runner readiness/checks.ts reason()·runCheck).
- * 그래서 warn·fail은 key별 문구 표로 결과·조치를 만들고 원문은 콘솔에만 남긴다(Codex 3차 리뷰 2).
- * ok의 detail(버전·로그인됨·여유 GB)과, 원문을 붙이지 않는 고정 문장만 만드는 경고(disk 여유·paid_calls 정책 설명)는 그대로 보인다.
+ * Runner는 일부 실패·경고의 detail에 명령 stderr·예외 원문(예: 「spawn … ENOENT」)을 붙인다(agent-runner readiness/checks.ts reason()·runCheck).
+ * 그래서 detail을 그대로 보이는 경우는 **생성 코드가 고정 문장·숫자만 만든다고 확인한 key의 warn**뿐이고,
+ * 그 밖의 warn·fail은 key별 문구 표로 결과·조치를 만든다(원문은 콘솔). 문구는 각 key 생성 코드의 실제 의미에 맞췄다(Codex 4차 리뷰 대조표: REPORT.md).
+ * - fail은 모든 key에서 runCheck 예외 원문(「점검 중 오류: …」)일 수 있어 항상 표 문구다.
  */
-const READINESS_FAIL: Readonly<Record<string, [string, string]>> = {
-  claude: ['Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', 'Runner PC에서 `claude --version`·`claude auth status`를 확인하세요.'],
-  codex: ['Codex CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', 'Runner PC에서 `codex --version`·`codex login status`를 확인하세요.'],
-  git: ['git을 실행하지 못했습니다.', 'Runner PC에 git을 설치하세요.'],
-  node: ['Node.js 버전이 맞지 않거나 실행하지 못했습니다.', '`nvm install`(.nvmrc)로 맞추세요.'],
-  pnpm: ['pnpm을 실행하지 못했습니다.', '`corepack enable`로 pnpm을 준비하세요.'],
-  pg: ['PostgreSQL에 연결하지 못했습니다.', 'DB 컨테이너가 떠 있는지, postgresql-client가 설치됐는지 확인하세요.'],
-  repo: ['작업 저장소에 접근하지 못했습니다.', '저장소 경로와 GitHub 권한을 확인하세요.'],
-  disk: ['worktree 디스크 여유 공간이 부족합니다.', '디스크 공간을 확보하세요.'],
-  subs: ['하위 Agent 정의를 동기화하지 못했습니다.', 'Runner를 다시 시작한 뒤 다시 점검하세요.'],
-  obs: ['CLI 버전의 하위 Agent 관측 검증을 확인하지 못했습니다.', '설정의 실행 조합과 관측 검증 목록을 확인하세요.'],
-  gh: ['GitHub 인증을 확인하지 못했습니다.', 'Runner PC에서 `gh auth status`를 확인하세요.'],
-  lfs: ['git LFS를 실행하지 못했습니다.', 'Runner PC에 git-lfs를 설치하세요.'],
-  reports: ['보고서 저장 공간을 확인하지 못했습니다.', '서버의 보고서 저장 폴더를 확인하세요.'],
-  paid_calls: ['유료 AI 호출 한도를 확인하지 못했습니다.', '설정의 한도를 확인하세요.'],
-  font: ['화면 비교 고정 글꼴을 확인하지 못했습니다.', 'Runner PC에 화면 비교용 글꼴을 설치하세요.'],
-  render: ['화면 비교 렌더러의 네트워크 차단을 확인하지 못했습니다.', 'Runner PC의 렌더러 설정을 확인하세요.'],
+interface ReadinessCopy { warn: readonly [string, string]; fail: readonly [string, string] }
+const READINESS_COPY: Readonly<Record<string, ReadinessCopy>> = {
+  // checks.ts claude(): fail=CLI 실행 불가·로그인 안 됨, warn=로그인 상태를 읽지 못함
+  claude: { fail: ['Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', 'Runner PC에서 `claude --version`으로 설치를, `claude auth login`으로 로그인을 확인하세요.'],
+    warn: ['Claude Code CLI의 로그인 상태를 확인하지 못했습니다.', 'Runner PC에서 `claude auth status`로 확인하세요.'] },
+  // codex(): fail=CLI 실행 불가·로그인 안 됨, warn=로그인 상태 확인 실패
+  codex: { fail: ['Codex CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', 'Runner PC에서 `codex --version`으로 설치를, `codex login`으로 로그인을 확인하세요.'],
+    warn: ['Codex CLI의 로그인 상태를 확인하지 못했습니다.', 'Runner PC에서 `codex login status`로 확인하세요.'] },
+  // tool(git, fail): git 없음
+  git: { fail: ['git을 실행하지 못했습니다.', 'Runner PC에 git을 설치하세요.'], warn: ['git을 확인하지 못했습니다.', 'Runner PC에 git을 설치하세요.'] },
+  // node(): fail=Node.js 실행 불가, warn=요구 범위 밖 버전
+  node: { fail: ['Node.js를 실행하지 못했습니다.', 'Node.js를 설치하세요(.nvmrc 참고).'], warn: ['Node.js 버전이 요구 범위 밖입니다.', '`nvm install`(.nvmrc)으로 맞추세요.'] },
+  // tool(pnpm, fail)
+  pnpm: { fail: ['pnpm을 실행하지 못했습니다.', '`corepack enable` 후 pnpm을 설치하세요.'], warn: ['pnpm을 확인하지 못했습니다.', '`corepack enable` 후 pnpm을 설치하세요.'] },
+  // pg(): warn=주소 미설정 또는 pg_isready 실행 불가, fail=연결 불가
+  pg: { fail: ['PostgreSQL에 연결하지 못했습니다.', 'DB 컨테이너가 떠 있는지 확인하세요.'],
+    warn: ['PostgreSQL 연결을 점검하지 못했습니다.', '작업 저장소가 쓰는 DB 주소가 설정됐는지, postgresql-client(pg_isready)가 설치됐는지 확인하세요.'] },
+  // git/probe.ts checkGitHost(): 이 key는 작업 폴더 잠금(/proc·flock) 점검이다. fail=/proc 읽기 불가, warn=flock 없음 또는 미연결
+  repo: { fail: ['작업 폴더 잠금을 확인할 수 없습니다(/proc를 읽지 못함).', 'Linux(WSL2)의 /proc가 마운트된 환경에서 Runner를 실행하세요.'],
+    warn: ['강제 종료로 남은 작업 폴더 잠금을 자동으로 회수하지 못합니다(flock 없음).', 'util-linux 패키지(flock)를 설치하세요.'] },
+  // disk(): fail=5GB 미만(또는 점검 예외), warn은 고정 문장이라 detail 그대로
+  disk: { fail: ['worktree 디스크 여유 공간이 부족하거나 확인하지 못했습니다.', '디스크 공간을 확보하세요.'], warn: ['worktree 디스크 여유 공간을 확인하세요.', '50GB 이상 확보를 권장합니다.'] },
+  // subs: 점검 미연결(notChecked) 또는 동기화 문제
+  subs: { fail: ['하위 Agent 정의를 동기화하지 못했습니다.', 'Runner를 다시 시작한 뒤 「다시 점검」을 누르세요.'], warn: ['하위 Agent 정의 동기화를 아직 점검하지 않았습니다.', 'Runner를 다시 시작한 뒤 「다시 점검」을 누르세요.'] },
+  // obs(): warn=실행 조합이 관측 검증되지 않음 → 보수 계산으로 실행은 계속
+  obs: { fail: ['CLI 관측 검증 여부를 점검하지 못했습니다.', '「다시 점검」을 누르세요.'],
+    warn: ['실행 조합(CLI 버전·모델·옵션)이 관측 검증되지 않아 보수 계산으로 실행합니다.', '최신 CLI를 그대로 쓰며, 이 조합의 관측 재검증이 등록되면 경고가 풀립니다.'] },
+  // tool(gh, warn): GitHub CLI(gh) 없음
+  gh: { fail: ['GitHub CLI(gh)를 실행하지 못했습니다.', 'gh 로그인 방식을 쓰려면 gh를 설치하세요.'], warn: ['GitHub CLI(gh)를 실행하지 못했습니다.', 'gh 로그인 방식을 쓰려면 gh를 설치하세요.'] },
+  // tool(git lfs, warn): git-lfs 없음
+  lfs: { fail: ['git-lfs를 실행하지 못했습니다.', 'LFS 파일이 있는 저장소를 쓰려면 git-lfs를 설치하세요.'], warn: ['git-lfs를 실행하지 못했습니다.', 'LFS 파일이 있는 저장소를 쓰려면 git-lfs를 설치하세요.'] },
+  // app.ts withRejectionWarnings(): 서버가 Runner 보고를 거부했거나, 외부 쓰기 권한 대조를 기다리며 설계 보고를 보류 중(보고서 파일과 무관)
+  reports: { fail: ['Runner 보고 중 서버가 거부하거나 보류한 것이 있습니다.', 'Runner의 보고 보류·거부 기록을 확인하고 원인을 해결하세요.'],
+    warn: ['Runner 보고 중 서버가 거부하거나 보류한 것이 있습니다.', 'Runner의 보고 보류·거부 기록을 확인하고 원인을 해결하세요.'] },
+  // app.ts #paidItem(): warn=한도 소진 또는 장부 확인 불가(AI 실행 꺼짐). detail은 고정 문장이라 그대로
+  paid_calls: { fail: ['유료 AI 호출 한도를 확인하지 못했습니다.', 'Runner의 호출 장부를 확인하세요.'], warn: ['유료 AI 호출 한도에 도달했거나 장부를 확인하지 못했습니다.', '한도를 확인하세요.'] },
+  // ci/night/baseline.ts checkBaselineFont(): warn=고정 글꼴 없음 → 야간 화면 비교는 비교 불가
+  font: { fail: ['화면 비교 고정 글꼴을 확인하지 못했습니다.', 'Runner PC에 화면 비교용 글꼴(예: fonts-noto-cjk)을 설치하세요.'],
+    warn: ['화면 비교 고정 글꼴이 없어 야간 화면 비교는 비교 불가로 처리됩니다.', 'Runner PC에 화면 비교용 글꼴(예: fonts-noto-cjk)을 설치하세요.'] },
+  // checkRendererIsolation(): warn=네트워크 네임스페이스를 못 만들어 실행 인자로만 차단
+  render: { fail: ['화면 비교 렌더러의 네트워크 차단을 확인하지 못했습니다.', '「다시 점검」을 누르세요.'],
+    warn: ['화면 비교 렌더러를 네트워크 네임스페이스 없이 실행 인자로만 차단합니다.', '사용자 네임스페이스를 허용하세요(예: kernel.unprivileged_userns_clone=1).'] },
 };
-/** 경고여도 detail을 보여도 되는 key(고정 문장·숫자만 만든다는 것을 checks.ts에서 확인) */
-const READINESS_WARN_DETAIL: ReadonlySet<string> = new Set(['disk', 'paid_calls']);
+/**
+ * 경고 detail을 그대로 보여도 되는 key — 생성 코드가 고정 문장·숫자·설정 값만 만든다고 확인했다(원문·예외를 붙이지 않음):
+ * disk(경로·여유 GB), paid_calls(장부 요약), font·render(고정 문장), repo(flock 고정 문장), obs(조합 라벨·고정 문장), node(파싱한 버전).
+ * reports는 거부 경보의 영문 수준어·job id가 섞여 표 문구로 바꾼다.
+ */
+const READINESS_WARN_DETAIL: ReadonlySet<string> = new Set(['disk', 'paid_calls', 'font', 'render', 'repo', 'obs', 'node']);
 export function readinessText(item: { key: unknown; status: unknown; detail?: string | null; fix?: string | null }): { result: string; fix: string } {
   if (item.status === 'ok') return { result: item.detail ?? '', fix: '' };
   const key = String(item.key);
-  if (item.status === 'warn' && READINESS_WARN_DETAIL.has(key)) return { result: item.detail ?? '', fix: item.fix ?? '' };
-  const [result, fix] = lookup(READINESS_FAIL, key) ?? ['점검을 통과하지 못했습니다.', 'Runner 기록에서 원인을 확인한 뒤 다시 점검하세요.'];
+  if (item.status === 'warn' && READINESS_WARN_DETAIL.has(key) && item.detail) return { result: item.detail, fix: item.fix ?? '' };
+  const copy = lookup<ReadinessCopy>(READINESS_COPY, key);
+  const [result, fix] = copy ? (item.status === 'warn' ? copy.warn : copy.fail) : ['점검을 통과하지 못했습니다.', 'Runner 기록에서 원인을 확인한 뒤 다시 점검하세요.'];
   return { result, fix };
 }
 

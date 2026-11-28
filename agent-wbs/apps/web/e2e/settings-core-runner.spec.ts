@@ -30,8 +30,8 @@ test('UAT-RUNNER-UI a: 헤더·설정 연결 상태와 준비 상태 결과·조
   const ready = page.getByRole('region', { name: 'Runner 준비 상태' });
   await expect(ready.getByText('문제 1건 — 해당 Agent의 실행이 멈춰 있습니다')).toBeVisible();
   // warn·fail은 Runner 원문 대신 key별 문구 표(error-copy, Codex 3차 리뷰 2)
-  await expect(ready.getByText('DB 컨테이너가 떠 있는지, postgresql-client가 설치됐는지 확인하세요.')).toBeVisible();
-  await expect(ready.getByText('Runner PC에서 `codex --version`·`codex login status`를 확인하세요.')).toBeVisible();
+  await expect(ready.getByText('DB 컨테이너가 떠 있는지 확인하세요.')).toBeVisible();
+  await expect(ready.getByText('Runner PC에서 `codex login status`로 확인하세요.')).toBeVisible();
   // 배지 = 정상이 아닌 준비 항목 2(warn 1 + fail 1) + GitHub 문제 0
   await expect(page.locator('a.tab.on .tab-c')).toHaveText('2');
   await expect(page.locator('a.tab.on .tab-c')).toHaveClass(/alert/);

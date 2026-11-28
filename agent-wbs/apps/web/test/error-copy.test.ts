@@ -205,9 +205,9 @@ describe('3차 1: 필드 경로·의존성 경로의 서버 문자열은 화면�
 describe('3차 2: 준비 점검 warn·fail은 key별 문구 표(원문 ENOENT 등은 화면에 없음)', () => {
   it('실제 Runner 문장 모양 그대로 넣어도 결과·조치는 표 문구', () => {
     const r = readinessText({ key: 'claude', status: 'fail', detail: 'Claude Code CLI 실행 불가: spawn /tmp/x ENOENT', fix: '설치하세요' });
-    expect(r).toEqual({ result: 'Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', fix: 'Runner PC에서 `claude --version`·`claude auth status`를 확인하세요.' });
+    expect(r).toEqual({ result: 'Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.', fix: 'Runner PC에서 `claude --version`으로 설치를, `claude auth login`으로 로그인을 확인하세요.' });
     expect(readinessText({ key: 'pg', status: 'warn', detail: 'pg_isready를 실행하지 못함: spawn pg_isready ENOENT' }).result).not.toContain('ENOENT');
-    expect(readinessText({ key: 'disk', status: 'fail', detail: '점검 중 오류: EACCES' }).result).toBe('worktree 디스크 여유 공간이 부족합니다.');
+    expect(readinessText({ key: 'disk', status: 'fail', detail: '점검 중 오류: EACCES' }).result).toBe('worktree 디스크 여유 공간이 부족하거나 확인하지 못했습니다.');
     expect(readinessText({ key: 'unknown_key', status: 'fail', detail: 'ENOENT' }).result).toBe('점검을 통과하지 못했습니다.');
   });
   it('정상(ok)의 버전·여유 공간, 고정 문장만 만드는 경고(disk·paid_calls)는 그대로', () => {
@@ -236,6 +236,59 @@ describe('3차 3: 외부 응답 원문 가림은 서버 redactText와 같은 규
       const removed = text.split(/[\s"'=:&?,;{}/]+/).filter((tok) => tok.length >= 3 && !server.includes(tok));
       const ours = maskSecrets(text);
       for (const tok of removed) expect(ours, `${text} → ${tok}`).not.toContain(tok);
+    }
+  });
+});
+
+/* ---------------- Codex 4차: 준비 점검 key별 문구가 실제 생성 코드의 의미와 맞는가 ---------------- */
+import { withRejectionWarnings } from '../../../../agent-runner/src/app.ts';
+import { checkCliObservation } from '../../../../agent-runner/src/readiness/checks.ts';
+
+describe('4차: reports는 「서버가 Runner 보고를 거부·보류함」(보고서 저장 공간이 아님)', () => {
+  const base = { at: '2026-11-28T00:00:00.000Z', items: [] } as unknown as Parameters<typeof withRejectionWarnings>[0];
+  it('실제 withRejectionWarnings 출력(보고 거부)', () => {
+    const item = withRejectionWarnings(base, ['보고 거부 1건: 원문 1건, 요약 0건, 고정 0건.', 'warning: 거부 기록 3건을 요약했습니다.']).items.find((i) => i.key === 'reports');
+    expect(item?.status).toBe('warn');
+    const shown = readinessText(item ?? { key: 'reports', status: 'warn' });
+    expect(shown).toEqual({ result: 'Runner 보고 중 서버가 거부하거나 보류한 것이 있습니다.', fix: 'Runner의 보고 보류·거부 기록을 확인하고 원인을 해결하세요.' });
+    expect(`${shown.result} ${shown.fix}`).not.toMatch(/저장 공간|저장 폴더|warning/);
+  });
+  it('실제 withRejectionWarnings 출력(외부 쓰기 권한 대조 대기로 설계 보고 보류)', () => {
+    const item = withRejectionWarnings(base, ['설계 보고 보류: 외부 쓰기 권한 대조를 기다립니다 (00000000-0000-4000-8000-000000000001).']).items.find((i) => i.key === 'reports');
+    expect(readinessText(item ?? { key: 'reports', status: 'warn' }).result).toBe('Runner 보고 중 서버가 거부하거나 보류한 것이 있습니다.');
+  });
+  it('거부가 없으면 ok — 생성 문구 그대로', () => {
+    const item = withRejectionWarnings(base, []).items.find((i) => i.key === 'reports');
+    expect(readinessText(item ?? { key: 'reports', status: 'ok' })).toEqual({ result: '보고 거부 기록 없음', fix: '' });
+  });
+});
+
+describe('4차: 다른 key의 경고 문구도 생성 코드 의미와 맞는다', () => {
+  it('obs: 실제 checkCliObservation의 미검증 경고는 고정 문장이라 detail 그대로', () => {
+    const c = checkCliObservation([{ agent: 'Claude', model: 'opus', options: 'high' }] as never, [], new Map([['Claude', '2.1.3']]) as never, '참고: x');
+    expect(c.status).toBe('warn');
+    expect(readinessText({ key: 'obs', ...c }).result).toBe(c.detail);
+  });
+  it('repo는 작업 폴더 잠금(/proc·flock) 점검 — 저장소 접근 문구가 아니다', () => {
+    const r = readinessText({ key: 'repo', status: 'fail', detail: '/proc를 읽을 수 없어 작업 폴더 잠금을 확인할 수 없음' });
+    expect(r.result).toContain('작업 폴더 잠금');
+    expect(r.result).not.toContain('저장소');
+  });
+  it('pg warn은 연결 실패가 아니라 점검 불가(주소 미설정·pg_isready 없음)', () => {
+    expect(readinessText({ key: 'pg', status: 'warn', detail: '점검할 PostgreSQL 주소가 설정되지 않음' }).result).toBe('PostgreSQL 연결을 점검하지 못했습니다.');
+    expect(readinessText({ key: 'pg', status: 'fail', detail: 'x:5432 연결 불가: refused' }).result).toBe('PostgreSQL에 연결하지 못했습니다.');
+  });
+  it('gh·lfs warn은 「CLI 없음」, claude·codex warn은 「로그인 상태 확인 불가」', () => {
+    expect(readinessText({ key: 'gh', status: 'warn', detail: 'GitHub CLI(gh) 없음: spawn gh ENOENT' }).result).toBe('GitHub CLI(gh)를 실행하지 못했습니다.');
+    expect(readinessText({ key: 'lfs', status: 'warn', detail: 'git-lfs 없음: x' }).result).toBe('git-lfs를 실행하지 못했습니다.');
+    expect(readinessText({ key: 'claude', status: 'warn', detail: '버전 2.1.3 · 로그인 상태를 읽지 못함: ENOENT' }).result).toBe('Claude Code CLI의 로그인 상태를 확인하지 못했습니다.');
+    expect(readinessText({ key: 'codex', status: 'warn', detail: '버전 1 · 로그인 상태 확인 실패: x' }).result).toBe('Codex CLI의 로그인 상태를 확인하지 못했습니다.');
+  });
+  it('모든 key의 fail은 표 문구(runCheck 예외 원문 「점검 중 오류: …」가 나오지 않음)', () => {
+    for (const key of ['claude', 'codex', 'git', 'node', 'pnpm', 'pg', 'repo', 'disk', 'subs', 'obs', 'gh', 'lfs', 'font', 'render', 'reports', 'paid_calls']) {
+      const r = readinessText({ key, status: 'fail', detail: '점검 중 오류: spawn x ENOENT' });
+      expect(`${r.result} ${r.fix}`, key).not.toContain('ENOENT');
+      expect(r.result, key).not.toBe('점검을 통과하지 못했습니다.');
     }
   });
 });

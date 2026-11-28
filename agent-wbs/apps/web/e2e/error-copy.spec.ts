@@ -337,13 +337,18 @@ test('3차 2: 실제 Runner 준비 점검 문장(spawn … ENOENT)은 표 문구
       { key: 'claude', status: 'fail', detail: 'Claude Code CLI 실행 불가: spawn /tmp/error-copy-review-missing-tool ENOENT', fix: 'Claude Code CLI를 설치하세요.' },
       { key: 'pg', status: 'warn', detail: 'pg_isready를 실행하지 못함: spawn pg_isready ENOENT', fix: 'postgresql-client를 설치하세요.' },
       { key: 'git', status: 'ok', detail: 'git 2.47.0', fix: null },
+      // agent-runner app.ts withRejectionWarnings()가 만드는 모양 그대로(Codex 4차): 서버가 Runner 보고를 거부·보류함
+      { key: 'reports', status: 'warn', detail: '보고 거부 1건: 원문 1건, 요약 0건, 고정 0건.\nwarning: 거부 기록 3건을 요약했습니다.', fix: 'Runner의 거부 기록을 확인하고 원인을 해결하세요.' },
     ] },
   } as typeof RUNNER_FULL);
   await page.goto('/settings/runner');
   const table = page.getByRole('region', { name: 'Runner 준비 상태', exact: true });
   await expect(table).toContainText('Claude Code CLI를 실행하지 못했거나 로그인되어 있지 않습니다.');
-  await expect(table).toContainText('PostgreSQL에 연결하지 못했습니다.');
+  await expect(table).toContainText('PostgreSQL 연결을 점검하지 못했습니다.');
   await expect(table).toContainText('git 2.47.0');
+  await expect(table).toContainText('Runner 보고 중 서버가 거부하거나 보류한 것이 있습니다.');
+  await expect(table).toContainText('Runner의 보고 보류·거부 기록을 확인하고 원인을 해결하세요.');
+  await expect(table).not.toContainText('저장 폴더');
   await expect(page.locator('body')).not.toContainText('ENOENT');
   await expectNoErrorCodes(page, '준비 점검');
 });
