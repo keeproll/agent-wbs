@@ -60,6 +60,7 @@ function env(c: Ctx, extra: Record<string, string> = {}): Record<string, string>
     AWBS_TEST_BIN: fakeBin,
     AWBS_SERVER_BIN: join(root, 'fake-server/agent-wbs'),
     RUNNER_TOKEN_FILE: join(c.P, 'etc/secrets/runner-token'),
+    AWBS_TEST_AGENT_CHECK: join(root, 'fake-agent-check.sh'),
     ...extra,
   };
 }
@@ -116,6 +117,14 @@ beforeAll(async () => {
     '    if [[ "$q" == *to_char* ]]; then echo "2026-11-28T00:00:00.000000+00"; elif [[ -e "$s/hb-runner" && "$q" == *"runner_id=\'$(cat "$s/hb-runner")\'"* ]]; then cat "$s/hb-count" 2>/dev/null || echo 0; else echo 0; fi ;;',
     '  *) exit 2 ;;', 'esac', ''].join('\n'));
   await chmod(join(root, 'fake-server/agent-wbs'), 0o755);
+  // 가짜 Agent 계정 전체 점검(check-agent-user.sh와 같은 출력 형식). FAKE_AGENT_CHECK=warn|fail 로 결과를 바꾼다. 부른 계정의 HOME도 남긴다.
+  await writeFile(join(root, 'fake-agent-check.sh'), [
+    '#!/usr/bin/env bash', 'echo "PASS  Agent 계정 awbs-agent 있음"', 'echo "PASS  sudo 허용 목록이 기대와 같음"',
+    'case "${FAKE_AGENT_CHECK:-pass}" in',
+    '  warn) echo "WARN  docker 그룹 확인은 건너뜀"; echo; echo "결과: FAIL 0개"; exit 0 ;;',
+    '  fail) echo "FAIL  Agent 계정에 추가 그룹이 있음: shadow"; echo; echo "결과: FAIL 1개"; exit 1 ;;',
+    '  *) echo; echo "결과: FAIL 0개"; exit 0 ;;', 'esac', ''].join('\n'));
+  await chmod(join(root, 'fake-agent-check.sh'), 0o755);
   // 가짜 서버의 /health(시험 인증서 web.crt). curl --cacert <시험 CA>로만 붙는다.
   server = createServer({ key: readFileSync(join(certs, 'web.key')), cert: readFileSync(join(certs, 'web.crt')) }, (req, res) => { health.push(req.url ?? ''); res.end('ok'); });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
@@ -139,6 +148,27 @@ describe('T-10 runtime: 공식 배포본 sha256·pnpm 고정·서비스 PATH', (
     expect(r3.code, r3.out).toBe(3);
     expect(r3.out).toContain('무결성(sha512)이 pnpm@12.16.1 고정값과 다릅니다');
     expect(existsSync(c.prefix)).toBe(false);
+  }, 120_000);
+});
+
+describe('리뷰 6: 설치 때 Agent 계정 전체 점검(check-agent-user.sh)', () => {
+  test('FAIL이 있으면 아무것도 만들지 않고 멈춘다, WARN은 보여 주기만 한다, 시험 모드에서 가짜 점검 없이는 시작하지 않는다', async () => {
+    const c = await ctx('agentcheck');
+    const bad = await sh('bash', [join(repo, 'install.sh'), '--only=runner', `--prefix=${c.prefix}`, `--ca-file=${join(certs, 'ca.crt')}`, ...offline, '--dry-run'],
+      env(c, { FAKE_AGENT_CHECK: 'fail' }));
+    expect(bad.code, bad.out).toBe(3);
+    expect(bad.out).toContain('FAIL  Agent 계정에 추가 그룹이 있음: shadow');
+    expect(bad.out).toContain('Agent 전용 계정 전체 점검 실패(FAIL 1');
+    expect(existsSync(c.prefix)).toBe(false);
+    const warn = await sh('bash', [join(repo, 'install.sh'), '--only=runner', `--prefix=${c.prefix}`, `--ca-file=${join(certs, 'ca.crt')}`, ...offline, '--dry-run'],
+      env(c, { FAKE_AGENT_CHECK: 'warn' }));
+    expect(warn.code, warn.out).toBe(0);
+    expect(warn.out).toContain('WARN  docker 그룹 확인은 건너뜀');
+    expect(warn.out).toContain('Agent 전용 계정 전체 점검: PASS 2, WARN 1(표시만), FAIL 0');
+    const e = env(c); delete (e as Record<string, string | undefined>).AWBS_TEST_AGENT_CHECK;
+    const none = await sh('bash', [join(repo, 'install.sh'), '--only=runner', `--prefix=${c.prefix}`, `--ca-file=${join(certs, 'ca.crt')}`, ...offline, '--dry-run'], e);
+    expect(none.code).not.toBe(0);
+    expect(none.out).toContain('AWBS_TEST_AGENT_CHECK');
   }, 120_000);
 });
 

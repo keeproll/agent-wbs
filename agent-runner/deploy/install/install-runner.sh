@@ -27,7 +27,8 @@
 #   · Agent 전용 계정은 만들지 않고 확인만 한다(O-5) · sudo·래퍼·sudoers는 바꾸지 않는다
 #
 # 시험 전용 환경 변수(운영에서 쓰지 않는다): AWBS_TEST_OWNER, AWBS_TEST_SYSTEMD_DIR, AWBS_TEST_RUNNER_HOME,
-#   AWBS_TEST_NODE_SHA256, AWBS_TEST_PNPM_INTEGRITY, AWBS_TEST_AGENT_EXEC, AWBS_TEST_BIN(가짜 명령 폴더, 필수)
+#   AWBS_TEST_NODE_SHA256, AWBS_TEST_PNPM_INTEGRITY, AWBS_TEST_AGENT_EXEC, AWBS_TEST_BIN(가짜 명령 폴더, 필수),
+#   AWBS_TEST_AGENT_CHECK(가짜 Agent 계정 전체 점검, 필수: 실제 check-agent-user.sh는 sudo 비밀번호를 묻기 때문)
 #   하나라도 있으면 「시험 모드」: root가 아니어도 되고, 주인 이름·폴더만 그 값으로 바꾼다. 점검 자체는 그대로 한다.
 set -euo pipefail
 umask 077
@@ -119,7 +120,7 @@ trap 'rm -rf "$work"' EXIT
 # Runner 계정으로 실행한다(빈 환경 + 필요한 것만). root가 아니면(시험) 그대로.
 as_runner() {
   local base=(env -i "PATH=${TEST_BIN:+$TEST_BIN:}${RUN_PATH:-/usr/local/bin:/usr/bin:/bin}" "HOME=$runner_home" "XDG_RUNTIME_DIR=/run/user/$runner_uid" LANG=C.UTF-8)
-  ((test_mode)) && base+=("FAKE_STATE=${FAKE_STATE:-}" "AWBS_TEST_SYSTEMD_DIR=$SYSTEMD_DIR")
+  ((test_mode)) && base+=("FAKE_STATE=${FAKE_STATE:-}" "AWBS_TEST_SYSTEMD_DIR=$SYSTEMD_DIR" "FAKE_AGENT_CHECK=${FAKE_AGENT_CHECK:-}")
   if [[ $EUID == 0 ]]; then runuser -u "$runner_user" -- "${base[@]}" "$@"; else "${base[@]}" "$@"; fi
 }
 user_systemctl() { as_runner systemctl --user "$@"; }
@@ -160,6 +161,18 @@ if [[ -x "$AGENT_EXEC" && "$(stat -c '%u' "$AGENT_EXEC")" == 0 && "$(stat -c '%a
 else fail "실행 래퍼 $AGENT_EXEC 가 없거나 root 소유가 아니거나 남이 쓸 수 있습니다(OWNER-RUNBOOK.md 2단계)"; fi
 if [[ "$(as_runner sudo -n -u "$AGENT_USER" -- "$AGENT_EXEC" check 2>/dev/null)" == ok ]]; then ok "래퍼 check(Runner 계정 → $AGENT_USER, 비밀번호 없이) = ok"
 else fail "래퍼 check가 ok가 아닙니다(sudoers·/run/WSL 보호 확인). 자세히: bash agent-runner/scripts/isolation/check-agent-user.sh"; fi
+# 전체 점검(리뷰 6): 설치 때는 기존 check-agent-user.sh를 Runner 계정으로 그대로 돌린다(계정 정보·추가 그룹·sudo 정책·홈/Docker/WSL 접근 등).
+#   FAIL이 하나라도 있으면(또는 확인하지 못하면) 설치하지 않는다. WARN은 보여 주기만 한다.
+#   이 점검은 「Agent 계정으로 해 보기」에 sudo를 쓰므로 비밀번호를 물을 수 있다(install.sh를 sudo로 실행한 같은 터미널).
+#   서비스 시작마다(preflight)는 지금처럼 가벼운 래퍼 check만 한다(Runner도 실행 직전마다 같은 check를 한다).
+agent_check="$repo/agent-runner/scripts/isolation/check-agent-user.sh"
+if ((test_mode)); then agent_check="${AWBS_TEST_AGENT_CHECK:?시험 모드는 AWBS_TEST_AGENT_CHECK(가짜 전체 점검)를 정해야 합니다(실제 점검은 sudo 비밀번호를 물음)}"; fi
+say "  Agent 전용 계정 전체 점검: $agent_check (Runner 계정 $runner_user로, sudo 비밀번호를 물을 수 있음)"
+ac_rc=0; ac_out="$(as_runner bash "$agent_check" 2>&1)" || ac_rc=$?
+ac_fail="$(grep -c '^FAIL' <<<"$ac_out" || true)"; ac_warn="$(grep -c '^WARN' <<<"$ac_out" || true)"; ac_pass="$(grep -c '^PASS' <<<"$ac_out" || true)"
+grep -E '^(FAIL|WARN)' <<<"$ac_out" | sed 's/^/       /' || true
+if ((ac_rc == 0 && ac_fail == 0 && ac_pass > 0)); then ok "Agent 전용 계정 전체 점검: PASS $ac_pass, WARN $ac_warn(표시만), FAIL 0"
+else fail "Agent 전용 계정 전체 점검 실패(FAIL $ac_fail, 종료 코드 $ac_rc). 위 FAIL 줄을 고친 뒤 다시 실행하세요(자세히: bash agent-runner/scripts/isolation/check-agent-user.sh)"; fi
 
 # 저장소: 커밋하지 않은 변경이 있으면 멈춘다(판 이름 = 커밋)
 commit="" commit_full=""
