@@ -19,6 +19,8 @@ let root = '';
 let repo = '';
 let certs = '';
 let oldSecrets = '';
+// PIN 판 compose(login_pin)는 처음 설치 때 PIN 파일이 있어야 한다. 시험 기본 PIN(값은 시험 전용).
+let defaultPin = '';
 
 interface Run { code: number; out: string }
 
@@ -52,7 +54,8 @@ async function newState(name: string): Promise<string> {
 }
 
 function install(state: string, prefix: string, args: string[] = [], extra: Record<string, string> = {}): Promise<Run> {
-  return sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...args], baseEnv(state, extra));
+  const pin = args.some(a => a.startsWith('--login-pin-file=') || a === '--ask-login-pin') ? [] : [`--login-pin-file=${defaultPin}`];
+  return sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...pin, ...args], baseEnv(state, extra));
 }
 
 function awbs(state: string, prefix: string, args: string[], extra: Record<string, string> = {}, input?: string): Promise<Run> {
@@ -83,6 +86,8 @@ beforeAll(async () => {
   commit('base');
   certs = join(root, 'certs');
   makeCerts(certs);
+  defaultPin = join(root, 'pin-default');
+  await writeFile(defaultPin, '480215\n', { mode: 0o600 });
   // 옛 운영 비밀 폴더 흉내(실제 ~/.agentwbs/prod 는 절대 쓰지 않는다)
   oldSecrets = join(root, 'old-prod');
   await mkdir(join(oldSecrets, 'secrets'), { recursive: true });
@@ -443,7 +448,7 @@ describe('T-19 만료 경고 · 갱신 거부(T-11 일부) · CA 교체 거부(T
     const prefix = join(root, `p-${name}`);
     const dir = join(root, `certs-${name}`);
     makeCerts(dir, certEnv);
-    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets'], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets', `--login-pin-file=${defaultPin}`], baseEnv(state));
     expect(r.code, r.out).toBe(0);
     return { state, prefix, dir };
   };
@@ -560,7 +565,7 @@ describe('리뷰 P1-1 설치판 restore·rehearsal은 백업 이미지 검증을
     expect(explicit.out).toContain('이미지 직접 지정');
   }, 60_000);
 
-  test('rehearsal http: --compose·--image-tag 없으면 거부, 주면 그 옛 꼬리표·compose를 쓴다(설치 설정 꼬리표 아님)', async () => {
+  test('rehearsal http: --compose·--image-tag 없으면 거부, PIN 없는 옛 compose는 거부, PIN compose를 주면 그 꼬리표를 쓴다(설치 설정 꼬리표 아님)', async () => {
     const state = await newState('rv-rh');
     const prefix = join(root, 'p-rv-rh');
     expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
@@ -570,8 +575,14 @@ describe('리뷰 P1-1 설치판 restore·rehearsal은 백업 이미지 검증을
     expect(noArgs.code).toBe(2);
     const oldCompose = join(root, 'old-compose.yaml');
     await writeFile(oldCompose, execFileSync('git', ['-C', repoRoot, 'show', '7633d24:agent-wbs/deploy/compose.prod.yaml']));
-    const r = await awbs(state, prefix, ['rehearsal', 'http', '--compose', oldCompose, '--image-tag', '827b06c'], { ...runner, REHEARSAL_HOME: join(root, 'rv-rh-home') });
-    // 가짜 docker에는 827b06c 이미지가 없으므로 이미지 확인에서 멈춘다 → 쓴 꼬리표가 옛 꼬리표임을 보여 준다
+    // PIN 판 리허설은 login_pin이 없는 옛 compose(로그인 링크 판)를 아무것도 하기 전에 거부한다(restore-rehearsal.sh, PIN 브랜치 해결본).
+    const old = await awbs(state, prefix, ['rehearsal', 'http', '--compose', oldCompose, '--image-tag', '827b06c'], { ...runner, REHEARSAL_HOME: join(root, 'rv-rh-home-old') });
+    expect(old.code).toBe(2);
+    expect(old.out).toContain('PIN 지원 compose');
+    expect(await calls(state)).not.toMatch(/docker compose/);
+    const pinCompose = join(prefix, 'agent-wbs/current/deploy/compose.prod.yaml');
+    const r = await awbs(state, prefix, ['rehearsal', 'http', '--compose', pinCompose, '--image-tag', '827b06c'], { ...runner, REHEARSAL_HOME: join(root, 'rv-rh-home') });
+    // 가짜 docker에는 827b06c 이미지가 없으므로 이미지 확인에서 멈춘다 → 쓴 꼬리표가 준 꼬리표임을 보여 준다
     expect(r.code).toBe(3);
     expect(r.out).toContain('awbs-app:827b06c');
     expect(await calls(state)).not.toMatch(/docker compose/);
