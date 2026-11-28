@@ -3,7 +3,7 @@
 #   W1_REF=<W1 서버 TLS 커밋> IMAGE_TAG=<그 커밋으로 만든 시험 이미지 꼬리표> bash agent-wbs/scripts/test/installer-real-docker.sh
 #   선택: OLD_REF=7633d24(이행 전 http 판 커밋) OLD_IMAGE_TAG=827b06c(이행 전 이미지) W2_WORK=<작업 폴더> PORT=25491 OLD_PORT=25490
 #
-# 쓰는 것: 전용 이름 awbs-w2-real(compose 이름은 소문자만 허용)(컨테이너·볼륨·네트워크), 임시 prefix·임시 인증서·임시 비밀, 사용자 transient 유닛 awbs-w2-t2-*.
+# 쓰는 것: 전용 이름 <RT_NAME>-real(기본 awbs-w2-real, compose 이름은 소문자만 허용)(컨테이너·볼륨·네트워크), 임시 prefix·임시 인증서·임시 비밀, 사용자 transient 유닛 <RT_NAME>-t2-*.
 #   systemctl은 가짜(fixtures/fake-bin/systemctl, agent-wbs.service 동작은 실제 bin/agent-wbs로 실행), docker는 진짜.
 #   T-2(서비스 시작 실패 정리)는 설치된 agent-wbs.service의 [Service] 줄을 그대로 사용자 transient 유닛으로 띄워 진짜 systemd로 본다.
 # 쓰지 않는 것: awbs-prod 이름, ~/.agentwbs/prod, 실제 /opt·/etc, sudo, docker volume prune.
@@ -17,7 +17,8 @@ src_repo="$(cd "$here/../../.." && pwd)"
 : "${W1_REF:?W1_REF=<W1 커밋>}" "${IMAGE_TAG:?IMAGE_TAG=<시험 이미지 꼬리표>}"
 OLD_REF="${OLD_REF:-7633d24}" OLD_IMAGE_TAG="${OLD_IMAGE_TAG:-827b06c}"
 S="${W2_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/awbs-W2-real-XXXXXX")}"
-stack=awbs-w2-real
+export RT_NAME="${RT_NAME:-awbs-w2}"  # 시험 자원 이름 앞부분(소문자). 동시 작업과 겹치지 않게 바꿀 수 있다(예: awbs-int)
+stack=$RT_NAME-real
 PORT="${PORT:-25491}" OLD_PORT="${OLD_PORT:-25490}"
 prefix="$S/prefix" P="$S/prefix/agent-wbs"
 TAG2="$IMAGE_TAG-b"
@@ -63,7 +64,7 @@ project_count() { docker ps -aq --filter "label=com.docker.compose.project=$stac
 
 cleanup() {
   set +e
-  for u in $(systemctl --user list-units --all --plain --no-legend 'awbs-w2-t2-*' 2>/dev/null | awk '{print $1}'); do
+  for u in $(systemctl --user list-units --all --plain --no-legend "$RT_NAME-t2-*" 2>/dev/null | awk '{print $1}'); do
     /usr/bin/systemctl --user stop "$u" >/dev/null 2>&1; /usr/bin/systemctl --user reset-failed "$u" >/dev/null 2>&1
   done
   if [[ -r "$S/keep/compose.prod.yaml" ]]; then new_dc down -v --remove-orphans >/dev/null 2>&1; fi
@@ -114,13 +115,13 @@ while IFS= read -r line; do
   esac
 done < <(sed -n '/^\[Service\]/,/^\[/p' "$S/state/systemd/agent-wbs.service")
 run_unit() { # $1 이름 끝, 나머지: 추가 -p. 서비스 파일과 같은 [Service] 줄로 띄운다.
-  local name="awbs-w2-t2-$1"; shift
+  local name="$RT_NAME-t2-$1"; shift
   /usr/bin/systemd-run --user --unit="$name" -p "RuntimeDirectory=$name" "${unit_props[@]}" "$@" \
     --setenv=PATH="/usr/local/bin:/usr/bin:/bin" --setenv=AWBS_TEST_OWNER="$AWBS_TEST_OWNER" --setenv=AWBS_TEST_SECRET_GROUP="$AWBS_TEST_SECRET_GROUP" \
     $unit_start >/dev/null 2>&1
 }
-ustate() { echo "$(/usr/bin/systemctl --user show -p ActiveState --value "awbs-w2-t2-$1") $(/usr/bin/systemctl --user show -p Result --value "awbs-w2-t2-$1")"; }
-ufinish() { /usr/bin/systemctl --user stop "awbs-w2-t2-$1" >/dev/null 2>&1 || true; /usr/bin/systemctl --user reset-failed "awbs-w2-t2-$1" >/dev/null 2>&1 || true; }
+ustate() { echo "$(/usr/bin/systemctl --user show -p ActiveState --value "$RT_NAME-t2-$1") $(/usr/bin/systemctl --user show -p Result --value "$RT_NAME-t2-$1")"; }
+ufinish() { /usr/bin/systemctl --user stop "$RT_NAME-t2-$1" >/dev/null 2>&1 || true; /usr/bin/systemctl --user reset-failed "$RT_NAME-t2-$1" >/dev/null 2>&1 || true; }
 wait_until() { # $1 초, 나머지 조건 명령
   local limit="$1" deadline; shift; deadline=$((SECONDS + limit))
   until "$@"; do ((SECONDS < deadline)) || return 1; sleep 1; done
@@ -151,7 +152,7 @@ check "preflight 실패 → 기존 스택 그대로" test "$(docker ps -q --filt
 chmod 0640 "$P/etc/tls/api.key"; ufinish prefail
 
 log "4-3. 정상 stop → inactive, ExecStop이 down, after-start는 아무것도 안 함"
-/usr/bin/systemctl --user stop awbs-w2-t2-ok
+/usr/bin/systemctl --user stop $RT_NAME-t2-ok
 check "stop 뒤 inactive success" test "$(ustate ok)" == "inactive success"
 check "stop 뒤 컨테이너 0" test "$(project_count)" == 0
 check "stop 뒤 볼륨 남음" docker volume inspect "$stack-pgdata" >/dev/null
@@ -164,7 +165,7 @@ run_unit migfail || true
 log "   상태: $(ustate migfail)"
 check "migrate 실패 → failed exit-code" test "$(ustate migfail)" == "failed exit-code"
 check "migrate 실패 → 컨테이너 0(after-start가 down)" test "$(project_count)" == 0
-journalctl --user -u awbs-w2-t2-migfail --no-pager -o cat 2>/dev/null | grep -E '시작 실패 정리|정리 완료' | sed 's/^/   journal: /' | tee -a "$result" >&2 || true
+journalctl --user -u $RT_NAME-t2-migfail --no-pager -o cat 2>/dev/null | grep -E '시작 실패 정리|정리 완료' | sed 's/^/   journal: /' | tee -a "$result" >&2 || true
 cp -p "$S/db-password.keep" "$P/etc/secrets/db-password"; rm -f "$S/db-password.keep"; ufinish migfail
 
 log "4-5. 시작 시간 초과(TimeoutStartSec=8) → failed timeout + 컨테이너 0"
@@ -178,7 +179,7 @@ log "4-6. 시작 중 stop → failed + 컨테이너 0"
 run_unit midstop --no-block || true
 wait_until 60 bash -c '[[ $(docker ps -aq --filter "label=com.docker.compose.project=$1" | wc -l) -ge 1 ]]' _ "$stack" || bad "시작 중 컨테이너가 생기지 않음"
 log "   stop 직전 상태: $(ustate midstop), 컨테이너 $(project_count)개"
-/usr/bin/systemctl --user stop awbs-w2-t2-midstop || true
+/usr/bin/systemctl --user stop $RT_NAME-t2-midstop || true
 log "   상태: $(ustate midstop)"
 check "시작 중 stop → 실패 결과(signal/timeout)" bash -c '[[ "$1" =~ ^(failed|inactive)\ (signal|timeout|exit-code)$ ]]' _ "$(ustate midstop)"
 check "시작 중 stop → 컨테이너 0" test "$(project_count)" == 0
@@ -316,7 +317,7 @@ log "7-2. 설치판 agent-wbs rehearsal tls/http (Runner 설치 흉내: <prefix>
 set +e
 "$P/bin/agent-wbs" rehearsal tls > "$S/rh-inst-norunner.log" 2>&1; rc=$?
 set -e
-check "Runner 없으면 DB 작업 전에 멈춤(코드 2)" bash -c '[[ "$2" == 2 ]] && grep -q "Runner 코드가 없습니다" "$1" && [[ $(docker ps -aq --filter "label=com.docker.compose.project=awbs-w2-irh-src" | wc -l) == 0 ]]' _ "$S/rh-inst-norunner.log" "$rc"
+check "Runner 없으면 DB 작업 전에 멈춤(코드 2)" bash -c '[[ "$2" == 2 ]] && grep -q "Runner 코드가 없습니다" "$1" && [[ $(docker ps -aq --filter "label=com.docker.compose.project=$RT_NAME-irh-src" | wc -l) == 0 ]]' _ "$S/rh-inst-norunner.log" "$rc"
 # W3 설치 모습 흉내: 원래 저장소가 아닌 사본(소스+의존성)과 runtime node 링크
 mkdir -p "$prefix/agent-runner/releases" "$prefix/agent-runner/runtime/node-sim/bin"
 cp -a "$src_repo/agent-runner" "$prefix/agent-runner/releases/sim"
@@ -324,15 +325,15 @@ ln -sfn releases/sim "$prefix/agent-runner/current"
 ln -sfn "$(command -v node)" "$prefix/agent-runner/runtime/node-sim/bin/node"
 ln -sfn node-sim "$prefix/agent-runner/runtime/current"
 set +e
-env REHEARSAL_PREFIX=awbs-w2-irh REHEARSAL_SRC_PORT=25483 REHEARSAL_DST_PORT=25484 REHEARSAL_SKIP_RUNNER_PROGRAM=1 \
+env REHEARSAL_PREFIX=$RT_NAME-irh REHEARSAL_SRC_PORT=25483 REHEARSAL_DST_PORT=25484 REHEARSAL_SKIP_RUNNER_PROGRAM=1 \
   "$P/bin/agent-wbs" rehearsal tls > "$S/rh-inst-tls.log" 2>&1; rc_tls=$?
-env REHEARSAL_PREFIX=awbs-w2-irhh REHEARSAL_SRC_PORT=25485 REHEARSAL_DST_PORT=25486 \
+env REHEARSAL_PREFIX=$RT_NAME-irhh REHEARSAL_SRC_PORT=25485 REHEARSAL_DST_PORT=25486 \
   "$P/bin/agent-wbs" rehearsal http --compose "$oldcompose" --image-tag "$OLD_IMAGE_TAG" > "$S/rh-inst-http.log" 2>&1; rc_http=$?
 set -e
 grep -E '결과:|API 응답 본문|heartbeat|세션 기록|key=' "$S/rh-inst-tls.log" "$S/rh-inst-http.log" | sed 's/^/   /' | tee -a "$result" >&2 || true
 check "설치판 rehearsal tls 통과" bash -c '[[ "$2" == 0 ]] && grep -q "결과: 통과(tls" "$1"' _ "$S/rh-inst-tls.log" "$rc_tls"
 check "설치판 rehearsal http 통과(옛 꼬리표 $OLD_IMAGE_TAG·옛 compose, 실제 Runner 실행 포함)" bash -c '[[ "$2" == 0 ]] && grep -q "결과: 통과(http" "$1" && grep -q "이미지 꼬리표 $3" "$1"' _ "$S/rh-inst-http.log" "$rc_http" "$OLD_IMAGE_TAG"
-check "리허설 뒤 임시 구성 0" bash -c '[[ $(docker ps -aq --filter "label=com.docker.compose.project=awbs-w2-irh-src" --filter "label=com.docker.compose.project=awbs-w2-irh-dst" | wc -l) == 0 && $(docker volume ls -q --filter name=^awbs-w2-irh | wc -l) == 0 ]]'
+check "리허설 뒤 임시 구성 0" bash -c '[[ $(docker ps -aq --filter "label=com.docker.compose.project=$RT_NAME-irh-src" --filter "label=com.docker.compose.project=$RT_NAME-irh-dst" | wc -l) == 0 && $(docker volume ls -q --filter name=^$RT_NAME-irh | wc -l) == 0 ]]'
 
 # ---------- 8. T-17 제거: 프로그램만 내리고 etc/·var/·볼륨은 남긴다 ----------
 log "8. uninstall.sh"
