@@ -39,10 +39,27 @@ create_once() { # $1 경로, $2 만드는 명령
 
 new_password() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; echo; }
 new_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; echo; }
+# 로그인 PIN 규칙. 서버(apps/api/src/platform/login-pin.ts validateLoginPin)와 같은 식이다(시험 scripts/test/prod-init-pin.test.ts가 대조).
+# node·저장소 소스에 기대지 않는다. 왜: 설치판(releases/<판>/)에는 deploy/만 있고, sudo로 부를 때는 사람 계정의 node가 PATH에 없다.
+pin_ok() {
+  local p="$1" a
+  [[ "$p" =~ ^[0-9]{6}$ ]] || return 1
+  a="${p:0:1}"; [[ "$p" == "$a$a$a$a$a$a" ]] && return 1
+  [[ "$p" == "${p:0:2}${p:0:2}${p:0:2}" || "$p" == "${p:0:3}${p:0:3}" ]] && return 1
+  [[ "012345678901234" == *"$p"* || "987654321098765" == *"$p"* ]] && return 1
+  case "$p" in 121212|112233|123123|123321|654321) return 1 ;; esac
+  return 0
+}
 new_pin() {
-  local pin_module
-  pin_module="$(cd "$(dirname "${BASH_SOURCE[0]}")/../apps/api/src/platform" && pwd)/login-pin.ts"
-  node --input-type=module -e 'import { randomInt } from "node:crypto"; import { pathToFileURL } from "node:url"; const { validateLoginPin } = await import(pathToFileURL(process.argv[1]).href); for (;;) { const pin = String(randomInt(1000000)).padStart(6,"0"); try { validateLoginPin(pin); } catch { continue; } process.stdout.write(pin + "\n"); break; }' "$pin_module"
+  local n pin
+  while :; do
+    # 4바이트 난수에서 0~999999. 2^32는 10^6의 배수가 아니라 아주 작은 치우침이 있어, 4294000000 이상은 버린다.
+    n="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+    ((n < 4294000000)) || continue
+    pin="$(printf '%06d' $((n % 1000000)))"
+    pin_ok "$pin" && break
+  done
+  printf '%s\n' "$pin"
 }
 
 create_once "$home/secrets/db-password" new_password
