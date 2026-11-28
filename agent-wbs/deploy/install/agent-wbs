@@ -4,6 +4,7 @@
 #
 #   agent-wbs status                        서비스·컨테이너 상태, 인증서 만료일, 이미지 꼬리표, /health/db
 #   agent-wbs logs <api|worker|web|postgres|migrate> [-f]
+#   agent-wbs unlock-login                  로그인 잠금 해제(주소별·전체 PIN 실패 잠금을 초기화. PIN·세션·Runner 토큰은 그대로)
 #   agent-wbs runner-token <Runner ID> <공개키 파일>
 #   agent-wbs jobs open|reissue …           operations §4.4 그대로
 #   agent-wbs backup                        var/backups/<UTC 시각>/ 에 백업
@@ -661,6 +662,7 @@ main() {
     runner-token)
       local id="${1:?사용법: agent-wbs runner-token <Runner ID> <공개키 파일>}" pub="${2:?공개키 파일}"
       exec_api auth runner-token "$id" /dev/stdin < "$pub" ;;
+    unlock-login) exec_api auth unlock-login ;;
     jobs) exec_api auth jobs "$@" ;;
     backup) cmd_backup ;;
     restore) cmd_restore "$@" ;;

@@ -931,3 +931,18 @@ describe('2차 리뷰 P2 PIN 파일은 원래 바이트로 서버와 같은 규�
     }
   }, 60_000);
 });
+
+describe('PIN 잠금 해제 명령(PIN 브랜치 w2-unlock-login.patch 적용)', () => {
+  test('agent-wbs unlock-login은 api 컨테이너의 auth unlock-login만 부르고, 도움말에 있다', async () => {
+    const state = await newState('unlock');
+    const prefix = join(root, 'p-unlock');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    await rm(join(state, 'calls'), { force: true });
+    const r = await awbs(state, prefix, ['unlock-login']);
+    expect(r.code, r.out).toBe(0);
+    const c = await calls(state);
+    expect(c).toMatch(/docker compose -p awbs-prod -f \S+\/current\/deploy\/compose\.prod\.yaml --env-file \S+\/etc\/agent-wbs\.env exec -T api awbs-entrypoint auth unlock-login\n/);
+    expect(c.match(/docker compose/g)?.length).toBe(1);
+    expect((await awbs(state, prefix, ['help'])).out).toContain('agent-wbs unlock-login');
+  }, 60_000);
+});
