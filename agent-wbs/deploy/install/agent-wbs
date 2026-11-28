@@ -6,6 +6,9 @@
 #   agent-wbs logs <api|worker|web|postgres|migrate> [-f]
 #   agent-wbs login-link                    1회용 로그인 링크(https 주소)
 #   agent-wbs runner-token <Runner ID> <공개키 파일>
+#   agent-wbs revoke-runner                 Runner 토큰 폐기(토큰은 표준 입력으로만 받는다)
+#   agent-wbs runner-enroll [--reissue [--revoke-from-env <옛 .env>]]   같은 PC Runner 토큰 자동 등록(<prefix>/agent-runner/bin/agent-wbs-runner enroll)
+#   agent-wbs legacy-rollback [--commit=<옛 커밋>]   이행 되돌리기(<prefix>/agent-runner/bin/agent-wbs-runner legacy-rollback)
 #   agent-wbs jobs open|reissue …           operations §4.4 그대로
 #   agent-wbs backup                        var/backups/<UTC 시각>/ 에 백업
 #   agent-wbs restore <백업 폴더>            빈 곳에만 복원(restore.sh 규칙 그대로)
@@ -486,6 +489,11 @@ main() {
     runner-token)
       local id="${1:?사용법: agent-wbs runner-token <Runner ID> <공개키 파일>}" pub="${2:?공개키 파일}"
       exec_api auth runner-token "$id" /dev/stdin < "$pub" ;;
+    revoke-runner) exec_api auth revoke-runner ;;
+    runner-enroll|legacy-rollback)
+      local rb; rb="$(dirname "$ROOT")/agent-runner/bin/agent-wbs-runner"
+      [[ -x "$rb" ]] || die "Runner가 설치돼 있지 않습니다: $rb (sudo bash install.sh --only=runner)" 2
+      exec "$rb" "$([[ "$cmd" == runner-enroll ]] && echo enroll || echo legacy-rollback)" "$@" ;;
     jobs) exec_api auth jobs "$@" ;;
     backup) cmd_backup ;;
     restore) cmd_restore "$@" ;;
@@ -502,7 +510,7 @@ main() {
     replace-ca) cmd_replace_ca "$@" ;;
     certcheck) cmd_certcheck ;;
     check-tls-dir) cmd_check_tls_dir "$@" ;;
-    ''|-h|--help|help) sed -n '2,22p' "$self" | sed 's/^# \{0,1\}//' ;;
+    ''|-h|--help|help) sed -n '2,25p' "$self" | sed 's/^# \{0,1\}//' ;;
     *) die "알 수 없는 명령: $cmd ('agent-wbs help')" 2 ;;
   esac
 }

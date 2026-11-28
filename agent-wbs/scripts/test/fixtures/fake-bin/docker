@@ -10,6 +10,11 @@ case "${1:-}" in
   compose)
     shift
     [[ "${1:-}" == version ]] && { echo 5.7.1; exit 0; }
+    # Runner 토큰 발급·폐기 흉내(W3 legacy-rollback 시험): 발급은 $FAKE_STATE/token-out 내용을 내보내고, 폐기는 표준 입력을 revoked 에 덧붙인다.
+    case " $* " in
+      *" auth runner-token "*) cat "$s/token-out" 2>/dev/null || exit 1; exit 0 ;;
+      *" auth revoke-runner "*) { cat; echo; } >> "$s/revoked"; exit 0 ;;
+    esac
     for a in "$@"; do
       case "$a" in
         down) [[ "${FAKE_COMPOSE_FAIL:-}" == down ]] && exit 1; exit 0 ;;

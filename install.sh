@@ -11,7 +11,7 @@
 #   --new-secrets             옛 폴더가 있어도 가져오지 않고 새 비밀을 만든다(처음 쓰는 PC에서만)
 #   --contract-change-checked 서버 계약이 바뀐 업그레이드를 operations §4.4 절차를 끝낸 뒤 진행할 때
 #   --skip-backup             서버가 꺼져 있어 업그레이드 전 자동 백업을 할 수 없을 때(owner 판단)
-#   --only=server             서버만(지금 판은 server만 있다. Runner(--only=runner)는 W3에서 붙는다)
+#   --only=server|runner|all  기본 all(서버 다음 Runner). Runner 옵션은 agent-runner/deploy/install/install-runner.sh --help
 #   --web-port=<포트>          기본 8443(O-1)
 #   --stack=<이름>             compose project 이름. 기본 awbs-prod(바꾸지 않는다. 시험·리허설 전용)
 #   --image-tag=<꼬리표>        이미 있는 이미지를 쓰고 빌드하지 않는다(판 이름도 이 꼬리표)
@@ -36,9 +36,19 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 kit="$repo/agent-wbs/deploy/install"
 
 prefix=/opt mode=install dry_run=0 tls_from="" import_dir="" new_secrets=0 contract_ok=0 skip_backup=0
-only=server web_port=8443 stack=awbs-prod image_tag="" pin_file="" ask_pin=0
+only=all web_port=8443 stack=awbs-prod image_tag="" pin_file="" ask_pin=0
+# Runner(W3) 전용 옵션은 서버 단계에 넘기지 않는다. 서버·Runner 공통 옵션(--prefix·--dry-run·--prepare·--activate·--tls-from·--web-port)은 둘 다 받는다.
+server_args=() runner_only=0
 for arg in "$@"; do
   case "$arg" in
+    --node-tarball=*|--node-shasums=*|--pnpm-tarball=*|--ca-file=*|--runner-env-from=*|--legacy-unit=*|--reissue-runner-token|--no-enroll) runner_only=1 ;;
+    --only=*) ;;
+    *) server_args+=("$arg") ;;
+  esac
+done
+for arg in "$@"; do
+  case "$arg" in
+    --node-tarball=*|--node-shasums=*|--pnpm-tarball=*|--ca-file=*|--runner-env-from=*|--legacy-unit=*|--reissue-runner-token|--no-enroll) continue ;;
     --prefix=*) prefix="${arg#*=}" ;;
     --dry-run) dry_run=1 ;;
     --prepare) mode=prepare ;;
@@ -73,7 +83,17 @@ SYSTEMD_DIR="${AWBS_TEST_SYSTEMD_DIR:-/etc/systemd/system}"
 OWNER_GROUP="$(id -gn "$OWNER")"
 ((test_mode)) && say "※ 시험 모드(AWBS_TEST_*): 주인 $OWNER, 비밀 그룹 $SECRET_GROUP, 서비스 파일 폴더 $SYSTEMD_DIR"
 
-[[ "$only" == server ]] || die "--only=$only 는 아직 없습니다. 지금 판은 서버(--only=server)만 설치합니다(Runner는 W3)." 2
+case "$only" in
+  server) ;;
+  runner) exec bash "$repo/agent-runner/deploy/install/install-runner.sh" "$@" ;;
+  all)
+    # 서버 먼저, 그다음 Runner(같은 PC면 Runner 토큰을 서버에서 바로 받는다, 설계 4.5). 서버가 실패하면 Runner는 하지 않는다.
+    bash "${BASH_SOURCE[0]}" "${server_args[@]}" --only=server || exit $?
+    printf '\n'
+    exec bash "$repo/agent-runner/deploy/install/install-runner.sh" "$@" ;;
+  *) die "--only 는 server·runner·all 중 하나입니다: $only" 2 ;;
+esac
+((runner_only == 0)) || die "Runner 전용 옵션은 --only=server 와 함께 쓸 수 없습니다." 2
 [[ "$web_port" =~ ^[0-9]{2,5}$ ]] || die "--web-port 형식: $web_port" 2
 [[ "$stack" =~ ^[a-z0-9][a-z0-9_-]{0,40}$ ]] || die "--stack 형식: $stack" 2
 if ((test_mode == 0)); then

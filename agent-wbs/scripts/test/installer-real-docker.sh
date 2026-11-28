@@ -86,7 +86,7 @@ log "   옛 판 컨테이너 $(wc -w <<<"$old_ids")개, DB 표식·데이터 파
 
 # ---------- 1. --prepare: 옛 판이 떠 있어도 준비만 한다(서비스 파일 설치·옛 판 변경 없음) ----------
 log "1. install.sh --prepare(옛 판 켜 둔 채)"
-inst() { bash "$repo/install.sh" --prefix="$prefix" --tls-from="$certs" --import-secrets="$oldprod" --stack="$stack" --web-port="$PORT" "$@"; }
+inst() { bash "$repo/install.sh" --only=server --prefix="$prefix" --tls-from="$certs" --import-secrets="$oldprod" --stack="$stack" --web-port="$PORT" "$@"; }
 if inst --prepare --image-tag="$IMAGE_TAG" > "$S/prepare.log" 2>&1; then pass "prepare 성공"; else bad "prepare 실패($S/prepare.log)"; fi
 check "prepare: 서비스 파일 설치 안 함" test -z "$(ls -A "$S/state/systemd")"
 check "prepare: 옛 판 컨테이너 그대로" test "$(docker ps -q --filter "label=com.docker.compose.project=$stack" | sort | tr '\n' ' ')" == "$old_ids"

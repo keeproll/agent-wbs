@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 시험용 가짜 systemctl. 부른 명령을 $FAKE_STATE/calls 에 적고, enable·active 상태를 $FAKE_STATE 아래 파일로 흉내 낸다.
 # FAKE_SYSTEMCTL_FAIL="restart:1" 처럼 주면 그 동작의 n번째 호출을 실패시킨다.
+# --user(사용자 systemd)도 같은 상태 폴더로 흉내 낸다(unit 이름이 달라 섞이지 않음).
 # FAKE_SYSTEMCTL_EXEC=1 이면 agent-wbs.service의 start/stop/restart/reload를 실제 bin/agent-wbs로 실행한다(실제 docker 시험용).
 set -u
 s="${FAKE_STATE:?FAKE_STATE}"; mkdir -p "$s/enabled" "$s/active"
 echo "systemctl $*" >> "$s/calls"
-args=(); for a in "$@"; do [[ "$a" == --quiet || "$a" == --now || "$a" == -q ]] || args+=("$a"); done
+args=(); for a in "$@"; do [[ "$a" == --quiet || "$a" == --now || "$a" == -q || "$a" == --user ]] || args+=("$a"); done
 now=0; for a in "$@"; do [[ "$a" == --now ]] && now=1; done
 verb="${args[0]:-}"; unit="${args[1]:-}"
 count() { local f="$s/count-$1"; local n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"; echo "$n"; }

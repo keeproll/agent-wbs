@@ -52,7 +52,7 @@ async function newState(name: string): Promise<string> {
 }
 
 function install(state: string, prefix: string, args: string[] = [], extra: Record<string, string> = {}): Promise<Run> {
-  return sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...args], baseEnv(state, extra));
+  return sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...args], baseEnv(state, extra));
 }
 
 function awbs(state: string, prefix: string, args: string[], extra: Record<string, string> = {}, input?: string): Promise<Run> {
@@ -256,7 +256,7 @@ describe('T-16 설치기 안전장치', () => {
     await cp(join(oldSecrets, 'secrets/db-password'), join(partial, 'secrets/db-password'));
     await cp(join(oldSecrets, 'secrets/secret-key'), join(partial, 'secrets/secret-key'));
     const prefix = join(root, 'p16');
-    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
     expect(r.code).toBe(3);
     expect(r.out).toContain('가져올 비밀이 없습니다');
     expect(r.out).toContain('아무것도 바꾸지 않았습니다');
@@ -264,7 +264,7 @@ describe('T-16 설치기 안전장치', () => {
     expect(await readdir(join(partial, 'secrets'))).toHaveLength(2);
     // 형식이 틀린 비밀(값은 출력하지 않음)
     await writeFile(join(partial, 'secrets/db-app-password'), 'short\n');
-    const bad = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
+    const bad = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
     expect(bad.code).toBe(3);
     expect(bad.out).toContain('형식이 맞지 않습니다');
     expect(bad.out).not.toContain('short');
@@ -309,7 +309,7 @@ describe('T-16 설치기 안전장치', () => {
     const bad = join(root, 'certs-badkey');
     makeCerts(bad, { BAD_KEY: 'api' });
     const prefix = join(root, 'pbadtls');
-    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${bad}`, '--new-secrets'], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${bad}`, '--new-secrets'], baseEnv(state));
     expect(r.code).toBe(3);
     expect(r.out).toContain('키 짝 불일치: api');
     expect(existsSync(prefix)).toBe(false);
@@ -317,7 +317,7 @@ describe('T-16 설치기 안전장치', () => {
 
   test('시험 모드는 실제 홈의 인증서·운영 비밀 기본 경로를 쓰지 않는다', async () => {
     const state = await newState('nodefault');
-    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${join(root, 'pnd')}`], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${join(root, 'pnd')}`], baseEnv(state));
     expect(r.code).toBe(2);
     expect(r.out).toContain('--tls-from');
   });
@@ -407,7 +407,7 @@ describe('T-19 만료 경고 · 갱신 거부(T-11 일부) · CA 교체 거부(T
     const prefix = join(root, `p-${name}`);
     const dir = join(root, `certs-${name}`);
     makeCerts(dir, certEnv);
-    const r = await sh('bash', [join(repo, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets'], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets'], baseEnv(state));
     expect(r.code, r.out).toBe(0);
     return { state, prefix, dir };
   };
