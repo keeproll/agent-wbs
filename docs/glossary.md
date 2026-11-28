@@ -195,7 +195,7 @@
 - **NULLS NOT DISTINCT** — unique 검사에서 NULL끼리도 같은 값으로 보는 옵션. 보통은 NULL끼리 서로 다르다고 봐서 중복이 통과한다. → data-model §2.8 `idempotency_keys`
 - **OpenAPI** — REST API의 경로·요청·응답을 기계가 읽게 적는 표준 문서 형식. 두 시스템이 공유하는 유일한 것. → architecture §1
 - **orchestration** — 여러 Agent·단계를 정해진 순서로 엮어 실행하는 것.
-- **Origin** — 브라우저 주소의 「프로토콜·호스트·포트」 묶음(예: `http://127.0.0.1:5173`). 서버는 변경 요청의 Origin이 `AWBS_ORIGIN`과 같아야 받는다. → architecture §4
+- **Origin** — 브라우저 주소의 「프로토콜·호스트·포트」 묶음(예: 운영 `https://127.0.0.1:8443`, 개발 `http://127.0.0.1:5173`). 서버는 변경 요청의 Origin이 `AWBS_ORIGIN`과 같아야 받는다. → architecture §4
 - **ORM** — Object-Relational Mapping. SQL 대신 코드 객체로 DB를 다루게 해 주는 도구.
 - **orphaned** — host가 바뀌어 효력만 없앤 옛 잠금 상태(감사용). → data-model §2.5-1
 - **OS** — 운영체제(Operating System). 여기서는 리눅스(WSL2).

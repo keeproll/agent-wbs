@@ -484,7 +484,7 @@ owner는 Codex·Claude CLI를 항상 최신으로 쓰라고 정했다. 그런데
 | Agent 작업 영역(Q-08 전용 계정) | `/srv/agentwbs/{cli,worktrees,inputs}` — 전용 계정을 쓰면 작업 폴더·입력 사본·CLI가 여기로 옮겨진다 |
 | 관리 대상 프로젝트 CI compose | project `awbs-ci-<repo>` · 포트는 Runner 할당 |
 
-- 운영: web(nginx) 컨테이너가 화면을 보내고 `/api`를 api로 넘긴다. 호스트 `127.0.0.1:5173`(G§4.14 기본 접속 주소와 같음). 개발과 동시 기동 시 한쪽의 화면 포트를 바꾼다(운영 `AWBS_WEB_PORT`, 개발 `agent-wbs/.env`의 `AWBS_WEB_PORT`). 자세한 것은 `docs/ops/operations.md` §2.
+- 운영: web(nginx) 컨테이너가 화면을 보내고 `/api`를 api로 https로 넘긴다. 호스트 `https://127.0.0.1:8443`(O-1). 개발 화면(5173, http)과 포트가 다르다. 설치·기동은 `install.sh --prefix`와 `systemctl`(자세한 것은 `docs/ops/operations.md` §0·§2).
 - 운영 이름: compose project `awbs-prod`, 컨테이너 `awbs-prod-{postgres,migrate,web,api,worker}`, 볼륨 `awbs-prod-pgdata`·`awbs-prod-data`, 네트워크 `awbs-prod-net`. 개발 이름(`awbs`)과 겹치지 않는다.
 - 데이터 파일을 epoch별로 나누는 이유: 초기화 직후 옛 작업이 늦게 쓴 파일이 새 프로젝트 파일과 섞이지 않게 한다.
 
