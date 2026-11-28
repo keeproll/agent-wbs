@@ -203,8 +203,9 @@ AWBS_IMAGE_TAG=6273888 bash /home/keeproll/orca/workspaces/agent-wbs/m8-06/agent
   docker compose -p awbs-prod -f /home/keeproll/projects/agent-wbs/agent-wbs/deploy/compose.prod.yaml --env-file /home/keeproll/.agentwbs/prod/deploy.env exec -T api awbs-entrypoint auth login-link
   ```
 
-- [ ] 프로젝트 등록은 **7단계(Runner 시작) 뒤에** 한다. 「저장소 접근 확인」은 Runner가 해 주기 때문이다.
-  - 「등록 · 초기 분석 시작」은 Claude·Codex CLI 실호출(사용량)을 시작한다. 누를 시점은 owner가 정한다.
+- [ ] 프로젝트 등록은 **7단계(Runner 시작) 뒤에** 한다. 「저장소 접근 확인」은 서버가 넣은 `repo_check` 작업을 Runner가 가져가 처리하기 때문이다.
+  - 2026-11-28 기준 기본 Runner 실행 파일에는 `repo_check`·`github_check`·`bootstrap`·planning 작업 수신 연결이 없다(별도 작업에서 연결 중). 병합 전에는 「저장소 접근 확인」 결과가 오지 않으므로 이 칸은 보류한다(operations §4.1 8번).
+  - 「등록 · 초기 분석 시작」은 초기 분석 작업을 대기열에 넣는다. 수신 연결이 있는 Runner가 가져가면 Claude·Codex CLI 실호출(사용량)이 시작된다. 누를 시점은 owner가 정한다.
 
 ### 5단계. 화면 설정(실제 값은 owner가 입력)
 
@@ -235,7 +236,7 @@ operations §6 순서를 따른다. 「실제로 보냄」 버튼은 받는 사�
 - [ ] 기존 `.env` 값 확인(비밀이 아닌 줄만 보인다). `.env`가 없으면 아무것도 안 나온다.
 
   ```bash
-  grep -E '^(AWBS_URL|AWBS_HOME|AWBS_AGENT_USER|AWBS_GITHUB_MODE|AWBS_GITHUB_REPO|AWBS_ATTEMPT_AUTO|AWBS_CI_AUTO)=' /home/keeproll/projects/agent-wbs/agent-runner/.env
+  awk -F= '/^(AWBS_URL|AWBS_HOME|AWBS_AGENT_USER|AWBS_GITHUB_MODE|AWBS_GITHUB_REPO|AWBS_ATTEMPT_AUTO|AWBS_CI_AUTO)=/ { v = substr($0, length($1) + 2); if (v ~ /^[A-Za-z0-9:\/._-]*$/ && length(v) <= 200) print $1 "=" v; else print $1 "=<원문 숨김, 길이 " length(v) ">" } /AWBS_RUNNER_TOKEN=/ && !/^AWBS_RUNNER_TOKEN=/ { print "경고: 토큰이 다른 줄에 붙어 있음(원문 숨김)" }' /home/keeproll/projects/agent-wbs/agent-runner/.env
   ```
 
   - `AWBS_GITHUB_REPO`: 줄이 없으면 Runner가 GitHub 연결을 켜지 않는다. 시험 저장소면 `https://github.com/keeproll/agent-wbs-sandbox`.

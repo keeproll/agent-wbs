@@ -187,8 +187,9 @@ docker 명령은 언제나 `docker compose -p awbs-prod -f <저장소>/agent-wbs
 5. 로그인 링크 받기: `… exec -T api awbs-entrypoint auth login-link` → 나온 주소를 브라우저로 연다(1회용).
 6. 화면에서 설정을 넣는다(6장의 SMTP·Telegram 포함).
 7. Runner 토큰을 발급하고 Runner 서비스를 설치한다(5장).
-8. 프로젝트를 등록한다. 「저장소 접근 확인」은 Runner가 해 주므로 7번 뒤에만 된다.
-   - 「등록 · 초기 분석 시작」을 누르면 Runner가 초기 분석을 시작하고 Claude·Codex CLI를 실제로 부른다(사용량 발생). 누를 시점은 owner가 정한다.
+8. 프로젝트를 등록한다. 「저장소 접근 확인」은 서버가 `repo_check` 작업을 대기열에 넣고 Runner가 그것을 가져가 처리해야 결과가 나오므로 7번 뒤에만 된다.
+   - 주의(2026-11-28 기준): 현재 기본 Runner 실행 파일은 `repo_check`·`github_check`·`bootstrap`·planning 작업을 가져가는 연결이 없다(별도 작업에서 연결 중). 그 연결이 병합되기 전에는 화면의 「저장소 접근 확인」·GitHub 「연결 확인」 결과가 오지 않는다. Runner 시작 때 한 번 보내는 GitHub 연결 보고는 된다.
+   - 「등록 · 초기 분석 시작」은 초기 분석 작업을 **대기열에 넣는다**. 수신 연결이 있는 Runner가 그 작업을 가져가면 Claude·Codex CLI를 실제로 부른다(사용량 발생). 누를 시점은 owner가 정한다.
 
 이미지 규칙과 이유
 
@@ -264,7 +265,13 @@ Runner 입력·보고 형식이 달라지는 배포는 **이 절차를 따를 �
     - `token` 방식은 서버의 GitHub 봉인 처리기(`POST /api/runner/github/key`, `GET /api/runner/github/credential`)를 쓴다. 이 처리기는 gh-cred(PR #22)로 main에 들어왔다. 쓸 때는 `docs/runner-github-setup.md` 절차(화면에 GitHub 토큰 저장)를 따른다.
     - M8-06 리허설은 token 방식의 키 등록·봉인 조회까지만 확인했다. 실제 GitHub 연결은 어느 방식으로도 확인하지 않았다.
   - `AWBS_ATTEMPT_AUTO`, `AWBS_CI_AUTO`: 줄이 없거나 `0`이면 꺼짐이다. `1`이면 실제 Claude·Codex 호출과 CI 실행이 시작된다. 켜는 것은 owner가 정할 때만 한다(OWNER-RUNBOOK 7단계).
-  - 확인 명령(비밀값 줄은 보이지 않는다): `grep -E '^(AWBS_URL|AWBS_AGENT_USER|AWBS_GITHUB_MODE|AWBS_GITHUB_REPO|AWBS_ATTEMPT_AUTO|AWBS_CI_AUTO)=' <저장소>/agent-runner/.env`
+  - 확인 명령(값이 예상 형식일 때만 보이고, 이상한 값·다른 줄에 붙은 토큰은 원문 대신 길이만 보인다):
+
+    ```bash
+    awk -F= '/^(AWBS_URL|AWBS_HOME|AWBS_AGENT_USER|AWBS_GITHUB_MODE|AWBS_GITHUB_REPO|AWBS_ATTEMPT_AUTO|AWBS_CI_AUTO)=/ { v = substr($0, length($1) + 2); if (v ~ /^[A-Za-z0-9:\/._-]*$/ && length(v) <= 200) print $1 "=" v; else print $1 "=<원문 숨김, 길이 " length(v) ">" } /AWBS_RUNNER_TOKEN=/ && !/^AWBS_RUNNER_TOKEN=/ { print "경고: 토큰이 다른 줄에 붙어 있음(원문 숨김)" }' <저장소>/agent-runner/.env
+    ```
+
+    - 왜 `grep`으로 줄을 그대로 보지 않나: `.env` 마지막 줄에 줄바꿈이 없을 때 토큰을 덧붙이면 `AWBS_CI_AUTO=0AWBS_RUNNER_TOKEN=…`처럼 한 줄이 되어, 설정 줄을 보여 주는 순간 토큰도 화면·기록에 나온다.
 
 #### 5.1.1 Runner 토큰 발급 — 반드시 그 Runner의 ID로
 
