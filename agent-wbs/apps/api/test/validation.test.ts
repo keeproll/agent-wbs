@@ -1,6 +1,6 @@
 import { createPool } from '@awbs/db';
 import { afterAll, expect, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { PlatformError, validationErrors } from '../src/platform/errors.ts';
 import { buildValidator } from '../src/platform/validation.ts';
 

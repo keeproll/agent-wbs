@@ -94,11 +94,10 @@ log "   데이터 파일 표식 sha256=$marker"
 
 mkdir -p "$work/cookies" "$work/api" && chmod 0700 "$work/cookies" "$work/api"
 api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
-  local stack="$1" port="$2" name="$3" origin="http://127.0.0.1:$2" jar="$work/cookies/$3" link token
-  link="$(dc "$stack" "$port" exec -T api awbs-entrypoint auth login-link)"
-  token="${link##*#login-token=}"
-  curl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
-    --data "{\"method\":\"link\",\"token\":\"$token\"}" "$origin/api/auth/session"
+  local stack="$1" port="$2" name="$3" origin="https://127.0.0.1:$2" jar="$work/cookies/$3"
+  dc "$stack" "$port" exec -T api node -e 'process.stdout.write(JSON.stringify({method: "pin", pin: require("fs").readFileSync(process.env.AWBS_LOGIN_PIN_FILE, "utf8").trim()}))' |
+    curl --cacert "$work/tls/ca.crt" -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
+      --data-binary @- "$origin/api/auth/session"
   mkdir -p "$work/api/$name" && chmod 0700 "$work/api/$name"
   local path file
   for path in /api/project /api/schedule /api/gates /api/runner-state '/api/history?limit=100' '/api/proposals?limit=100' \
@@ -109,7 +108,7 @@ api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
     echo "$path" >> "$work/api/$name/status.txt"
   done
 }
-log "3. 원본 API 응답 저장(로그인 링크 → GET 14개)"
+log "3. 원본 API 응답 저장(비밀 PIN → GET 14개)"
 api_snapshot "$src" "$src_port" src
 
 log "4. 백업(backup.sh)"

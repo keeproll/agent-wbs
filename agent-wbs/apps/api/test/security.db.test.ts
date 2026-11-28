@@ -1,11 +1,11 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { OPERATIONS } from '@awbs/shared/api';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink, issueRunnerToken, tokenHash } from '../src/platform/credentials.ts';
-import { datePin } from '../src/platform/date-pin.ts';
+import { buildApp } from './pin-fixture.ts';
+import { issueRunnerToken, tokenHash } from '../src/platform/credentials.ts';
 import { inEpoch } from '../src/platform/transaction.ts';
 
 const origin = 'http://127.0.0.1:3100';
@@ -65,8 +65,8 @@ beforeAll(async () => {
   await ownerPool.query('grant select,insert on security_effects to awbs_app');
   await ownerPool.query("insert into runner_commands(id,kind,epoch,payload,status) values('11111111-1111-4111-8111-111111111111','reset-cleanup',1,'{}','pending')");
   bearer = await issueRunnerToken(pool, 'test-runner', 'fake-public-key');
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   expect(login.statusCode, login.body).toBe(204);
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
@@ -115,21 +115,6 @@ describe('security contracts §8 Runner 전체 5종 표', () => {
   }
 });
 
-test('링크는 hash 저장·1회 소비·만료·소켓 loopback 판정', async () => {
-  const token = await issueLoginLink(pool);
-  const query = await pool.query('select token_hash from lead_login_tokens where token_hash=$1', [tokenHash(token)]);
-  expect(query.rows).toHaveLength(1);
-  const request = { method: 'POST' as const, url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } };
-  const lan = await app.inject({ ...request, remoteAddress: '192.168.1.5', headers: { origin, 'x-forwarded-for': '127.0.0.1' } });
-  expect(lan.statusCode).toBe(401);
-  const results = await Promise.all([app.inject(request), app.inject(request)]);
-  expect(results.map((r) => r.statusCode).sort()).toEqual([204, 401]);
-  const expired = await issueLoginLink(pool);
-  await pool.query("update lead_login_tokens set expires_at=now()-interval '1 hour' where used_at is null");
-  expect((await app.inject({ ...request, payload: { method: 'link', token: expired } })).statusCode).toBe(401);
-  expect(results.find((r) => r.statusCode === 204)?.headers['set-cookie']).toMatch(/HttpOnly; SameSite=Strict/);
-});
-
 test('팀장 변경은 Origin·CSRF 일치, Runner의 팀장 호출은 403', async () => {
   for (const headers of [{ cookie }, { cookie, origin }, { cookie, origin, 'x-csrf-token': 'wrong' }, { cookie, origin: 'http://evil.test', 'x-csrf-token': csrf }]) {
     expect((await app.inject({ method: 'POST', url: '/api/project/reset', headers, payload: { epoch: 1 } })).statusCode).toBe(403);
@@ -137,41 +122,20 @@ test('팀장 변경은 Origin·CSRF 일치, Runner의 팀장 호출은 403', asy
   for (const url of ['/api/project', '/api/project/reset', '/api/tasks/TASK-0001/approve']) {
     expect((await app.inject({ method: 'POST', url, headers: runnerHeaders(), payload: { epoch: 1 } })).statusCode).toBe(403);
   }
-  expect((await app.inject({ method: 'POST', url: '/api/auth/session', payload: { method: 'link', token: 'x' } })).statusCode).toBe(403);
-  const token = await issueLoginLink(pool);
-  expect((await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: 'http://evil.test' }, payload: { method: 'link', token } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: '/api/auth/session', payload: { method: 'pin', pin: 'x' } })).statusCode).toBe(403);
+  const token = TEST_PIN;
+  expect((await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: 'http://evil.test' }, payload: { method: 'pin', pin: token } })).statusCode).toBe(403);
 });
 
 test('세션 정보는 캐시하지 않고 만료된 세션은 사용할 수 없다', async () => {
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   const cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   const session = await app.inject({ url: '/api/session', headers: { cookie } });
-  expect(session.json()).toMatchObject({ principal: 'lead', method: 'link', expiresAt: expect.any(String), csrfToken: expect.any(String) });
+  expect(session.json()).toMatchObject({ principal: 'lead', method: 'pin', expiresAt: expect.any(String), csrfToken: expect.any(String) });
   expect(session.headers['cache-control']).toBe('no-store');
   await pool.query("update lead_sessions set expires_at=now()-interval '1 hour' where token_hash=$1", [tokenHash(cookie.slice('awbs_session='.length))]);
   expect((await app.inject({ url: '/api/session', headers: { cookie } })).statusCode).toBe(401);
-});
-
-test('PIN은 loopback 기본에서 비활성, LAN에서 시도 제한·세션 교체·로그아웃', async () => {
-  expect((await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: datePin(Date.now()) } })).statusCode).toBe(401);
-  const lan = buildApp(pool, false, { origin, lan: true });
-  try {
-    const login = () => lan.inject({ method: 'POST', url: '/api/auth/session', headers: { origin, cookie }, payload: { method: 'pin', pin: datePin(Date.now()) } });
-    const response = await login();
-    expect(response.statusCode, response.body).toBe(204);
-    expect((await app.inject({ url: '/api/session', headers: { cookie } })).statusCode).toBe(401);
-    const newCookie = String(response.headers['set-cookie']).split(';')[0] ?? '';
-    const session = (await lan.inject({ url: '/api/session', headers: { cookie: newCookie } })).json<{ method: string; csrfToken: string }>();
-    expect(session.method).toBe('pin');
-    const logout = await lan.inject({ method: 'DELETE', url: '/api/auth/session', headers: { cookie: newCookie, origin, 'x-csrf-token': session.csrfToken } });
-    expect(logout.statusCode).toBe(204);
-    expect((await lan.inject({ url: '/api/session', headers: { cookie: newCookie } })).statusCode).toBe(401);
-    for (let i = 0; i < 4; i++) await lan.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: '000000' } });
-    const limited = await login();
-    expect(limited.statusCode).toBe(429);
-    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
-  } finally { await lan.close(); }
 });
 
 test('동일 키 동시 전송은 한 번 처리하고 다른 경로의 키 재사용은 충돌한다', async () => {
@@ -223,22 +187,13 @@ test('앱을 다시 만들어도 저장한 응답을 재생하고 JSON 필드 �
   } finally { await restarted.close(); }
 });
 
-test('인증 CLI는 링크의 URL fragment·옛 비밀번호 명령 거부·오류 비밀값 생략을 지원한다', () => {
-  const cli = new URL('../src/platform/auth-cli.ts', import.meta.url).pathname;
-  const run = (command: string, input = '') => spawnSync(process.execPath, ['--conditions=awbs-source', cli, command], {
-    env: { DATABASE_URL: appUrl.href }, encoding: 'utf8', input,
+test('인증 CLI는 없는 명령과 비밀 입력 원문을 출력하지 않는다', () => {
+  const result = spawnSync(process.execPath, ['--conditions=awbs-source', new URL('../src/platform/auth-cli.ts', import.meta.url).pathname, 'unknown-secret-hunter2'], {
+    env: { DATABASE_URL: appUrl.href }, encoding: 'utf8', input: 'private-input-do-not-echo',
   });
-  const link = run('login-link');
-  expect(link.status, link.stderr).toBe(0);
-  expect(link.stdout).toMatch(/^http:\/\/127\.0\.0\.1:3100\/#login-token=[A-Za-z0-9_-]{43}\n$/);
-  expect(link.stderr).toBe('');
-  const password = run('set-password', 'CLI password only\n');
-  expect(password.status, password.stderr).toBe(1);
-  expect(password.stderr).toContain('당일 날짜 6자리 PIN');
-  expect(password.stdout + password.stderr).not.toContain('CLI password only');
-  const bad = run('unknown-secret-hunter2');
-  expect(bad.status).toBe(1);
-  expect(bad.stdout + bad.stderr).not.toContain('hunter2');
+  expect(result.status).toBe(1);
+  expect(result.stdout + result.stderr).not.toMatch(/hunter2|private-input-do-not-echo/);
+  expect(result.stderr).toContain('runner-token');
 });
 
 test('폐기 토큰·누락 세대·누락 멱등 키를 거부한다', async () => {
@@ -252,8 +207,8 @@ test('폐기 토큰·누락 세대·누락 멱등 키를 거부한다', async ()
 
 test('공통 오류는 입력 원문·스택·비밀값을 노출하지 않는다', async () => {
   // 앞의 테스트가 세션을 교체했으므로 별도 링크로 다시 로그인한다.
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] ?? '' };
   for (const url of ['/api/settings/app-url', '/missing?token=hunter2', '/%zz?token=hunter2']) {
     const response = await app.inject({ url, headers });
@@ -294,8 +249,8 @@ test('middleware 통과 뒤 초기화가 끝난 요청은 잠금 안에서 다�
 
 test('초기화 응답은 프로젝트 삭제 뒤에도 저장되어 같은 키 재전송 때 다시 초기화하지 않는다', async () => {
   await pool.query("insert into projects(name,repo_url,repo_owner,repo_name,lead_instruction,phase) values('재전송 시험','https://github.com/test/security','test','security','','boot')");
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   const cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   const session = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>();
   const request = { method: 'POST' as const, url: '/api/project/reset', headers: { cookie, origin, 'x-csrf-token': session.csrfToken, 'idempotency-key': 'reset-once' }, payload: { epoch: 2, confirmName: '재전송 시험', keepSettings: true } };

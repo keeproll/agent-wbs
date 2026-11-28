@@ -8393,60 +8393,10 @@
         }
       }
     },
-    "/api/auth/options": {
-      "get": {
-        "operationId": "getLoginOptions",
-        "summary": "로그인 방법과 PIN 기준 시간대",
-        "tags": [
-          "none"
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "로그인 방법과 PIN 기준 시간대",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "pinEnabled",
-                    "pinTimeZone"
-                  ],
-                  "properties": {
-                    "pinEnabled": {
-                      "type": "boolean"
-                    },
-                    "pinTimeZone": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "$ref": "#/components/responses/Error",
-            "description": "INTERNAL"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error",
-            "description": "UNAVAILABLE"
-          }
-        },
-        "x-error-codes": {
-          "500": [
-            "INTERNAL"
-          ],
-          "503": [
-            "UNAVAILABLE"
-          ]
-        }
-      }
-    },
     "/api/auth/session": {
       "post": {
         "operationId": "login",
-        "summary": "로그인(1회용 링크 loopback / 날짜 PIN)",
+        "summary": "비밀 PIN 로그인",
         "tags": [
           "none"
         ],
@@ -8456,57 +8406,33 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "required": [
-                      "method",
-                      "token"
-                    ],
-                    "properties": {
-                      "method": {
-                        "enum": [
-                          "link"
-                        ]
-                      },
-                      "token": {
-                        "type": "string",
-                        "minLength": 1,
-                        "writeOnly": true
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "required": [
-                      "method",
+                "type": "object",
+                "required": [
+                  "method",
+                  "pin"
+                ],
+                "properties": {
+                  "method": {
+                    "enum": [
                       "pin"
-                    ],
-                    "properties": {
-                      "method": {
-                        "enum": [
-                          "pin"
-                        ]
-                      },
-                      "pin": {
-                        "type": "string",
-                        "pattern": "^[0-9]{6}$",
-                        "minLength": 6,
-                        "maxLength": 6,
-                        "writeOnly": true
-                      }
-                    },
-                    "additionalProperties": false
+                    ]
+                  },
+                  "pin": {
+                    "type": "string",
+                    "pattern": "^[0-9]{6}$",
+                    "minLength": 6,
+                    "maxLength": 6,
+                    "writeOnly": true
                   }
-                ]
+                },
+                "additionalProperties": false
               }
             }
           }
         },
         "responses": {
           "204": {
-            "description": "로그인(1회용 링크 loopback / 날짜 PIN)"
+            "description": "비밀 PIN 로그인"
           },
           "400": {
             "$ref": "#/components/responses/Error",
@@ -8634,7 +8560,6 @@
                     },
                     "method": {
                       "enum": [
-                        "link",
                         "pin"
                       ]
                     },

@@ -1,3 +1,4 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -8,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, beforeEach, expect, inject, test, vi } from 'vitest';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { OPERATIONS } from '@awbs/shared/api';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 import { inEpoch } from '../src/platform/transaction.ts';
 import { exportProject } from '../src/reset/export.ts';
 import { installRunner } from '../src/runner/routes.ts';
@@ -55,12 +56,12 @@ beforeAll(async () => {
   await runMigrations(owner);
   await seedSystem(owner);
   bearer = await issueRunnerToken(pool, 'reset-runner', 'fake');
-  const response = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token: await issueLoginLink(pool) } });
+  const response = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: TEST_PIN } });
   cookie = String(response.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
 });
 beforeEach(async () => {
-  const tables = (await owner.query<{ tablename: string }>("select tablename from pg_tables where schemaname='public' and tablename not in ('lead_sessions','lead_login_tokens','lead_credentials','runner_tokens')")).rows;
+  const tables = (await owner.query<{ tablename: string }>("select tablename from pg_tables where schemaname='public' and tablename not in ('lead_sessions','login_guards','runner_tokens')")).rows;
   const c = await owner.connect();
   try {
     await c.query('begin');

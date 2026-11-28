@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from '@awbs/db';
 import { OPERATIONS, type Operation } from '@awbs/shared/api';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { DEFAULT_PIN_TIME_ZONE, verifyDatePin } from './date-pin.ts';
+import { verifyLoginPin } from './login-pin.ts';
 import { randomToken, tokenHash } from './credentials.ts';
 import { installErrors, PlatformError } from './errors.ts';
 import { dropChanges, flushChanges } from '../changes/events.ts';
 import { changedRunnerReference, redactRunnerInput, redactText } from './redact.ts';
 
-export interface SecurityOptions { origin: string; lan: boolean; port?: number; pinTimeZone?: string; now?: () => number }
+export interface SecurityOptions { origin: string; lan: boolean; port?: number; loginPinHash?: string; trustProxy?: string[]; now?: () => number }
 interface Session { token_hash: string; expires_at: Date; csrf: string }
 interface StoredResponse { status: number; payload: string | null; headers: Record<string, string> }
 interface Context {
@@ -70,10 +70,9 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   const originUrl = new URL(options.origin);
   const secure = originUrl.protocol === 'https:';
   const cookieName = secure ? '__Host-awbs_session' : 'awbs_session';
+  const clock = options.now ?? (() => performance.timeOrigin + performance.now());
   const localPort = options.port ?? Number(originUrl.port || (originUrl.protocol === 'https:' ? 443 : 80));
   const localOrigins = [`${originUrl.protocol}//127.0.0.1:${String(localPort)}`, `${originUrl.protocol}//[::1]:${String(localPort)}`].map((origin) => new URL(origin).origin);
-  // shortcut: 출처별 횟수는 재시작 때 초기화된다. 다중 서버 운영 시 DB 제한으로 옮긴다.
-  const pinAttempts = new Map<string, { count: number; resetAt: number }>();
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method];
     for (const method of methods) {
@@ -108,7 +107,7 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
       if (body?.runnerId !== undefined && body.runnerId !== token.runner_id) throw new PlatformError('FORBIDDEN_PRINCIPAL');
     } else if (principal === 'lead') {
       const token = cookieToken(request, cookieName);
-      const session = token ? (await pool.query<Session>('select token_hash,expires_at,csrf from lead_sessions where token_hash=$1 and expires_at>now()', [tokenHash(token)])).rows[0] : undefined;
+      const session = token ? (await pool.query<Session>('select token_hash,expires_at,csrf from lead_sessions where token_hash=$1 and expires_at>now() and pin_hash=$2', [tokenHash(token), options.loginPinHash ?? ''])).rows[0] : undefined;
       if (!session) throw new PlatformError('LEAD_UNAUTHORIZED');
       context.session = session;
     }
@@ -236,46 +235,50 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   app.addHook('onTimeout', async (request) => { await finish(request, false); });
 
   const cookie = (token: string, maxAge: number) => `${cookieName}=${token}; Path=/; Max-Age=${String(maxAge)}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
-  app.get('/api/auth/options', (_request, reply) => reply.header('Cache-Control', 'no-store').send({
-    pinEnabled: options.lan, pinTimeZone: options.pinTimeZone ?? DEFAULT_PIN_TIME_ZONE,
-  }));
   const login = OPERATIONS.find((op) => op.id === 'login');
   assert(login?.body);
   app.post('/api/auth/session', { schema: { body: login.body } }, async (request, reply) => {
     const client = request.platform?.client;
     assert(client);
-    const input = request.body as { method: 'link'; token: string } | { method: 'pin'; pin: string };
-    if (input.method === 'link') {
-      if (!loopback(request.raw.socket.remoteAddress)) throw new PlatformError('LOGIN_FAILED');
-      const result = await client.query('update lead_login_tokens set used_at=now() where token_hash=$1 and used_at is null and expires_at>now() returning id', [tokenHash(input.token)]);
-      if (!result.rowCount) throw new PlatformError('LOGIN_FAILED');
-    } else {
-      if (!options.lan) throw new PlatformError('LOGIN_FAILED');
-      const now = (options.now ?? Date.now)();
-      for (const [address, attempt] of pinAttempts) if (attempt.resetAt <= now) pinAttempts.delete(address);
-      // 프록시 헤더는 위조할 수 있으므로 실제 소켓 주소로만 구분한다.
-      const address = (request.raw.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
-      const attempt = pinAttempts.get(address) ?? { count: 0, resetAt: now + 60_000 };
-      if (attempt.count >= 5) {
-        reply.header('Retry-After', Math.max(1, Math.ceil((attempt.resetAt - now) / 1000)));
-        throw new PlatformError('RATE_LIMITED');
-      }
-      attempt.count++;
-      pinAttempts.set(address, attempt);
-      if (!verifyDatePin(input.pin, now, options.pinTimeZone)) throw new PlatformError('LOGIN_FAILED');
+    const input = request.body as { method: 'pin'; pin: string };
+    // 한 전역 행을 먼저 잠가 여러 요청·프로세스에서도 실패 횟수를 잃지 않는다.
+    await client.query("insert into login_guards(key) values('*') on conflict do nothing");
+    const global = (await client.query<{ failures: number; blocked_until: string; seen_at: string }>("select * from login_guards where key='*' for update")).rows[0];
+    assert(global);
+    const now = Math.max(Math.floor(clock()), Number(global.seen_at));
+    const address = `ip:${tokenHash(request.ip.replace(/^::ffff:/, ''))}`;
+    await client.query('insert into login_guards(key) values($1) on conflict do nothing', [address]);
+    const local = (await client.query<{ failures: number; blocked_until: string }>('select * from login_guards where key=$1 for update', [address])).rows[0];
+    assert(local);
+    const blockedUntil = Math.max(Number(global.blocked_until), Number(local.blocked_until));
+    if (blockedUntil > now) {
+      reply.header('Retry-After', Math.max(1, Math.ceil((blockedUntil - now) / 1000)));
+      throw new PlatformError('RATE_LIMITED');
+    }
+    const valid = verifyLoginPin(input.pin, options.loginPinHash ?? '');
+    const failures = valid ? 0 : global.failures + 1;
+    // 잠금에 5초를 더해 약 2.3초의 벽시계 역행에도 최소 대기 시간을 지킨다.
+    const delay = failures < 5 ? 0 : Math.min(900_000, 5_000 * 2 ** Math.min(8, failures - 5)) + 5_000;
+    await client.query("update login_guards set failures=$1,blocked_until=$2,seen_at=$3 where key='*'", [failures, delay ? now + delay : 0, now]);
+    const localFailures = valid || Number(local.blocked_until) > 0 ? (valid ? 0 : 1) : local.failures + 1;
+    await client.query('update login_guards set failures=$2,blocked_until=$3,seen_at=$4 where key=$1', [address, localFailures, localFailures >= 5 ? now + 65_000 : 0, now]);
+    await client.query("delete from login_guards where key<>'*' and key<>$1 and seen_at<$2 and blocked_until<$3", [address, now - 86_400_000, now]);
+    if (!valid) {
+      assert(request.platform);
+      request.platform.commitOnError = true;
+      throw new PlatformError('LOGIN_FAILED');
     }
     const old = cookieToken(request, cookieName);
     if (old) await client.query('delete from lead_sessions where token_hash=$1', [tokenHash(old)]);
     const token = randomToken();
-    // 기존 csrf 열에 방식을 접두어로 보관한다. 난수 부분은 여전히 32바이트다.
-    const csrf = `${input.method}.${randomToken()}`;
-    await client.query("insert into lead_sessions(token_hash,expires_at,csrf) values($1,now()+interval '12 hours',$2)", [tokenHash(token), csrf]);
+    const csrf = randomToken();
+    await client.query("insert into lead_sessions(token_hash,expires_at,csrf,pin_hash) values($1,now()+interval '12 hours',$2,$3)", [tokenHash(token), csrf, options.loginPinHash]);
     return reply.header('Cache-Control', 'no-store').header('Set-Cookie', cookie(token, 43_200)).code(204).send();
   });
   app.get('/api/session', (request, reply) => {
     const session = request.platform?.session;
     assert(session);
-    return reply.header('Cache-Control', 'no-store').send({ principal: 'lead', method: session.csrf.startsWith('link.') ? 'link' : 'pin', expiresAt: session.expires_at.toISOString(), csrfToken: session.csrf });
+    return reply.header('Cache-Control', 'no-store').send({ principal: 'lead', method: 'pin', expiresAt: session.expires_at.toISOString(), csrfToken: session.csrf });
   });
   app.delete('/api/auth/session', async (request, reply) => {
     const context = request.platform;

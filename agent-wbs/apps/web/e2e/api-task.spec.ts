@@ -4,7 +4,7 @@
  * 환경 변수가 없으면(일반 `W e2e`) 건너뛴다.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { fillPin, todayPin } from './support/pin.ts';
+import { fillPin, testPin } from './support/pin.ts';
 
 const apiAvailable = !!process.env.AWBS_E2E_API;
 test.skip(!apiAvailable, '실제 API 환경이 없다. pnpm --filter @awbs/web e2e:api:task로 실행한다.');
@@ -26,7 +26,7 @@ async function login(page: Page, path: string) {
   await page.goto(path);
   if (!sessionState) {
     await expect(page).toHaveURL(/\/login/);
-    await fillPin(page, todayPin());
+    await fillPin(page, testPin());
     await page.getByRole('button', { name: '로그인' }).click();
   }
   await expect(page).toHaveURL(path);

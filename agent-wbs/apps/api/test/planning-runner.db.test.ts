@@ -1,8 +1,9 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 import { installProjectRunner } from '../src/project/runner-routes.ts';
 import { installRunner } from '../src/runner/routes.ts';
 // Runner 쪽 실제 코드(M5-04). 시험 안에서만 가져온다: 실제 서버 경로·DB와 Runner의 Planning orchestration을 끝까지 붙여 본다.
@@ -118,8 +119,8 @@ beforeAll(async () => {
   await runMigrations(ownerPool);
   await seedSystem(ownerPool);
   bearer = await issueRunnerToken(pool, 'test-runner', 'fake-public-key');
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   expect(login.statusCode, login.body).toBe(204);
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;

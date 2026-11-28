@@ -28,7 +28,6 @@ x-app: &app
     AWBS_DB_HOST: postgres
     AWBS_DB_NAME: ${AWBS_DB_NAME:-awbs}
     LOG_LEVEL: ${LOG_LEVEL:-info}
-    AWBS_PIN_TIME_ZONE: ${AWBS_PIN_TIME_ZONE:-Asia/Seoul}
   group_add:
     - ${AWBS_SECRET_GID:?AWBS_SECRET_GID(비밀 파일 그룹 번호)를 정하세요}
   secrets:
@@ -137,11 +136,14 @@ services:
       AWBS_ORIGIN: https://127.0.0.1:${AWBS_WEB_PORT:-8443}
       AWBS_TLS_CERT_FILE: /run/secrets/api_crt
       AWBS_TLS_KEY_FILE: /run/secrets/api_key
+      AWBS_LOGIN_PIN_FILE: /run/secrets/login_pin
+      AWBS_TRUST_PROXY: ${AWBS_TRUST_PROXY:-127.0.0.1,::1}
       NODE_EXTRA_CA_CERTS: /run/secrets/ca_crt
     secrets:
       - ca_crt
       - api_crt
       - api_key
+      - login_pin
       - db_app_password
       - secret_key
     network_mode: service:web
@@ -169,6 +171,8 @@ services:
         condition: service_completed_successfully
 
 secrets:
+  login_pin:
+    file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/secrets/login-pin
   ca_crt:
     file: ${AWBS_PROD_HOME:-${HOME}/.agentwbs/prod}/tls/ca.crt
   web_crt:

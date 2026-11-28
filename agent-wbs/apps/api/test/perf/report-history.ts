@@ -1,3 +1,4 @@
+import { TEST_PIN } from '../pin-fixture.ts';
 /**
  * M6-01 보고서 상태 이력 성능 측정(재리뷰 3 문제 3). 시험이 아니라 측정 스크립트다.
  *
@@ -12,8 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '../../../../packages/db/src/index.ts';
 import { seoulDay } from '../../../../packages/shared/src/index.ts';
-import { buildApp } from '../../src/app.ts';
-import { issueLoginLink } from '../../src/platform/credentials.ts';
+import { buildApp } from '../pin-fixture.ts';
 import { reportAnchor } from '../../src/reports/service.ts';
 import { buildSnapshot } from '../../src/reports/snapshot.ts';
 
@@ -90,7 +90,7 @@ out.snapshotMs = runs.sort((a, b) => a - b)[1] ?? -1;
 const origin = 'http://127.0.0.1:3100';
 const app = buildApp(pool, false, { origin, lan: false });
 const srv = await app.listen({ host: '127.0.0.1', port: 0 });
-const login = await fetch(`${srv}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'link', token: await issueLoginLink(pool) }) });
+const login = await fetch(`${srv}/api/auth/session`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ method: 'pin', pin: TEST_PIN }) });
 const cookie = login.headers.get('set-cookie')?.split(';')[0] ?? '';
 const { csrfToken } = await (await fetch(`${srv}/api/session`, { headers: { cookie } })).json() as { csrfToken: string };
 const today = seoulDay(new Date());

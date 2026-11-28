@@ -1,3 +1,4 @@
+import { TEST_PIN } from '../pin-fixture.ts';
 /**
  * Task 대량 목록 성능 측정(srv-perf). 시험이 아니라 손으로 돌리는 측정 도구다.
  *
@@ -11,8 +12,7 @@
  */
 import { createPool, recreateTestDatabase, runMigrations, seedDemo, seedSystem } from '@awbs/db';
 import { writeFileSync } from 'node:fs';
-import { buildApp } from '../../src/app.ts';
-import { issueLoginLink } from '../../src/platform/credentials.ts';
+import { buildApp } from '../pin-fixture.ts';
 
 const origin = 'http://127.0.0.1:3100';
 const args = process.argv.slice(2);
@@ -110,8 +110,8 @@ for (const n of sizes) {
   const pool = createPool(appUrl.href, { max: 10, onError: () => undefined });
   const app = buildApp(pool, false, { origin, lan: false });
   try {
-    const token = await issueLoginLink(pool);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+    const token = TEST_PIN;
+    const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
     if (login.statusCode !== 204) throw new Error(`로그인 실패 ${String(login.statusCode)} ${login.body}`);
     const cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
     const time = async (path: string) => {

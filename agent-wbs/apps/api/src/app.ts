@@ -27,6 +27,7 @@ import { resolveBasePipelineSha } from './ci/service.ts';
 export function buildApp(pool: Pool, logger: FastifyServerOptions['logger'] = false,
   security: SecurityOptions = { origin: 'http://127.0.0.1:3100', lan: false }, execution: ExecutionOptions = {}, pdf: PdfOptions = {}, https?: ServerOptions): FastifyInstance {
   const app = Fastify({
+    trustProxy: security.trustProxy ?? false,
     ...(https ? { https } : {}),
     logger,
     schemaController: { compilersFactory: { buildValidator } },

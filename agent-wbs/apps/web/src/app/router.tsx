@@ -7,7 +7,7 @@
  * - `/change/:cpRef` — 변경 제안 상세(CP 키 또는 id, M3-05).
  * - `/ci/:runId` — 빌드·통합 실행 상세(M7-05). 서버 알림 ref의 path와 같다.
  * - `/settings/:tab` — 설정 탭(G§4.9).
- * 모든 하위 주소의 해석 규칙(알림 링크 → 주소)은 shared/auth/login-link.ts 한 곳에 있다.
+ * 모든 하위 주소의 해석 규칙(알림 링크 → 주소)은 shared/auth/return-path.ts 한 곳에 있다.
  *
  * 편집 보호(useBlocker)를 쓰려면 data router(createBrowserRouter)가 필요하다.
  */

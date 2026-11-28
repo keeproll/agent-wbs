@@ -1,7 +1,8 @@
+import { TEST_PIN } from './pin-fixture.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { issueLoginLink, issueRunnerToken } from '../src/platform/credentials.ts';
+import { buildApp } from './pin-fixture.ts';
+import { issueRunnerToken } from '../src/platform/credentials.ts';
 
 const dbUrl = new URL(inject('testDatabaseUrl'));
 dbUrl.pathname += '_validation';
@@ -31,8 +32,8 @@ beforeAll(async () => {
   await runMigrations(owner);
   await seedSystem(owner);
   bearer = await issueRunnerToken(pool, 'validation-runner', 'fake');
-  const token = await issueLoginLink(pool);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link', token } });
+  const token = TEST_PIN;
+  const login = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: token } });
   expect(login.statusCode).toBe(204);
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
@@ -78,19 +79,19 @@ describe('엄격한 본문 검증', () => {
   });
 
   test('실제 로그인도 extraField를 제거해 성공시키지 않고 링크를 소비하지 않는다', async () => {
-    const token = await issueLoginLink(pool);
+    const token = TEST_PIN;
     const request = { method: 'POST' as const, url: '/api/auth/session', headers: { origin } };
-    const rejected = await app.inject({ ...request, payload: { method: 'link', token, extraField: 'secret-value-do-not-echo' } });
+    const rejected = await app.inject({ ...request, payload: { method: 'pin', pin: token, extraField: 'secret-value-do-not-echo' } });
     expect(rejected.statusCode).toBe(400);
     expect(rejected.json<InputResponse>().error.errors).toContainEqual({ path: 'extraField', rule: 'additionalProperties', message: expect.any(String) });
     expect(rejected.body).not.toContain(token);
-    expect((await app.inject({ ...request, payload: { method: 'link', token } })).statusCode).toBe(204);
+    expect((await app.inject({ ...request, payload: { method: 'pin', pin: token } })).statusCode).toBe(204);
   });
 
-  test('실제 로그인의 누락 token을 errors[]로 안내한다', async () => {
-    const response = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'link' } });
+  test('실제 로그인의 누락 PIN을 errors[]로 안내한다', async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin' } });
     expect(response.statusCode).toBe(400);
-    expect(response.json<InputResponse>().error.errors).toContainEqual({ path: 'token', rule: 'required', message: expect.any(String) });
+    expect(response.json<InputResponse>().error.errors).toContainEqual({ path: 'pin', rule: 'required', message: expect.any(String) });
   });
 });
 

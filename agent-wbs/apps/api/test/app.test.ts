@@ -1,6 +1,6 @@
 import { createPool } from '@awbs/db';
 import { afterAll, describe, expect, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { loadConfig } from '../src/config.ts';
 
 // 1번 포트에는 DB가 없다.
@@ -28,7 +28,7 @@ describe('loadConfig', () => {
   const DATABASE_URL = 'postgres://u:secret@127.0.0.1:25442/awbs_dev';
 
   test('기본값은 127.0.0.1:3100, 풀 10이다', () => {
-    expect(loadConfig({ DATABASE_URL })).toMatchObject({ host: '127.0.0.1', port: 3100, poolMax: 10 });
+    expect(loadConfig({ DATABASE_URL, AWBS_LOGIN_PIN: '739284' })).toMatchObject({ host: '127.0.0.1', port: 3100, poolMax: 10 });
   });
 
   test.each([

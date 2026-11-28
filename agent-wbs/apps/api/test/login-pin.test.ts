@@ -1,0 +1,45 @@
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { loadConfig } from '../src/config.ts';
+import { hashLoginPin, loadLoginPin, validateLoginPin, verifyLoginPin } from '../src/platform/login-pin.ts';
+
+test('비밀 PIN은 해시하고 올바른 값만 상수 시간 대조한다', () => {
+  const hash = hashLoginPin('739284');
+  expect(hash).not.toContain('739284');
+  expect(verifyLoginPin('739284', hash)).toBe(true);
+  expect(verifyLoginPin('739285', hash)).toBe(false);
+  expect(verifyLoginPin('73928x', hash)).toBe(false);
+});
+test.each(['', '12345', '1234567', '１２３４５６', '739284\n', ' 739284'])('잘못된 형식은 값 노출 없이 거부한다 (%s)', pin => {
+  expect(() => validateLoginPin(pin)).toThrow('숫자 6자리');
+});
+test.each(['000000', '111111', '999999', '123456', '654321', '012345', '789012', '210987', '121212', '123123', '112233', '123321'])('쉬운 PIN을 거부한다 (%s)', pin => {
+  expect(() => validateLoginPin(pin)).toThrow('추측하기 쉬운');
+});
+test('환경 변수·0600 파일과 기동 거부: 오류에 PIN·파일 경로를 남기지 않는다', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'awbs-pin-'));
+  const file = join(dir, 'secret');
+  try {
+    writeFileSync(file, '739284\n', { mode: 0o600 });
+    expect(loadLoginPin({ AWBS_LOGIN_PIN_FILE: file })).toBe(loadLoginPin({ AWBS_LOGIN_PIN: '739284' }));
+    expect(() => loadLoginPin({})).toThrow('설정이 필요');
+    expect(() => loadLoginPin({ AWBS_LOGIN_PIN_FILE: file, AWBS_LOGIN_PIN: '739284' })).toThrow('하나만');
+    chmodSync(file, 0o644);
+    expect(() => loadLoginPin({ AWBS_LOGIN_PIN_FILE: file })).toThrow('0600');
+    chmodSync(file, 0o600);
+    symlinkSync(file, join(dir, 'link'));
+    expect(() => loadLoginPin({ AWBS_LOGIN_PIN_FILE: join(dir, 'link') })).toThrow('비밀 파일');
+    writeFileSync(file, '73928x');
+    try { loadLoginPin({ AWBS_LOGIN_PIN_FILE: file }); } catch (error) {
+      expect(String(error)).not.toMatch(/73928x|secret/);
+    }
+    const env = { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_pin', NODE_ENV: 'production', AWBS_TLS_CERT_FILE: 'cert', AWBS_TLS_KEY_FILE: 'key' };
+    expect(() => loadConfig(env)).toThrow('로그인 PIN');
+    expect(() => loadConfig({ ...env, AWBS_LOGIN_PIN: '73928x' })).toThrow('숫자 6자리');
+    expect(loadConfig({ ...env, AWBS_LOGIN_PIN: '739284' }).trustProxy).toBeUndefined();
+    expect(loadConfig({ ...env, AWBS_LOGIN_PIN: '739284', AWBS_TRUST_PROXY: '127.0.0.1,10.0.0.0/8' }).trustProxy).toEqual(['127.0.0.1', '10.0.0.0/8']);
+    expect(() => loadConfig({ ...env, AWBS_LOGIN_PIN: '739284', AWBS_TRUST_PROXY: 'true' })).toThrow('신뢰하는 프록시');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

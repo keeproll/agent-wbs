@@ -55,7 +55,7 @@
   - FK 기본 `ON DELETE RESTRICT`. (가리키는 행이 있으면 지우지 못하게 막는다.)
   - 이력·추가 전용·실행 기록은 초기화 함수에서만 물리 삭제한다.
   - 계약에 삭제 API가 있는 비이력 관계·설정·토큰은 아래 표에서만 앱이 직접 삭제할 수 있다. 삭제하는 트랜잭션에서 이력을 함께 남긴다.
-    - 표: `task_dependencies`, `checklist_items`, `task_specs`, `task_designs`, `task_outputs`, `task_grades`, `task_subagents`, `task_design_items`, `task_source_links`, `mail_recipients`, `blackout_days`, `lead_sessions`, `lead_login_tokens`, `lead_credentials`, `runner_tokens`, `secrets`, `file_delete_queue`.
+    - 표: `task_dependencies`, `checklist_items`, `task_specs`, `task_designs`, `task_outputs`, `task_grades`, `task_subagents`, `task_design_items`, `task_source_links`, `mail_recipients`, `blackout_days`, `lead_sessions`, `login_guards`, `runner_tokens`, `secrets`, `file_delete_queue`.
     - 쓰이는 곳의 예: 의존성 삭제(`DELETE /api/dependencies/:id`), 체크리스트 삭제, 등급 해제, 수신자 삭제, 로그아웃·토큰 폐기, 파일 삭제 worker의 성공 처리.
     - 예: 선행 관계 삭제는 허용하지만 Task 이력 삭제는 금지다.
   - `change_events`는 7일 보존 정리 함수로만 지운다.
@@ -92,10 +92,9 @@
 - `file_delete_queue`
   - epoch, path, reason, attempts, last_error
   - 근거: §9.5-1
-- `lead_sessions` / `lead_login_tokens` / `lead_credentials`
-  - `lead_sessions`: token_hash unique·만료·csrf
-  - `lead_login_tokens`: 1회용 hash·만료·used_at
-  - `lead_credentials`: 이전 LAN 비밀번호 해시 표. 2026-11-28부터 날짜 PIN으로 바뀌어 인증에서는 읽거나 쓰지 않는다. 옛 값은 무시하며 기존 마이그레이션과 표는 보존한다. PIN은 저장하지 않는다.
+- `lead_sessions`: token_hash unique·만료·csrf·pin_hash. PIN 변경 시 이전 세션을 거부·삭제한다.
+- `login_guards`: key(전역 또는 주소 지문), failures, blocked_until, seen_at. 재시작 뒤에도 잠금을 유지한다. 앱은 SELECT/INSERT/UPDATE/DELETE만 가능하며 프로젝트 초기화로 지우지 않는다.
+- 0049 전환에서 사용하지 않는 이전 로그인 표 둘을 제거하고 기존 세션을 폐기한다. PIN 평문은 DB에 넣지 않는다.
   - 근거: owner Q-01
 - `runner_tokens`
   - token_hash unique, runner_id, public_key, revoked_at

@@ -1,6 +1,6 @@
 import { createPool } from '@awbs/db';
 import { expect, inject, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 
 test('GET /health/db는 실제 DB에서 200과 지연 시간을 준다', async () => {
   const pool = createPool(inject('testDatabaseUrl'), { onError: () => undefined });

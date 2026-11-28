@@ -12,12 +12,6 @@ async function credentialWrite<T>(pool: Pool, fn: (client: PoolClient) => Promis
   return inEpoch(pool, state.epoch, fn);
 }
 
-export async function issueLoginLink(pool: Pool): Promise<string> {
-  const token = randomToken();
-  await credentialWrite(pool, (client) => client.query("insert into lead_login_tokens(token_hash,expires_at) values($1,now()+interval '5 minutes')", [tokenHash(token)]));
-  return token;
-}
-
 export async function issueRunnerToken(pool: Pool, runnerId: string, publicKey: string): Promise<string> {
   if (!runnerId.trim() || !publicKey.trim()) throw new Error('Runner ID와 공개키가 필요합니다.');
   const token = randomToken();

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { attemptFor, harness, projectWith, type Harness, type ProjectFixture } from './m208-fixture.ts';
 import { judgedTasks } from '../src/policy/judged.ts';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { installRunner } from '../src/runner/routes.ts';
 import { issueRunnerToken } from '../src/platform/credentials.ts';
 

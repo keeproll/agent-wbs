@@ -5,6 +5,7 @@ Web UI · REST API · PostgreSQL. 계획은 [`docs/plan`](../docs/plan/architect
 Node 26.13 이상(26 계열)과 pnpm 12.16.1이 필요하다. 저장소 루트에서 실행한다.
 
 ```sh
+# 먼저 owner의 비밀 PIN 파일(0600)을 만들고 AWBS_LOGIN_PIN_FILE을 지정한다.
 pnpm -C agent-wbs env:init          # .env 생성(무작위 DB 비밀번호, 커밋하지 않음). 최초 1회
 docker compose -p awbs -f agent-wbs/compose.yaml up -d --wait postgres
 pnpm -C agent-wbs install --frozen-lockfile
@@ -98,6 +99,6 @@ SHA-256은 바이트의 지문을 계산하는 함수다. `JudgedContent`는 판
 
 ## 로그인
 
-기본 접속은 이 PC(loopback) 전용이며 `pnpm -C agent-wbs --filter @awbs/api auth login-link`로 받은 1회용 링크를 연다. LAN을 명시적으로 켠 경우 로그인 화면의 6칸에 서버 시간대의 오늘 날짜 PIN(YYMMDD, 예: 2026-11-28 → 261128)을 입력한다. `AWBS_PIN_TIME_ZONE`으로 시간대를 바꿀 수 있고 기본은 `Asia/Seoul`이다. 자정 앞뒤 5초는 경계를 사이에 둔 두 날짜를 허용한다. 로그인 세션은 날짜 변경과 관계없이 원래 12시간 만료까지 유지한다.
+로그인은 owner가 정한 비밀 PIN 6자리다. `AWBS_LOGIN_PIN_FILE`(0600 파일) 또는 `AWBS_LOGIN_PIN` 중 하나를 설정한다. 누락·잘못된 형식·쉬운 번호는 API 시작을 거부한다. 변경 후 API를 재시작하면 기존 세션을 폐기한다. 세션은 발급 후 12시간 고정 만료다. 자세한 설정은 `docs/ops/pin-only-interface.md`와 contracts §2.4를 따른다.
 
-**LAN 모드에서는 같은 네트워크 누구나 날짜로 접속 가능하다.** 신뢰하는 네트워크에서만 켜고 기본 loopback 전용 접속을 권장한다. 60초 5회 시도 제한·Origin·CSRF 검사는 유지한다. 기존 LAN 비밀번호 해시는 사용하지 않으며 `auth set-password`는 폐지했다. PIN을 발급·저장하거나 로그로 출력하지 않는다.
+주소별 제한과 DB에 저장하는 전체 점증 잠금으로 공개 접속의 PIN 추측을 제한한다. 신뢰 프록시 설정 `AWBS_TRUST_PROXY`는 기본 미설정이며 실제 프록시 IP/CIDR만 지정한다.

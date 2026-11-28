@@ -1,7 +1,7 @@
 import { createConnection } from 'node:net';
 import { createPool } from '@awbs/db';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from './pin-fixture.ts';
 import { loggerOptions } from '../src/log.ts';
 
 let output = '';

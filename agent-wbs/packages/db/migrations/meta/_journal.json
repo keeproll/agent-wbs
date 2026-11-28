@@ -309,6 +309,13 @@
       "when": 1795740000048,
       "tag": "0048_20261128_subagent_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1795740000049,
+      "tag": "0049_20261128_owner_pin",
+      "breakpoints": true
     }
   ]
 }

@@ -50,6 +50,7 @@ try {
   }
   const dbPort = created ? command('docker', ['port', name, '5432/tcp']).split(':').at(-1) : '1';
   const env = { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --conditions=awbs-source`,
+    AWBS_LOGIN_PIN: '739284',
     DATABASE_URL: `postgres://awbs_owner:${password}@127.0.0.1:${dbPort ?? ''}/awbs_test_m801`,
     AWBS_E2E_PORT: String(webPort), AWBS_E2E_API: `http://127.0.0.2:${String(apiPort)}`, AWBS_PORT: String(apiPort),
     AWBS_ACCEPTANCE_OUT: out, AWBS_ACCEPTANCE_JSON: join(out, 'playwright.json'),

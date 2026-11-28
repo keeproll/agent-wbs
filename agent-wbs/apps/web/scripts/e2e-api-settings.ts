@@ -8,7 +8,7 @@
  *
  * 하는 일(끝나면 모두 지운다):
  * 1. 이 시험 전용 PostgreSQL 컨테이너(m308-e2e-pg-…)를 빈 포트에 띄운다. 개발용 awbs-postgres는 건드리지 않는다.
- * 2. migration → system seed → API 기동(LAN 모드) → auth CLI로 1회용 링크 발급.
+ * 2. migration → system seed → API 기동(LAN 모드) → 비밀 PIN 설정.
  *    LAN 모드는 127.0.0.1이 아닌 주소에서만 켜지므로 API는 127.0.0.2(같은 PC의 다른 loopback 주소)에 띄운다.
  *    화면(preview 서버 127.0.0.1)이 API로 요청을 넘기므로 API가 보는 접속 주소는 127.0.0.1(loopback)이다.
  * 3. Playwright `api-settings` 시험을 실행한다.
@@ -48,7 +48,7 @@ try {
   const env = {
     ...process.env,
     DATABASE_URL: `postgres://awbs_owner:${dbPassword}@127.0.0.1:${String(dbPort)}/awbs_e2e`,
-    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_PIN_TIME_ZONE: 'Asia/Seoul',
+    AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_LOGIN_PIN: '739284',
     AWBS_ORIGIN: `http://127.0.0.1:${String(webPort)}`, LOG_LEVEL: 'warn',
   };
   const node = (args: string[]) => execFileSync('node', ['--conditions=awbs-source', ...args], { cwd: ROOT, env, encoding: 'utf8' });
@@ -59,15 +59,12 @@ try {
     if (await fetch(`http://127.0.0.2:${String(apiPort)}/health`).then((r) => r.ok, () => false)) break;
     await sleep(250);
   }
-  const token = (link: string) => new URL(link.trim()).hash.replace('#login-token=', '');
-  const linkA = token(node(['apps/api/src/platform/auth-cli.ts', 'login-link']));
   const result = spawnSync('node', ['scripts/playwright.ts', 'api-settings', ...process.argv.slice(2).filter((a) => a !== '--')], {
     stdio: 'inherit',
     env: {
       ...process.env,
       AWBS_E2E_PORT: String(webPort),
       AWBS_E2E_API: `http://127.0.0.2:${String(apiPort)}`,
-      AWBS_E2E_LINK_TOKEN: linkA,
     },
   });
   exitCode = result.status ?? 1;

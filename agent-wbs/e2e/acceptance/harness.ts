@@ -6,7 +6,7 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createPool, runMigrations, seedSystem } from '../../packages/db/src/index.ts';
-import { buildApp } from '../../apps/api/src/app.ts';
+import { buildApp } from '../../apps/api/test/pin-fixture.ts';
 import { issueRunnerToken } from '../../apps/api/src/platform/credentials.ts';
 import { installRunner } from '../../apps/api/src/runner/routes.ts';
 import { registerRunnerMessageRoutes } from '../../apps/api/src/messages/routes.ts';

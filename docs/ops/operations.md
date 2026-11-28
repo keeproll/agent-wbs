@@ -66,14 +66,13 @@ docker 명령은 언제나 `docker compose -p awbs-prod -f <저장소>/agent-wbs
   - Telegram 발송 반복 처리는 api 프로세스(`apps/api/src/main.ts`의 `startNotifyWorker`)에서 돈다. worker는 Telegram을 보내지 않는다.
 - DB에는 관리자가 아니라 앱 전용 로그인 `awbs_app_login`으로 접속한다(3장 「DB 로그인 두 개」).
 - api는 web 컨테이너의 네트워크 공간을 같이 쓰고, 그 안의 `127.0.0.1:3100`에서만 듣는다.
-  - 왜: api에게는 모든 요청이 같은 PC 안(loopback)에서 온 것으로 보인다. 그래서 개발 때와 같은 보안 규칙(1회용 로그인 링크, Origin 검사)을 그대로 쓴다.
-  - 예: api를 `0.0.0.0`에서 듣게 하면 LAN 공개로 판단한다. `AWBS_ALLOW_LAN=true`와 실제 접속 Origin을 명시해야 하며, 같은 네트워크 누구나 오늘 날짜 PIN으로 로그인할 수 있다.
-- `AWBS_ORIGIN`은 `http://127.0.0.1:5173`이다. 화면 포트를 바꾸면 함께 바뀐다(compose가 자동으로 맞춘다).
-  - Origin(브라우저 주소의 「프로토콜·호스트·포트」 묶음)이 다르면 변경 요청이 `FORBIDDEN_PRINCIPAL`로 거부된다.
-- LAN PIN은 서버 시간대의 오늘 날짜 6자리 YYMMDD다(예: 2026년 11월 28일 → 261128). `AWBS_PIN_TIME_ZONE`으로 시간대를 바꿀 수 있고 기본은 `Asia/Seoul`이다. 운영 compose도 같은 환경 변수를 받는다.
-- 자정 앞뒤 5초는 두 날짜 PIN을 모두 허용한다. 이 PC의 약 2.3초 시계 역행을 흡수하기 위한 여유다. 날짜가 바뀌어도 로그인 세션은 원래 12시간 만료까지 유지한다.
-- PIN은 발급하거나 저장하지 않는다. 예전 LAN 비밀번호 해시는 사용하지 않고 `auth set-password`도 폐지했다. PIN 값을 로그에 남기지 않는다.
-- **LAN을 켜면 같은 네트워크 누구나 날짜로 접속 가능하다.** 시작 로그와 로그인 화면에도 이 경고를 표시한다. 기본 loopback 전용 접속을 유지하고, LAN은 신뢰하는 네트워크에서만 켠다. socket 주소별 60초 5회 제한·Origin·CSRF 검사는 계속 적용된다.
+  - nginx는 외부 XFF를 실제 주소로 덮어쓴다. compose는 `AWBS_TRUST_PROXY=127.0.0.1,::1`로 nginx만 신뢰한다. 설정 자체의 기본값은 미설정(불신)이다.
+  - 외부 바인딩에는 `AWBS_ALLOW_LAN=true`와 실제 접속 Origin이 필요하다. 인증 방식은 바인딩과 관계없이 비밀 PIN 하나다.
+- `AWBS_ORIGIN`은 기본 `https://127.0.0.1:8443`이다. 화면 포트를 바꾸면 compose가 맞춘다. 변경 요청의 Origin과 CSRF가 다르면 거부한다.
+- PIN 파일은 `<설치 설정 폴더>/secrets/login-pin`(0600, API 실행 사용자 소유). 컨테이너는 `AWBS_LOGIN_PIN_FILE=/run/secrets/login_pin`으로 읽는다. 숫자 6자리와 선택 LF 하나만 쓴다. 환경 변수 방식을 쓸 때는 파일 설정을 제거하고 `AWBS_LOGIN_PIN` 비밀 변수만 지정한다. 두 개 동시 설정·누락·형식 오류·쉬운 번호는 기동을 거부한다.
+- PIN 변경: 비밀 파일 또는 환경 변수를 안전하게 교체하고 API를 재시작한다. 이전 PIN 세션은 삭제한다. 같은 PIN으로 재시작하면 세션은 남으며, 원래 발급 후 12시간에 만료한다. 번호를 명령 인수·로그·보고·저장소에 넣지 않는다. Runner 토큰은 별개다.
+- 주소별 연속 실패 5회는 65초 잠금. 전체 연속 실패 5회부터 10초, 15초, 25초… 최대 905초 잠금. DB에 저장하여 재시작으로 풀리지 않는다. 성공한 주소 카운터와 전체 연속 실패는 초기화한다. 화면에 남은 시간이 나온다. 공격자가 전체 잠금으로 신규 로그인을 늦출 수 있으며 기존 세션은 계속 쓸 수 있다.
+- 상세 설정·검증·설치기 협업은 [PIN 파일 계약](pin-only-interface.md)과 contracts §2.4를 따른다.
 - PDF 내려받기를 위해 Chromium(PDF를 만드는 브라우저 엔진)이 이미지에 들어 있다.
 
 ### 1.5 worker
@@ -118,14 +117,16 @@ docker 명령은 언제나 `docker compose -p awbs-prod -f <저장소>/agent-wbs
 ### 3.1 비밀 파일
 
 - 비밀값은 **파일**로 넘긴다. 이미지·저장소·compose 파일에는 넣지 않는다.
-- 운영 비밀 파일은 세 개이고, `prod-init.sh`가 처음 한 번 만든다. 권한은 0600(만든 사람만 읽고 쓰기)이다.
+- 운영 비밀 파일은 네 개이고, `prod-init.sh`가 처음 한 번 만든다. 권한은 0600(만든 사람만 읽고 쓰기)이다.
   - `~/.agentwbs/prod/secrets/db-password`: DB **관리자**(`awbs_owner`) 비밀번호. postgres와 migrate만 쓴다.
   - `~/.agentwbs/prod/secrets/db-app-password`: **앱 전용 로그인**(`awbs_app_login`) 비밀번호. api·worker가 쓴다.
   - `~/.agentwbs/prod/secrets/secret-key`: DB에 SMTP 비밀번호·Telegram 토큰·GitHub 토큰을 암호화해 넣을 때 쓰는 키(`AWBS_SECRET_KEY`). api·worker가 쓴다.
+  - `~/.agentwbs/prod/secrets/login-pin`: API만 읽는 비밀 PIN. owner가 바꿀 때 파일을 교체하고 API를 재시작한다.
 - compose는 필요한 파일만 각 컨테이너의 `/run/secrets/`에 붙인다.
   - postgres: `db-password`
   - migrate: `db-password`, `db-app-password`
-  - api·worker: `db-app-password`, `secret-key` (관리자 비밀은 붙이지 않는다)
+  - api: `db-app-password`, `secret-key`, `login-pin` (관리자 비밀은 붙이지 않는다)
+  - worker: `db-app-password`, `secret-key` (PIN은 붙이지 않는다)
 - app 이미지의 진입점(`deploy/app-entrypoint.sh`)이 파일을 읽어, 실행할 프로그램 하나의 환경 변수(`DATABASE_URL`, `AWBS_SECRET_KEY`)로 넘긴다.
   - 정확히 말하면: 비밀값은 이미지·compose 파일·`docker inspect` 구성 정보에는 없다. 하지만 **실행 중인 api·worker 프로그램의 환경에는 있다.** 그 프로그램이 DB에 접속하고 토큰을 풀려면 값이 필요하기 때문이다.
   - 그래서 컨테이너 안에 들어갈 수 있는 사람(docker 그룹)은 그 값을 볼 수 있다. docker 그룹은 owner 계정만 둔다.
@@ -184,7 +185,7 @@ docker 명령은 언제나 `docker compose -p awbs-prod -f <저장소>/agent-wbs
 2. 이미지 빌드: `bash /home/keeproll/projects/agent-wbs/agent-wbs/deploy/build.sh` → 마지막 줄이 꼬리표(지금 커밋의 짧은 해시)다.
 3. 꼬리표 정하기: `bash /home/keeproll/projects/agent-wbs/agent-wbs/deploy/set-image.sh <꼬리표>` → `~/.agentwbs/prod/deploy.env`에 적힌다.
 4. 기동: `… up -d --wait`
-5. 로그인 링크 받기: `… exec -T api awbs-entrypoint auth login-link` → 나온 주소를 브라우저로 연다(1회용).
+5. HTTPS 화면을 열고 owner의 비밀 PIN 6자리를 입력한다. 파일 내용이나 입력 화면을 보고에 보내지 않는다.
 6. 화면에서 프로젝트를 등록하고 설정을 넣는다(6장의 SMTP·Telegram 포함).
 7. Runner 토큰을 발급하고 Runner 서비스를 설치한다(5장).
 
