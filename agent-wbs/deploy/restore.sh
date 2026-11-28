@@ -63,8 +63,7 @@ if [[ $explicit == 0 ]]; then
   done
 fi
 for kind in app web; do
-  id="$(docker image inspect -f '{{.Id}}' "awbs-$kind:$tag" 2>/dev/null || true)"
-  if [[ -z "$id" ]]; then
+  if ! id="$(docker image inspect -f '{{.Id}}' "awbs-$kind:$tag")" || [[ -z "$id" ]]; then
     echo "이미지 awbs-$kind:$tag 가 이 PC에 없습니다. 백업한 커밋($(field git_commit))으로 build.sh를 실행해 준비한 뒤, AWBS_IMAGE_TAG=<꼬리표>로 다시 실행하세요." >&2
     exit 6
   fi
@@ -77,14 +76,18 @@ done
 export AWBS_IMAGE_TAG="$tag"
 log "이미지: awbs-app:$tag, awbs-web:$tag ($([[ $explicit == 1 ]] && echo '직접 정함' || echo 'manifest와 ID 같음'))"
 
+# 필수 입력 누락은 볼륨을 만들기 전에 compose의 구체적인 오류와 함께 중단한다.
+"${compose[@]}" config --quiet
+
 log "파일 sha256 대조"
 (cd "$backup" && sed -n 's/^sha256 //p' manifest.txt | sha256sum --check --quiet)
 
-for volume in "$AWBS_STACK-pgdata" "$AWBS_STACK-data"; do
-  if docker volume inspect "$volume" >/dev/null 2>&1; then
+existing_volumes="$(docker volume ls --format '{{.Name}}')"
+for volume in $existing_volumes; do
+  case "$volume" in "$AWBS_STACK-pgdata"|"$AWBS_STACK-data")
     echo "볼륨 $volume 이(가) 이미 있습니다. 복원은 빈 곳에만 합니다(이 스크립트 머리말 「안전 규칙」)." >&2
-    exit 3
-  fi
+    exit 3 ;;
+  esac
 done
 
 log "빈 DB 서버 준비"
@@ -114,18 +117,27 @@ if ! diff -u "$backup/fingerprint.tsv" "$backup/fingerprint.restored.tsv" >&2; t
   echo "복원한 표 내용이 백업과 다릅니다(위 diff). 대상 볼륨을 지우고 원인을 확인하세요." >&2
   exit 4
 fi
-log "표 $(wc -l < "$backup/fingerprint.tsv")개 행 수·지문 모두 같음"
+tables="$(wc -l < "$backup/fingerprint.tsv")"
+log "표 ${tables}개 행 수·지문 모두 같음"
 
-check="$(psql_to "$db" -tAc "select pg_current_xact_id() > greatest(
+history="$(psql_to "$db" -tAc "select to_regclass('public.commit_log') is not null
+  and to_regclass('public.commit_real') is not null
+  and to_regclass('public.state_log') is not null
+  and to_regclass('public.global_log') is not null")"
+if [[ "$history" == t ]]; then
+  check="$(psql_to "$db" -tAc "select pg_current_xact_id() > greatest(
   coalesce((select max(xid) from public.commit_log), '0'::xid8),
   coalesce((select max(xid) from public.commit_real), '0'::xid8),
   coalesce((select max(xid) from public.state_log), '0'::xid8),
-  coalesce((select max(xid) from public.global_log), '0'::xid8))" 2>/dev/null || echo skip)"
-case "$check" in
-  t) log "새 트랜잭션 번호가 백업 안의 모든 번호보다 큼" ;;
-  skip) log "보고서 이력 표가 없어 트랜잭션 번호 확인을 건너뜀" ;;
-  *) echo "새 트랜잭션 번호가 백업 안의 번호보다 크지 않습니다. 복원을 쓰지 마세요." >&2; exit 5 ;;
-esac
+  coalesce((select max(xid) from public.global_log), '0'::xid8))")"
+  if [[ "$check" != t ]]; then
+    echo "새 트랜잭션 번호가 백업 안의 번호보다 크지 않습니다. 복원을 쓰지 마세요." >&2
+    exit 5
+  fi
+  log "새 트랜잭션 번호가 백업 안의 모든 번호보다 큼"
+else
+  log "보고서 이력 표가 없어 트랜잭션 번호 확인을 건너뜀"
+fi
 
 log "데이터 파일 되살리기($AWBS_STACK-data)"
 # compose로 실행해야 볼륨이 이 구성 소속으로 만들어진다. 비어 있는 볼륨을 처음 붙이면 이미지 폴더의 소유자(node)를 이어받는다.
