@@ -11,7 +11,7 @@
 #   작업자용: --user-mode-rehearsal  sudo 없이 같은 단계를 사용자 systemd(systemd-run --user)로 돌려 스크립트 자체를 미리 점검한다.
 #            T-1 증명이 아니다(owner 실행만 증명). 이때만 실패 주입 환경 변수 T1_FAIL_AT=a|b|c, T1_PAUSE_AT=a|b|c(+T1_PAUSE_FILE),
 #            T1_HOLD_AT=a|c(그 임시 서비스를 30초 더 붙잡아 「서비스가 도는 도중」 중단을 시험),
-#            T1_FAULT=ledger-enospc(probe의 정리 기록을 /dev/full로: 쓰기 ENOSPC), T1_PROBE_PAUSE_FILE(probe가 폴더를 기록한 뒤·만들기 전에 멈춤)을 받는다.
+#            T1_FAULT=ledger-enospc(probe의 정리 기록을 /dev/full로: 쓰기 ENOSPC)|ledger-short(RLIMIT_FSIZE로 마지막 줄바꿈만 못 씀), T1_PROBE_PAUSE_FILE(probe가 폴더를 기록한 뒤·만들기 전에 멈춤)을 받는다.
 #
 # 무엇을 만드나(끝·Ctrl+C·중간 실패 때 모두 정리한다)
 #   - 임시 시스템 서비스 awbs-w3-t1-<번호>-{a,b,c}(systemd-run, /run 아래). 각각 실행 시간 상한이 있다.
@@ -94,7 +94,7 @@ cleanup() {
   for u in "${started_units[@]}"; do sysctl_ stop "$u.service" >/dev/null 2>&1; sysctl_ reset-failed "$u.service" >/dev/null 2>&1; done
   if [[ -f "$ledger" && ! -L "$ledger" ]]; then
     # scope 먼저(그 안의 Agent 프로세스를 끝내야 폴더를 지울 수 있다)
-    while read -r kind value; do
+    while read -r kind value || [[ -n "$kind" ]]; do
       [[ "$kind" == scope ]] || continue
       checked=$((checked + 1))
       if [[ ! "$value" =~ ^awbs-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then echo "  남음(이름이 맞지 않아 지우지 않음): scope $value"; left=$((left + 1)); continue; fi
@@ -104,7 +104,7 @@ cleanup() {
       for _ in $(seq 50); do { [[ ! -e "$s" ]] || grep -qx 'populated 0' "$s/cgroup.events" 2>/dev/null; } && break; sleep 0.1; done
       if [[ -e "$s" ]] && ! grep -qx 'populated 0' "$s/cgroup.events" 2>/dev/null; then echo "  남음: scope $value"; left=$((left + 1)); else echo "  정리(비었음 확인): scope $value"; fi
     done < "$ledger"
-    while read -r kind value; do
+    while read -r kind value || [[ -n "$kind" ]]; do
       [[ "$kind" == dir ]] || continue
       checked=$((checked + 1))
       d="${value#"$WT"/}"
@@ -116,6 +116,8 @@ cleanup() {
       if ((rehearsal)); then rm -rf -- "$value" 2>/dev/null; else rm -rf --one-file-system -- "$value"; fi
       if [[ -e "$value" || -L "$value" ]]; then echo "  남음: $value"; left=$((left + 1)); else echo "  정리(지움 확인): $value"; fi
     done < "$ledger"
+    # 마지막 줄이 줄바꿈 없이 끝났으면(부분 쓰기) 그 줄도 위에서 읽어 확인했다. 그 사실을 알린다.
+    [[ -s "$ledger" && "$(tail -c1 "$ledger" | od -An -tx1 | tr -d ' ')" != 0a ]] && echo "  참고: 정리 기록의 마지막 줄이 줄바꿈 없이 끝났습니다(부분 쓰기). 그 줄도 읽어 확인했습니다."
     # 기록하지 못했다고 probe가 알린 경우: 그 경로는 만들지 않았어야 한다. 실제로 없는지 그 정확한 경로만 본다(지우지 않음).
     local intended; intended="$(sed -n 's/^intended_dir=//p' "$tmp/a.out" 2>/dev/null | tail -n1)"
     if [[ -n "$intended" ]] && ! grep -qxF "dir $intended" "$ledger"; then
@@ -182,6 +184,11 @@ state="$tmp/run/probe.json"
 chmod 0711 "$tmp"
 hold_a=(); [[ "${T1_HOLD_AT:-}" == a ]] && hold_a=(/bin/sh -c '"$@"; rc=$?; sleep 30; exit $rc' _)
 probe_ledger="$ledger"; [[ "${T1_FAULT:-}" == ledger-enospc ]] && probe_ledger=/dev/full   # 리허설 전용: 기록 쓰기 ENOSPC
+# 리허설 전용: 파일 크기 상한(RLIMIT_FSIZE)으로 첫 기록 줄의 마지막 줄바꿈 1바이트만 못 쓰게 한다(부분 쓰기). 줄 길이 = "dir <경로>\n"
+#   probe 하나에만 건다(prlimit). 출력은 파이프로 cat에 넘긴다(서비스 출력 파일 a.out에는 상한이 걸리지 않게).
+if [[ "${T1_FAULT:-}" == ledger-short ]]; then
+  hold_a=(/bin/bash -c 'prlimit --fsize="$1" -- "${@:2}" 2>&1 | cat' _ "$(( ${#WT} + 1 + ${#tag} + 1 + 12 + 4 ))")
+fi
 svc a 120 -E NODE_ENV=production -E AWBS_AGENT_USER=awbs-agent -E T1_LEDGER="$probe_ledger" -E T1_TAG="$tag" -E T1_PROBE_PAUSE_FILE="${T1_PROBE_PAUSE_FILE:-}" -- "${hold_a[@]}" "$node" "$runner_dir/scripts/service-scope-probe.ts" start "$state" > "$tmp/a.out" 2>&1 || true
 sed 's/^/    /' "$tmp/a.out"
 slice_of() { if ((rehearsal)); then echo "/user.slice/user-$uid.slice/user@$uid.service/app.slice/$tag-$1.service"; else echo "/system.slice/$tag-$1.service"; fi; }

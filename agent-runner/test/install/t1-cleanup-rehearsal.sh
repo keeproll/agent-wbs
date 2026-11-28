@@ -98,6 +98,9 @@ rm -f "$pause"; case_run term-after-b 143 TERM "[[ -e '$pause' ]]" T1_PAUSE_AT=b
 # 서비스 실행 도중 Ctrl+C: ①의 Agent scope가 막 생긴 순간(probe가 아직 도는 중) / ③의 가짜 서버가 뜬 순간
 # 생성·기록 경계: 기록 쓰기 ENOSPC면 아무것도 만들지 않고, 정리는 그 정확한 경로가 없음을 확인해 보고한다
 WANT_LOG="기록 실패로 만들지 않음(확인: 없음)" case_run ledger-enospc 1 none '' T1_FAULT=ledger-enospc
+# 부분 쓰기: RLIMIT_FSIZE로 기록 줄의 마지막 줄바꿈 1바이트만 못 쓰게 → probe는 만들지 않고 멈추고, 정리는 줄바꿈 없는 마지막 줄도 읽어 확인한다
+WANT_LOG="기록됨·실제로 없음(확인): /srv" case_run ledger-short 1 none '' T1_FAULT=ledger-short
+WANT_LOG="마지막 줄이 줄바꿈 없이 끝났습니다(부분 쓰기)" case_run ledger-short-report 1 none '' T1_FAULT=ledger-short
 # 폴더를 기록한 뒤·만들기 전에 SIGTERM: 기록은 있고 폴더는 없음 → 「기록됨·실제로 없음(확인)」
 rm -f "$pause"; WANT_LOG="기록됨·실제로 없음(확인): /srv" case_run term-after-dir-record 143 TERM "[[ -e '$pause' ]]" T1_PROBE_PAUSE_FILE="$pause"
 # (T1_HOLD_AT: 그 서비스를 30초 붙잡아 둔다. 신호는 서비스가 도는 동안 간다)

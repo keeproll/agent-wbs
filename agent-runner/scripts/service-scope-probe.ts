@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { closeSync, fsyncSync, lstatSync, openSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { AGENT_EXEC, AGENT_ROOT, AGENT_USER, agentControl, selectIsolation } from '../src/cli/dedicated-user.ts';
@@ -28,8 +28,23 @@ const tag = process.env.T1_TAG ?? '';
 /** 한 줄을 덧붙이고 디스크까지 내린다. 실패하면 예외(만들기 전에 부르므로 아무것도 만들지 않은 채 멈춘다). */
 function record(kind: 'dir' | 'scope' | 'dir-not-created', value: string): void {
   if (!ledger) throw new Error('T1_LEDGER가 없습니다.');
+  const line = Buffer.from(`${kind} ${value}\n`, 'utf8');
   const fd = openSync(ledger, 'a', 0o600);
-  try { writeSync(fd, `${kind} ${value}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  try {
+    // 요청한 바이트를 모두 쓸 때까지. 0바이트(더 못 씀)면 부분 쓰기로 보고 실패한다(예: RLIMIT_FSIZE·디스크 가득).
+    for (let done = 0; done < line.length;) {
+      const n = writeSync(fd, line, done, line.length - done);
+      if (n <= 0) throw Object.assign(new Error('정리 기록을 끝까지 쓰지 못했습니다.'), { code: 'ESHORTWRITE' });
+      done += n;
+    }
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+  // 디스크에서 다시 읽어 마지막 줄이 정확히 이 내용인지 확인한 뒤에만 만든다.
+  const text = readFileSync(ledger);
+  if (text.length < line.length || !text.subarray(text.length - line.length).equals(line) ||
+      (text.length > line.length && text[text.length - line.length - 1] !== 0x0a)) {
+    throw Object.assign(new Error('정리 기록의 마지막 줄이 쓴 내용과 다릅니다.'), { code: 'ELEDGERVERIFY' });
+  }
 }
 function recordOrStop(kind: 'dir' | 'scope', value: string): void {
   try { record(kind, value); }
