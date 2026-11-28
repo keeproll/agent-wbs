@@ -271,6 +271,31 @@ describe('T-16 설치기 안전장치', () => {
     expect(existsSync(prefix)).toBe(false);
   });
 
+  test('로그인 PIN 파일: 숫자 6자리만 받고, 값을 출력하지 않고, 이미 있으면 바꾸지 않는다', async () => {
+    const state = await newState('pin');
+    const prefix = join(root, 'ppin');
+    const badPin = join(root, 'pin-bad');
+    await writeFile(badPin, '12ab56\n', { mode: 0o600 });
+    const bad = await install(state, prefix, [`--login-pin-file=${badPin}`]);
+    expect(bad.code).toBe(3);
+    expect(bad.out).toContain('숫자 6자리가 아닙니다');
+    expect(bad.out).not.toContain('12ab56');
+    expect(existsSync(prefix)).toBe(false);
+    const pin = join(root, 'pin-good');
+    await writeFile(pin, '480215\n', { mode: 0o600 });
+    const good = await install(state, prefix, [`--login-pin-file=${pin}`]);
+    expect(good.code, good.out).toBe(0);
+    expect(good.out).not.toContain('480215');
+    const P = join(prefix, 'agent-wbs');
+    expect(await readFile(join(P, 'etc/secrets/login-pin'), 'utf8')).toBe('480215\n');
+    expect(await mode(join(P, 'etc/secrets/login-pin'))).toBe('640');
+    await writeFile(pin, '999999\n');
+    const again = await install(state, prefix, [`--login-pin-file=${pin}`]);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain('완료: 바뀐 것 0 개');
+    expect(await readFile(join(P, 'etc/secrets/login-pin'), 'utf8')).toBe('480215\n');
+  });
+
   test('Windows 드라이브(/mnt/c/…) prefix는 거부한다', async () => {
     const state = await newState('drvfs');
     const r = await install(state, '/mnt/c/awbs-W2-never');

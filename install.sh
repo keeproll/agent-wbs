@@ -15,6 +15,9 @@
 #   --web-port=<포트>          기본 8443(O-1)
 #   --stack=<이름>             compose project 이름. 기본 awbs-prod(바꾸지 않는다. 시험·리허설 전용)
 #   --image-tag=<꼬리표>        이미 있는 이미지를 쓰고 빌드하지 않는다(판 이름도 이 꼬리표)
+#   --login-pin-file=<파일>    owner 로그인 PIN(숫자 6자리) 파일을 etc/secrets/login-pin 으로 복사한다(값은 출력하지 않음)
+#   --ask-login-pin           PIN을 화면에 보이지 않게 두 번 입력받아 etc/secrets/login-pin 에 둔다
+#                             ※ PIN 로그인 인터페이스(서버 쪽 파일 이름·compose secret)는 아직 확정 전이다. 확정되면 그 이름에 맞춘다
 #
 # 규칙(설계 2.6 공통 원칙)
 #   - etc/ 아래 파일은 없을 때만 만든다. 비밀 값은 읽어 보이지 않고 권한·형식만 확인한다.
@@ -33,7 +36,7 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 kit="$repo/agent-wbs/deploy/install"
 
 prefix=/opt mode=install dry_run=0 tls_from="" import_dir="" new_secrets=0 contract_ok=0 skip_backup=0
-only=server web_port=8443 stack=awbs-prod image_tag=""
+only=server web_port=8443 stack=awbs-prod image_tag="" pin_file="" ask_pin=0
 for arg in "$@"; do
   case "$arg" in
     --prefix=*) prefix="${arg#*=}" ;;
@@ -49,6 +52,8 @@ for arg in "$@"; do
     --web-port=*) web_port="${arg#*=}" ;;
     --stack=*) stack="${arg#*=}" ;;
     --image-tag=*) image_tag="${arg#*=}" ;;
+    --login-pin-file=*) pin_file="${arg#*=}" ;;
+    --ask-login-pin) ask_pin=1 ;;
     -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "알 수 없는 옵션: $arg (--help)" >&2; exit 2 ;;
   esac
@@ -237,6 +242,17 @@ if ((upgrade)) && [[ -n "$commit" ]]; then
   fi
 fi
 
+# owner 로그인 PIN(선택). 이미 있으면 그대로 둔다. 값은 읽어 형식(숫자 6자리)만 보고 출력하지 않는다.
+pin_ok() { local v; v="$(cat "$1")"; [[ "$v" =~ ^[0-9]{6}$ ]]; }
+if [[ -e "$P/etc/secrets/login-pin" ]]; then
+  [[ -n "$pin_file" || $ask_pin == 1 ]] && ok "로그인 PIN 이미 있음(그대로 둠, 바꾸지 않음)"
+elif [[ -n "$pin_file" ]]; then
+  if [[ -r "$pin_file" ]] && pin_ok "$pin_file"; then ok "로그인 PIN 파일 형식(숫자 6자리)"; else fail "로그인 PIN 파일이 없거나 숫자 6자리가 아닙니다: $pin_file (값은 보이지 않음)"; fi
+fi
+if ((ask_pin)) && [[ ! -e "$P/etc/secrets/login-pin" && $dry_run == 0 ]]; then
+  [[ -t 0 ]] || fail "--ask-login-pin 은 터미널에서만 쓸 수 있습니다(파일은 --login-pin-file)"
+fi
+
 if ((${#fails[@]})); then
   say ""
   say "점검 실패 ${#fails[@]}건. 아무것도 바꾸지 않았습니다."
@@ -293,6 +309,19 @@ else
   for f in "${secret_files[@]}"; do echo >> "$gen/$f"; put_file "$gen/$f" "$P/etc/secrets/$f" "$SECRET_GROUP" 0640; changed "etc/secrets/$f (새로 만듦)"; done
   rm -rf "$gen"
   say "  주의: etc/secrets/secret-key를 잃으면 DB에 암호화한 토큰을 다시 열 수 없습니다. 따로 한 벌 보관하세요(operations §3.2)."
+fi
+
+if [[ ! -e "$P/etc/secrets/login-pin" ]] && [[ -n "$pin_file" || $ask_pin == 1 ]]; then
+  pin_tmp="$(mktemp)"
+  if [[ -n "$pin_file" ]]; then cat "$pin_file" > "$pin_tmp"
+  else
+    read -rs -p "owner 로그인 PIN(숫자 6자리, 화면에 보이지 않음): " p1; echo
+    read -rs -p "한 번 더: " p2; echo
+    [[ "$p1" == "$p2" && "$p1" =~ ^[0-9]{6}$ ]] || { unset p1 p2; rm -f "$pin_tmp"; die "PIN이 서로 다르거나 숫자 6자리가 아닙니다. 다시 실행하세요."; }
+    printf '%s\n' "$p1" > "$pin_tmp"; unset p1 p2
+  fi
+  put_file "$pin_tmp" "$P/etc/secrets/login-pin" "$SECRET_GROUP" 0640; rm -f "$pin_tmp"
+  changed "etc/secrets/login-pin (값은 출력하지 않음)"
 fi
 
 say "4. 인증서(etc/tls, share/ca.crt) — 있으면 덮어쓰지 않는다. CA 키는 복사하지 않는다"
