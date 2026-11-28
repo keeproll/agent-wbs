@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 시험용 가짜 sudo. 시험은 실제 sudo를 부르지 않는다(설치기의 래퍼 check도 PATH의 sudo를 부르므로 이것이 받는다).
+# 설치기 래퍼 check(-n -u awbs-agent -- <래퍼> check)만 「ok」로 답하고, 나머지는 실행하지 않고 거부한다. FAKE_STATE가 있으면 호출을 적는다.
+[[ -n "${FAKE_STATE:-}" ]] && printf '%s\n' "$*" >> "$FAKE_STATE/sudo-calls"
+if [[ "$1 $2 $3 $4" == "-n -u awbs-agent --" && "${*: -1}" == check ]]; then echo ok; exit 0; fi
+echo "가짜 sudo: 시험에서는 실제 sudo를 쓰지 않습니다($1 …)" >&2
+exit 1
