@@ -82,7 +82,8 @@ run_block() { # $1 칸 머리 $2 기록 이름
   local code="$S/$2.sh"
   block "$1" | xlate > "$code"
   [[ -s "$code" ]] || { echo "칸을 찾지 못함: $1"; return 1; }
-  if grep -nE 'awbs-prod|/home/keeproll/|/opt/|/mnt/c|sudo' "$code" >&2; then echo "운영 이름·경로가 남아 실행하지 않음: $1" >&2; exit 3; fi
+  # 허용한 시험 경로(이 작업 트리·작업 폴더)를 지운 뒤에도 운영 이름·경로가 남으면 실행하지 않는다.
+  if sed -e "s#$src_repo#<SRC>#g" -e "s#$S#<WORK>#g" "$code" | grep -nE 'awbs-prod|/home/keeproll/|/opt/|/mnt/c|sudo' >&2; then echo "운영 이름·경로가 남아 실행하지 않음: $1" >&2; exit 3; fi
   bash -n "$code" || return 1
   bash "$code" > "$S/$2.out" 2>&1 || true
   tail -n1 "$S/$2.out"
