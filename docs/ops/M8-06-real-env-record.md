@@ -203,7 +203,8 @@ AWBS_IMAGE_TAG=6273888 bash /home/keeproll/orca/workspaces/agent-wbs/m8-06/agent
   docker compose -p awbs-prod -f /home/keeproll/projects/agent-wbs/agent-wbs/deploy/compose.prod.yaml --env-file /home/keeproll/.agentwbs/prod/deploy.env exec -T api awbs-entrypoint auth login-link
   ```
 
-- [ ] 화면에서 프로젝트를 등록한다(개발 때와 같은 등록 흐름).
+- [ ] 프로젝트 등록은 **7단계(Runner 시작) 뒤에** 한다. 「저장소 접근 확인」은 Runner가 해 주기 때문이다.
+  - 「등록 · 초기 분석 시작」은 Claude·Codex CLI 실호출(사용량)을 시작한다. 누를 시점은 owner가 정한다.
 
 ### 5단계. 화면 설정(실제 값은 owner가 입력)
 
@@ -237,6 +238,8 @@ operations §6 순서를 따른다. 「실제로 보냄」 버튼은 받는 사�
   grep -E '^(AWBS_URL|AWBS_HOME|AWBS_AGENT_USER|AWBS_GITHUB_MODE|AWBS_GITHUB_REPO|AWBS_ATTEMPT_AUTO|AWBS_CI_AUTO)=' /home/keeproll/projects/agent-wbs/agent-runner/.env
   ```
 
+  - `AWBS_GITHUB_REPO`: 줄이 없으면 Runner가 GitHub 연결을 켜지 않는다. 시험 저장소면 `https://github.com/keeproll/agent-wbs-sandbox`.
+  - `AWBS_HOME`: 바꿀 거면 아래 공개키·식별자 단계 **전에** 정한다(식별자가 이 폴더에 저장된다).
   - `AWBS_GITHUB_MODE`: 줄이 없으면 기본값 `gh`다. `token`이면 화면에 GitHub 토큰을 저장하는 절차(`/home/keeproll/projects/agent-wbs/docs/runner-github-setup.md`)를 함께 따른다. 실제 GitHub 연결은 아직 어느 방식으로도 이 기록에서 확인하지 않았다.
   - `AWBS_ATTEMPT_AUTO=1`이나 `AWBS_CI_AUTO=1`이 있으면, 실제 Claude·Codex 호출·CI 실행을 지금 켤지 정한다. 아니면 `0`으로 바꾼다.
 - [ ] `runner:public-key` 명령이 있는지 확인(gh-cred, PR #22로 main에 들어옴). 아래 명령이 파일 경로를 보여 주면 된다. 없으면 저장소가 최신 main이 아니므로 멈추고 알려 준다.

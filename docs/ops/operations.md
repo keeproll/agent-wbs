@@ -185,8 +185,10 @@ docker 명령은 언제나 `docker compose -p awbs-prod -f <저장소>/agent-wbs
 3. 꼬리표 정하기: `bash /home/keeproll/projects/agent-wbs/agent-wbs/deploy/set-image.sh <꼬리표>` → `~/.agentwbs/prod/deploy.env`에 적힌다.
 4. 기동: `… up -d --wait`
 5. 로그인 링크 받기: `… exec -T api awbs-entrypoint auth login-link` → 나온 주소를 브라우저로 연다(1회용).
-6. 화면에서 프로젝트를 등록하고 설정을 넣는다(6장의 SMTP·Telegram 포함).
+6. 화면에서 설정을 넣는다(6장의 SMTP·Telegram 포함).
 7. Runner 토큰을 발급하고 Runner 서비스를 설치한다(5장).
+8. 프로젝트를 등록한다. 「저장소 접근 확인」은 Runner가 해 주므로 7번 뒤에만 된다.
+   - 「등록 · 초기 분석 시작」을 누르면 Runner가 초기 분석을 시작하고 Claude·Codex CLI를 실제로 부른다(사용량 발생). 누를 시점은 owner가 정한다.
 
 이미지 규칙과 이유
 
@@ -256,6 +258,8 @@ Runner 입력·보고 형식이 달라지는 배포는 **이 절차를 따를 �
   - `AWBS_RUNNER_TOKEN=<운영 서버에서 발급한 토큰>` (5.1.1)
   - `AWBS_AGENT_USER=awbs-agent` (없어도 서비스 파일이 고정하지만, 다른 값이면 설치를 거부한다)
 - 기존 `.env`에 이미 있는 값도 확인한다(값이 비밀이 아닌 줄만 본다).
+  - `AWBS_GITHUB_REPO`: 줄이 없으면 Runner가 GitHub 연결 자체를 켜지 않는다(`AWBS_GITHUB_MODE`만으로는 부족하다). 저장소 접근 확인·연결 확인·PR이 모두 이 줄을 필요로 한다. 예: `AWBS_GITHUB_REPO=https://github.com/keeproll/agent-wbs-sandbox`
+  - `AWBS_HOME`: Runner ID가 저장되는 폴더(기본 `~/.agentwbs`). 5.1.1의 `runner:public-key`도 같은 `.env`를 읽으므로, 이 줄을 바꿀 거면 **ID 확인 전에** 정한다. 나중에 바꾸면 ID가 달라져 403이 된다.
   - `AWBS_GITHUB_MODE`: 줄이 없으면 기본값 `gh`(이 PC의 `gh` 로그인을 쓰는 방식)다.
     - `token` 방식은 서버의 GitHub 봉인 처리기(`POST /api/runner/github/key`, `GET /api/runner/github/credential`)를 쓴다. 이 처리기는 gh-cred(PR #22)로 main에 들어왔다. 쓸 때는 `docs/runner-github-setup.md` 절차(화면에 GitHub 토큰 저장)를 따른다.
     - M8-06 리허설은 token 방식의 키 등록·봉인 조회까지만 확인했다. 실제 GitHub 연결은 어느 방식으로도 확인하지 않았다.
