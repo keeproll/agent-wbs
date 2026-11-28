@@ -10,7 +10,7 @@
 
 기본 실행(`pnpm start`, `node src/main.ts`)은 항상 엄격하게 검사한다. `NODE_ENV`를 지우거나 다른 값으로 바꿔도 `AWBS_URL=https://127.0.0.1:8443`과 절대 경로 `AWBS_CA_FILE`이 필요하다. CA 파일은 PEM 형식의 CA 인증서 한 장이다. 서버 연결만 그 CA를 믿고 이름과 만료를 확인한다. GitHub·npm·CLI의 공인 인증서 검증은 그대로다. redirect는 따라가지 않는다.
 
-토큰은 절대 경로 `AWBS_RUNNER_TOKEN_FILE`에서 읽는다. 이 설정이 없으면 systemd의 `CREDENTIALS_DIRECTORY/runner-token`을 읽는다. 실행 사용자 소유의 일반 파일이어야 하며, 권한은 `0600` 또는 읽기 전용 `0400`, 크기는 4 KiB 이하여야 한다. 시스템 systemd가 주는 **root 소유 `0440`과 서비스 사용자 읽기 ACL**도 허용한다. 이 예외는 `CREDENTIALS_DIRECTORY` 바로 아래의 파일이며 디렉토리·파일 경로에 심볼릭 링크가 없고 실행 사용자가 실제로 읽을 수 있을 때만 적용한다. 그 밖의 다른 사용자 소유·그룹/기타 권한·디렉토리·심볼릭 링크·FIFO는 거부한다. 그룹·기타 쓰기나 ACL 쓰기 권한도 허용하지 않는다. 파일 읽기나 토큰 검사가 실패하면 다른 토큰으로 넘어가지 않는다. 엄격 모드에서 `AWBS_RUNNER_TOKEN` 환경 변수는 빈 값이어도 시작을 거부하므로 그 줄을 지운다.
+토큰은 절대 경로 `AWBS_RUNNER_TOKEN_FILE`에서 읽는다. 이 설정이 없으면 systemd의 `CREDENTIALS_DIRECTORY/runner-token`을 읽는다. 실행 사용자 소유의 일반 파일이어야 하며, 권한은 `0600` 또는 읽기 전용 `0400`, 크기는 4 KiB 이하여야 한다. 시스템 systemd가 주는 **root:root 소유 `0440`과 서비스 사용자 읽기 ACL**도 허용한다. 이 예외는 `/run/credentials/` 아래에 있는 `CREDENTIALS_DIRECTORY` 바로 밑의 파일이며 디렉토리·파일 경로에 심볼릭 링크가 없고 실행 사용자가 실제로 읽을 수 있을 때만 적용한다. 임의 폴더에 둔 root 파일은 받지 않는다. 그 밖의 다른 사용자 소유·그룹/기타 권한·디렉토리·심볼릭 링크·FIFO는 거부한다. 그룹·기타 쓰기나 ACL 쓰기 권한도 허용하지 않는다. 파일 읽기나 토큰 검사가 실패하면 다른 토큰으로 넘어가지 않는다. 엄격 모드에서 `AWBS_RUNNER_TOKEN` 환경 변수는 빈 값이어도 시작을 거부하므로 그 줄을 지운다.
 
 운영 환경에 `NODE_EXTRA_CA_CERTS` 또는 `NODE_TLS_REJECT_UNAUTHORIZED`가 있으면 값이 비어 있어도 요청 전에 종료한다. 실행 중에 지워서 계속하지 않는다. 서비스 설치기의 환경 정리와 preflight는 별도 W3 작업이다.
 
