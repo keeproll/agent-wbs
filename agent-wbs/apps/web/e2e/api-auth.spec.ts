@@ -40,6 +40,50 @@ test('UAT-AUTH-01 실제 비밀 PIN: 보호 주소 → 로그인 → 같은 주�
   expect(await page.evaluate(() => fetch('/api/session').then((r) => r.status))).toBe(401);
 });
 
+test('기억된 브라우저는 공격 중에도 PIN 로그인하고 새 브라우저는 전체 잠금을 받는다', async ({ page, browser }) => {
+  await page.goto('/login');
+  await fillPin(page, testPin());
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page).toHaveURL('/dashboard');
+  const device = (await page.context().cookies()).find(cookie => cookie.name === '__Host-awbs_device');
+  expect(device).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict', path: '/' });
+  expect(device?.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  await page.getByRole('button', { name: '로그아웃' }).click();
+  await expect(page).toHaveURL(/\/login/);
+  expect(await page.evaluate(() => fetch('/api/session').then(response => response.status))).toBe(401);
+  expect((await page.context().cookies()).some(cookie => cookie.name === '__Host-awbs_device')).toBe(true);
+
+  const attacker = await browser.newPage();
+  try {
+    await attacker.goto(new URL('/login', page.url()).href);
+    const failed = await attacker.evaluate(async () => {
+      const statuses: number[] = [];
+      for (let i = 1; i <= 5; i++) statuses.push((await fetch('/api/auth/session', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `192.0.2.${String(i)}` },
+        body: JSON.stringify({ method: 'pin', pin: '000000' }),
+      })).status);
+      return statuses;
+    });
+    expect(failed).toEqual([401, 401, 401, 401, 401]);
+    const tryNewBrowser = () => attacker.evaluate(async pin => (await fetch('/api/auth/session', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' }, body: JSON.stringify({ method: 'pin', pin }),
+    })).status, testPin());
+    expect(await tryNewBrowser()).toBe(429);
+    if (!device) throw new Error('기기 표식이 없습니다.');
+    await attacker.context().addCookies([{ name: device.name, value: device.value, url: new URL('/', page.url()).href,
+      httpOnly: true, secure: true, sameSite: 'Strict', expires: device.expires }]);
+    expect(await attacker.evaluate(() => fetch('/api/session').then(response => response.status))).toBe(401);
+    expect(await attacker.evaluate(async () => (await fetch('/api/auth/session', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' }, body: JSON.stringify({ method: 'pin', pin: '000000' }),
+    })).status)).toBe(401);
+    await fillPin(page, testPin());
+    await page.getByRole('button', { name: '로그인', exact: true }).click();
+    await expect(page).toHaveURL('/dashboard');
+    expect((await page.context().cookies()).find(cookie => cookie.name === '__Host-awbs_device')?.value).not.toBe(device?.value);
+    expect(await tryNewBrowser()).toBe(429);
+  } finally { await attacker.close(); }
+});
+
 test('UAT-AUTH-03 실제 틀린 PIN 반복: LOGIN_FAILED 안내 뒤 429 횟수 제한, 보호 데이터 없음', async ({ page }) => {
   const protectedCalls: string[] = [];
   page.on('request', (r) => { if (/\/api\/(project|runner-state|dashboard)/.test(r.url())) protectedCalls.push(r.url()); });

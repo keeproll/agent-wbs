@@ -231,6 +231,13 @@ export const loginGuards = pgTable('login_guards', {
   blocked_until: bigint({ mode: 'number' }).notNull().default(0),
   seen_at: bigint({ mode: 'number' }).notNull().default(0),
 });
+export const rememberedDevices = pgTable('remembered_devices', {
+  ...row(),
+  token_hmac: text().notNull().unique(),
+  pin_tag: text().notNull(),
+  last_used_at: bigint({ mode: 'number' }).notNull(),
+  expires_at: bigint({ mode: 'number' }).notNull(),
+});
 export const runnerTokens = pgTable('runner_tokens', {
   ...row(),
   token_hash: text().notNull().unique(),

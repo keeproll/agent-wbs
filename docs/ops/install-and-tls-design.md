@@ -179,6 +179,8 @@ systemd: agent-wbs.service ──(docker compose up/down)──▶ 컨테이너 
 | `agent-wbs status` | 서비스·컨테이너 상태, 인증서 만료일, 이미지 꼬리표 |
 | `agent-wbs logs <api\|worker\|web\|postgres\|migrate> [-f]` | 컨테이너 로그 |
 | 로그인 | HTTPS 화면에서 비밀 PIN 6자리 입력. 파일 계약: [PIN 설정](pin-only-interface.md) |
+| `agent-wbs unlock-login [--forget-devices]` | 전체·주소·기기별 로그인 잠금 해제. 선택 플래그로 기억된 기기도 모두 폐기 |
+| `agent-wbs devices list`, `devices revoke <기기 ID\|all>` | 기억된 브라우저의 관리 ID·시각 보기, 개별·전체 폐기 |
 | `agent-wbs runner-token <Runner ID> <공개키 파일>` | Runner 토큰 발급(4.5에서 install.sh가 자동으로 부른다) |
 | `agent-wbs jobs open\|reissue …` | operations §4.4 그대로 |
 | `agent-wbs backup` | 지금의 `backup.sh`를 `var/backups/`로 |
@@ -652,13 +654,14 @@ host    all all ::/0         reject
   - 왜 2: `localhost`로 들어온 요청에 HSTS를 주면 **포트와 상관없이** localhost 전체에 적용된다. 그러면 개발용 `http://localhost:5173`(vite)이 브라우저에서 막힌다.
   - http 포트를 아예 열지 않으므로 HSTS가 막으려는 「첫 평문 요청」 문제도 없다.
 - **쿠키**: 세션 쿠키를 `__Host-awbs_session; Path=/; Secure; HttpOnly; SameSite=Strict`로 바꾼다.
-  - 지금은 로그인 요청의 Origin 헤더가 https일 때만 `Secure`를 붙인다(`platform/security.ts`). 설정(`AWBS_ORIGIN`)이 https면 **항상** 붙이도록 바꾼다. 왜: 요청 헤더에 따라 보안 속성이 달라지면 안 된다.
+  - 설정(`AWBS_ORIGIN`)이 https면 **항상** `Secure`를 붙인다. 요청 헤더에 따라 보안 속성을 바꾸지 않는다.
   - `__Host-` 접두어: 브라우저가 「Secure·Path=/·Domain 없음」일 때만 저장하는 이름 규칙이다. 다른 경로·하위 도메인이 같은 쿠키를 덮어쓰지 못한다.
   - 이름이 바뀌므로 배포 뒤 한 번 다시 로그인한다.
 - **Origin 검사**: `AWBS_ORIGIN=https://127.0.0.1:8443`(compose가 포트로 만든다). 브라우저 주소와 다르면 변경 요청이 `FORBIDDEN_PRINCIPAL`로 거부되는 규칙은 그대로다.
   - `localhost`로 접속하면 Origin이 달라 변경 요청이 거부된다. 주소는 `https://127.0.0.1:8443` 하나로 안내한다(지금과 같은 규칙).
-  - LAN용 같은 PC 주소 목록(`security.ts`의 `localOrigins`)과 LAN 로그인 링크 주소(`auth-cli.ts`)가 `http://`로 박혀 있다. `https://`로 바꾼다.
+  - LAN 여부와 관계없이 설정한 Origin 하나만 허용한다. 같은 PC 주소 예외나 로그인 링크는 없다.
 - **CSRF**: 지금 규칙(세션별 `x-csrf-token` + Origin + `SameSite=Strict`) 그대로. TLS로 바뀌어도 달라지지 않는다.
+- **기억된 브라우저**: PIN 성공 시 `__Host-awbs_device` 쿠키도 같은 보안 속성으로 발급한다. 90일·최대 10개이며 전체 잠금만 면제하고 매번 PIN이 필요하다. 기존 서버 비밀 키로 만든 HMAC만 DB에 저장하므로 설치기에 새 비밀 파일은 필요 없다. 관리 명령은 인수를 그대로 API `auth` CLI에 넘긴다. 자세한 폐기·복원 절차는 [운영 안내](operations.md#기억된-브라우저-관리)를 따른다.
 - **보안 헤더**(5.2의 nginx 설정): `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, CSP.
   - CSP(화면이 불러올 수 있는 자원을 정하는 헤더)는 화면 전체 e2e 시험으로 깨지는 곳이 없는지 확인한 뒤 켠다. 깨지면 먼저 `Content-Security-Policy-Report-Only`로 시작한다.
 - **「접속 주소」 설정**: 화면 설정 → 알림 → 「Agent WBS 접속 주소」를 `https://127.0.0.1:8443`으로 owner가 바꾼다. 메일·Telegram 링크가 이 값으로 만들어진다. DB 구조는 바뀌지 않는다(migration 없음).

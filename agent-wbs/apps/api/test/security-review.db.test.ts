@@ -1,10 +1,10 @@
-import { TEST_PIN, TEST_PIN_HASH, TEST_SECRET_KEY, TEST_PIN_TAG } from './pin-fixture.ts';
+import { TEST_PIN, TEST_PIN_HASH, TEST_SECRET_KEY, TEST_PIN_TAG, TEST_DEVICE_KEY } from './pin-fixture.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { afterAll, beforeAll, beforeEach, expect, inject, test, vi } from 'vitest';
 import { buildApp } from './pin-fixture.ts';
 import { loggerOptions } from '../src/log.ts';
 import { issueRunnerToken, unlockLogin } from '../src/platform/credentials.ts';
-import { hashLoginPin } from '../src/platform/login-pin.ts';
+import { deviceTokenHash, hashLoginPin } from '../src/platform/login-pin.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -67,11 +67,11 @@ test('분산·동시 실패도 전체 기준으로 잠그고 재시작·시계 �
         expect(blocked.statusCode).toBe(429);
         const seconds = Number(blocked.headers['retry-after']);
         expect(seconds).toBeGreaterThanOrEqual(previous);
-        expect(seconds).toBeLessThanOrEqual(65);
+        expect(seconds).toBeLessThanOrEqual(3605);
         previous = seconds;
         now += seconds * 1000;
       }
-      expect(previous).toBe(65);
+      expect(previous).toBe(3605);
       expect((await login(restarted, '203.0.113.1', TEST_PIN)).statusCode).toBe(204);
       expect((await pool.query("select failures from login_guards where key='*'")).rows[0]?.failures).toBe(0);
     } finally { await restarted.close(); }
@@ -191,7 +191,7 @@ test('HTTPS 쿠키·CSRF·Origin·12시간 고정 만료와 PIN 변경 세션 �
   try {
     const login = await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: TEST_PIN } });
     expect(login.statusCode).toBe(204);
-    expect(login.headers['set-cookie']).toMatch(/^__Host-awbs_session=.+; Path=\/; Max-Age=43200; HttpOnly; SameSite=Strict; Secure$/);
+    expect(login.headers['set-cookie']?.[0]).toMatch(/^__Host-awbs_session=.+; Path=\/; Max-Age=43200; HttpOnly; SameSite=Strict; Secure$/);
     expect(login.headers['set-cookie']).not.toContain('Domain=');
     let cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
     let session = await local.inject({ url: '/api/session', headers: { cookie } });
@@ -218,9 +218,12 @@ test('HTTPS 쿠키·CSRF·Origin·12시간 고정 만료와 PIN 변경 세션 �
 });
 
 test('실제 재시작은 같은 PIN 세션을 유지하고 변경 때 영구 폐기한다', async () => {
-  const local = buildApp(pool, false, { origin: localOrigin, lan: false });
-  const response = await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: localOrigin }, payload: { method: 'pin', pin: TEST_PIN } });
+  const origin = localOrigin.replace('http:', 'https:');
+  const local = buildApp(pool, false, { origin, lan: false });
+  const response = await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin }, payload: { method: 'pin', pin: TEST_PIN } });
   const cookie = String(response.headers['set-cookie']).split(';')[0] ?? '';
+  const marker = (response.headers['set-cookie'] as string[]).find(value => value.startsWith('__Host-awbs_device='))?.split(';')[0]?.split('=')[1] ?? '';
+  expect(marker).toHaveLength(43);
   try {
     for (const pin of [TEST_PIN, '593827']) {
       const server = createServer();
@@ -244,6 +247,7 @@ test('실제 재시작은 같은 PIN 세션을 유지하고 변경 때 영구 �
         }
         expect(output).not.toContain(pin);
         expect((await local.inject({ url: '/api/session', headers: { cookie } })).statusCode).toBe(pin === TEST_PIN ? 200 : 401);
+        expect((await pool.query('select count(*)::int n from remembered_devices where token_hmac=$1', [deviceTokenHash(marker, TEST_DEVICE_KEY)])).rows[0]?.n).toBe(pin === TEST_PIN ? 1 : 0);
       } finally { child.kill('SIGTERM'); await closed; }
     }
     expect((await pool.query('select count(*)::int n from lead_sessions where pin_hash=$1', [TEST_PIN_TAG])).rows[0]?.n).toBe(0);

@@ -61,7 +61,7 @@ beforeAll(async () => {
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
 });
 beforeEach(async () => {
-  const tables = (await owner.query<{ tablename: string }>("select tablename from pg_tables where schemaname='public' and tablename not in ('lead_sessions','login_guards','runner_tokens')")).rows;
+  const tables = (await owner.query<{ tablename: string }>("select tablename from pg_tables where schemaname='public' and tablename not in ('lead_sessions','login_guards','remembered_devices','runner_tokens')")).rows;
   const c = await owner.connect();
   try {
     await c.query('begin');

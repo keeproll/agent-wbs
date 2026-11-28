@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from '@awbs/db';
 import { OPERATIONS, type Operation } from '@awbs/shared/api';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { verifyLoginPin } from './login-pin.ts';
+import { deviceTokenHash, verifyLoginPin } from './login-pin.ts';
 import { randomToken, tokenHash } from './credentials.ts';
 import { installErrors, PlatformError } from './errors.ts';
 import { dropChanges, flushChanges } from '../changes/events.ts';
 import { changedRunnerReference, redactRunnerInput, redactText } from './redact.ts';
 
-export interface SecurityOptions { origin: string; lan: boolean; port?: number; loginPinHash?: string; loginPinTag?: string; trustProxy?: string[]; now?: () => number }
+export interface SecurityOptions { origin: string; lan: boolean; port?: number; loginPinHash?: string; loginPinTag?: string; loginDeviceKey?: string; trustProxy?: string[]; now?: () => number }
 interface Session { token_hash: string; expires_at: Date; csrf: string }
 interface StoredResponse { status: number; payload: string | null; headers: Record<string, string> }
 interface Context {
@@ -243,24 +243,39 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
     const global = (await client.query<{ failures: number; blocked_until: string; seen_at: string }>("select * from login_guards where key='*' for update")).rows[0];
     assert(global);
     const now = Math.max(Math.floor(clock()), Number(global.seen_at));
+    const deviceToken = cookieToken(request, '__Host-awbs_device');
+    const deviceHash = secure && options.loginDeviceKey && /^[A-Za-z0-9_-]{43}$/.test(deviceToken)
+      ? deviceTokenHash(deviceToken, options.loginDeviceKey) : undefined;
+    const remembered = deviceHash ? (await client.query<{ id: string }>(
+      'select id from remembered_devices where token_hmac=$1 and pin_tag=$2 and expires_at>$3',
+      [deviceHash, options.loginPinTag, now],
+    )).rows[0] : undefined;
     const address = `ip:${tokenHash(request.ip.replace(/^::ffff:/, ''))}`;
-    await client.query('insert into login_guards(key) values($1) on conflict do nothing', [address]);
-    const local = (await client.query<{ failures: number; blocked_until: string }>('select * from login_guards where key=$1 for update', [address])).rows[0];
-    assert(local);
-    const blockedUntil = Math.max(Number(global.blocked_until), Number(local.blocked_until));
+    const guardKeys = [address, ...(remembered && deviceHash ? [`device:${deviceHash}`] : [])];
+    await client.query('insert into login_guards(key) select unnest($1::text[]) on conflict do nothing', [guardKeys]);
+    const guards = (await client.query<{ key: string; failures: number; blocked_until: string }>(
+      'select key,failures,blocked_until from login_guards where key=any($1::text[]) order by key for update', [guardKeys],
+    )).rows;
+    const blockedUntil = Math.max(remembered ? 0 : Number(global.blocked_until), ...guards.map(guard => Number(guard.blocked_until)));
     if (blockedUntil > now) {
       reply.header('Retry-After', Math.max(1, Math.ceil((blockedUntil - now) / 1000)));
       throw new PlatformError('RATE_LIMITED');
     }
     const valid = verifyLoginPin(input.pin, options.loginPinHash ?? '');
-    const failures = valid ? 0 : global.failures + 1;
     // 잠금에 5초를 더해 약 2.3초의 벽시계 역행에도 최소 대기 시간을 지킨다.
-    // shortcut: 무제한 분산 주소에는 약하다, 공개 배포 전 별도 접근 제한을 추가한다.
-    const delay = failures < 5 ? 0 : Math.min(60_000, 5_000 * 2 ** Math.min(4, failures - 5)) + 5_000;
-    await client.query("update login_guards set failures=$1,blocked_until=$2,seen_at=$3 where key='*'", [failures, delay ? now + delay : 0, now]);
-    const localFailures = valid ? 0 : local.failures + 1;
-    const localDelay = localFailures < 5 ? 0 : Math.min(86_400_000, 900_000 * 2 ** Math.min(7, localFailures - 5)) + 5_000;
-    await client.query('update login_guards set failures=$2,blocked_until=$3,seen_at=$4 where key=$1', [address, localFailures, localDelay ? now + localDelay : 0, now]);
+    if (!remembered) {
+      const failures = valid ? 0 : global.failures + 1;
+      const delay = failures < 5 ? 0 : Math.min(3_600_000, 5_000 * 2 ** Math.min(10, failures - 5)) + 5_000;
+      await client.query("update login_guards set failures=$1,blocked_until=$2,seen_at=$3 where key='*'", [failures, delay ? now + delay : 0, now]);
+    } else {
+      // 기억된 기기의 성공은 전체 실패를 지우지 않아 공격자가 짧은 대기를 다시 얻지 못한다.
+      await client.query("update login_guards set seen_at=$1 where key='*'", [now]);
+    }
+    for (const guard of guards) {
+      const failures = valid ? 0 : guard.failures + 1;
+      const delay = failures < 5 ? 0 : Math.min(86_400_000, 900_000 * 2 ** Math.min(7, failures - 5)) + 5_000;
+      await client.query('update login_guards set failures=$2,blocked_until=$3,seen_at=$4 where key=$1', [guard.key, failures, delay ? now + delay : 0, now]);
+    }
     await client.query("delete from login_guards where key<>'*' and key<>$1 and seen_at<$2 and blocked_until<$3", [address, now - 7 * 86_400_000, now]);
     if (!valid) {
       assert(request.platform);
@@ -272,7 +287,22 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
     const token = randomToken();
     const csrf = randomToken();
     await client.query("insert into lead_sessions(token_hash,expires_at,csrf,pin_hash) values($1,now()+interval '12 hours',$2,$3)", [tokenHash(token), csrf, options.loginPinTag]);
-    return reply.header('Cache-Control', 'no-store').header('Set-Cookie', cookie(token, 43_200)).code(204).send();
+    const cookies = [cookie(token, 43_200)];
+    if (secure && options.loginDeviceKey) {
+      await client.query('delete from remembered_devices where expires_at<=$1 or pin_tag<>$2', [now, options.loginPinTag]);
+      const nextDeviceToken = randomToken();
+      const nextHash = deviceTokenHash(nextDeviceToken, options.loginDeviceKey);
+      const expires = now + 90 * 86_400_000;
+      if (remembered) {
+        await client.query('update remembered_devices set token_hmac=$1,last_used_at=$2,expires_at=$3 where id=$4', [nextHash, now, expires, remembered.id]);
+      } else {
+        // 이번 기기는 남기고 마지막 PIN 인증이 오래된 기기부터 지운다.
+        await client.query('delete from remembered_devices where id in (select id from remembered_devices order by last_used_at desc,created_at desc,id desc offset 9)');
+        await client.query('insert into remembered_devices(token_hmac,pin_tag,last_used_at,expires_at) values($1,$2,$3,$4)', [nextHash, options.loginPinTag, now, expires]);
+      }
+      cookies.push(`__Host-awbs_device=${nextDeviceToken}; Path=/; Max-Age=7776000; HttpOnly; SameSite=Strict; Secure`);
+    }
+    return reply.header('Cache-Control', 'no-store').header('Set-Cookie', cookies.length === 1 ? cookies[0] : cookies).code(204).send();
   });
   app.get('/api/session', (request, reply) => {
     const session = request.platform?.session;

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { hashLoginPin, loadLoginPin, pinSessionTag, validateLoginPin, verifyLoginPin } from '../src/platform/login-pin.ts';
+import { deviceTokenHash, hashLoginPin, loadLoginPin, pinSessionTag, validateLoginPin, verifyLoginPin } from '../src/platform/login-pin.ts';
+import { redact } from '../src/platform/redact.ts';
 import { spawnSync } from 'node:child_process';
 
 test('비밀 PIN은 해시하고 올바른 값만 상수 시간 대조한다', () => {
@@ -20,6 +21,13 @@ test('세션에는 서버 비밀 키의 HMAC만 쓰고 키가 바뀌면 표시�
   expect(tag).not.toBe(pinSessionTag(hash, 'b'.repeat(64)));
   expect(() => pinSessionTag(hash, undefined)).toThrow('AWBS_SECRET_KEY');
   expect(() => pinSessionTag(hash, 'not-a-key')).toThrow('AWBS_SECRET_KEY');
+});
+test('기기 표식은 키별 HMAC으로 저장하고 쿠키 단독 원문도 가린다', () => {
+  const token = 'device-canary-do-not-store';
+  expect(deviceTokenHash(token, 'a'.repeat(64))).toMatch(/^[a-f0-9]{64}$/);
+  expect(deviceTokenHash(token, 'a'.repeat(64))).not.toBe(deviceTokenHash(token, 'b'.repeat(64)));
+  expect(JSON.stringify(redact({ '__Host-awbs_device': token, loginDeviceKey: token,
+    text: `__Host-awbs_device=${token} loginDeviceKey=${token}` }))).not.toContain(token);
 });
 test.each(['739284', '739284\n', '111111', '123456', '739284\n\n', '739284\r\n', '73928'])('설치기 공용 검증 CLI: 입력을 출력하지 않고 API와 같은 규칙을 적용한다', input => {
   const result = spawnSync(process.execPath, [new URL('../src/platform/login-pin-check.ts', import.meta.url).pathname], { input, encoding: 'utf8' });

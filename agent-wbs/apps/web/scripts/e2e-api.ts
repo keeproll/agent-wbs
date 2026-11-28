@@ -56,6 +56,7 @@ try {
     AWBS_HOST: '127.0.0.2', AWBS_PORT: String(apiPort), AWBS_ALLOW_LAN: 'true', AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64),
     AWBS_ORIGIN: `https://127.0.0.1:${String(webPort)}`, LOG_LEVEL: 'warn',
     AWBS_TLS_CERT_FILE: certFile, AWBS_TLS_KEY_FILE: keyFile, NODE_EXTRA_CA_CERTS: certFile,
+    AWBS_TRUST_PROXY: '127.0.0.1',
   };
   const node = (args: string[]) => execFileSync('node', ['--conditions=awbs-source', ...args], { cwd: ROOT, env, encoding: 'utf8' });
   node(['packages/db/src/migrate-cli.ts']);

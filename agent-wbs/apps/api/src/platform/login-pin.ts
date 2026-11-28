@@ -19,6 +19,9 @@ export function pinSessionTag(hash: string, secretKey: string | undefined): stri
   return createHmac('sha256', Buffer.from(secretKey, 'hex')).update(`awbs:owner-pin:v1\0${hash}`).digest('hex');
 }
 
+export const deviceTokenHash = (token: string, key: string): string => createHmac('sha256', Buffer.from(key, 'hex'))
+  .update(`awbs:remembered-device:v1\0${token}`).digest('hex');
+
 export function parseLoginPinFile(content: string): string {
   const pin = content.replace(/\n$/, '');
   validateLoginPin(pin);

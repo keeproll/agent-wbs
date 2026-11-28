@@ -316,6 +316,13 @@
       "when": 1795740000049,
       "tag": "0049_20261128_owner_pin",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1795740000050,
+      "tag": "0050_20261128_remembered_devices",
+      "breakpoints": true
     }
   ]
 }
