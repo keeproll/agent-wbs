@@ -753,6 +753,181 @@ describe('별도 관찰: 리허설 API 본문 대조(json-same.mjs)', () => {
     const s1 = await f('s1_api_schedule.json', '{"at":"1","rows":[{"plannedPct":1,"id":"a"}]}');
     const s2 = await f('s2_api_schedule.json', '{"at":"2","rows":[{"plannedPct":9,"id":"a"}]}');
     expect((await same(s1, s2)).code).toBe(0);
-    expect(b).toBeTruthy();
+    // 키 순서가 다르면 「다름」(1)으로 센다. 같은 서버 코드의 응답은 순서가 같으므로 더 엄격한 쪽을 택한다(2차 리뷰 정정).
+    expect((await same(a, b)).code).toBe(1);
+  }, 60_000);
+});
+
+// ---------- Codex 2차 리뷰(W2-review-codex-2.md) ----------
+describe('2차 리뷰 P1 인증서 교체가 어느 지점에서 끊겨도 다음 실행이 맞춘다', () => {
+  const digest = async (P: string, prefix: string) => {
+    const files = ['ca.crt', 'web.crt', 'web.key', 'api.crt', 'api.key', 'db.crt', 'db.key'].map((f) => join(P, 'etc/tls', f));
+    files.push(join(P, 'share/ca.crt'));
+    if (existsSync(join(prefix, 'agent-runner/etc/ca.crt'))) files.push(join(prefix, 'agent-runner/etc/ca.crt'));
+    return files.map((f) => (existsSync(f) ? execFileSync('sha256sum', [f]).toString().split(' ')[0] : 'MISSING')).join(' ');
+  };
+  const leftovers = async (P: string, prefix: string) => {
+    const etc = (await readdir(join(P, 'etc'))).filter((n) => n.startsWith('.tls'));
+    const share = (await readdir(join(P, 'share'))).filter((n) => n !== 'ca.crt');
+    const runner = existsSync(join(prefix, 'agent-runner/etc')) ? (await readdir(join(prefix, 'agent-runner/etc'))).filter((n) => n !== 'ca.crt') : [];
+    return [...etc, ...share, ...runner];
+  };
+  // [이름, 주입 환경, 끊긴 뒤 기대 상태]
+  const renewCuts: [string, Record<string, string>, 'old' | 'new'][] = [
+    ['준비 중(새 web.key를 쓴 직후)', { FAKE_KILL_INSTALL_MATCH: '.tls.next/web.key' }, 'old'],
+    ['교체 기록(swapping)을 쓴 직후', { FAKE_KILL_MV_MATCH: '.tls.swap', FAKE_KILL_MV_NTH: '1' }, 'old'],
+    ['옛 폴더를 보관 이름으로 옮긴 직후(etc/tls 없음)', { FAKE_KILL_MV_MATCH: '.tls.prev' }, 'old'],
+    ['새 폴더를 제자리에 넣은 직후', { FAKE_KILL_MV_MATCH: '/etc/tls' }, 'old'],
+    ['완료 기록(committed)을 쓴 직후', { FAKE_KILL_MV_MATCH: '.tls.swap', FAKE_KILL_MV_NTH: '2' }, 'new'],
+  ];
+
+  test('renew-cert: 다섯 끊김 지점 → preflight가 맞추고 통과, 흔적 없음, 다시 실행하면 성공', async () => {
+    const state = await newState('rv2-renew');
+    const prefix = join(root, 'p-rv2-renew');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const P = join(prefix, 'agent-wbs');
+    let n = 0;
+    for (const [label, env, expectState] of renewCuts) {
+      const fresh = join(root, `rv2-renew-new-${String(n++)}`);
+      makeCerts(fresh, { CA_DIR: certs });
+      const before = await digest(P, prefix);
+      await rm(join(state, 'count-mv-kill'), { force: true });
+      const cut = await awbs(state, prefix, ['renew-cert', fresh], env);
+      expect(cut.code, `${label}: 끊겨야 함 ${cut.out}`).not.toBe(0);
+      const pre = await awbs(state, prefix, ['preflight']);
+      expect(pre.code, `${label}: ${pre.out}`).toBe(0);
+      expect(await leftovers(P, prefix), label).toEqual([]);
+      if (expectState === 'old') {
+        expect(await digest(P, prefix), label).toBe(before);
+        const retry = await awbs(state, prefix, ['renew-cert', fresh]);
+        expect(retry.code, `${label} 재시도: ${retry.out}`).toBe(0);
+      }
+      expect(await readFile(join(P, 'etc/tls/web.key')), label).toEqual(await readFile(join(fresh, 'web.key')));
+    }
+  }, 120_000);
+
+  test('replace-ca: share·Runner CA 단계까지 포함한 끊김 지점 → 셋(etc/tls·share·Runner CA)이 한 CA로 맞춰짐', async () => {
+    const state = await newState('rv2-replace');
+    const prefix = join(root, 'p-rv2-replace');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const P = join(prefix, 'agent-wbs');
+    await mkdir(join(prefix, 'agent-runner/etc'), { recursive: true });
+    await cp(join(certs, 'ca.crt'), join(prefix, 'agent-runner/etc/ca.crt'));
+    const thumb = (f: string) => execFileSync('openssl', ['x509', '-in', f, '-noout', '-fingerprint', '-sha1']).toString().split('=')[1]?.replace(/[:\s]/g, '') ?? '';
+    const cuts: [string, Record<string, string>, 'old' | 'new'][] = [
+      ['share 새 파일을 쓴 직후', { FAKE_KILL_INSTALL_MATCH: 'share/ca.crt.new' }, 'old'],
+      ['옛 폴더를 옮긴 직후', { FAKE_KILL_MV_MATCH: '.tls.prev' }, 'old'],
+      ['새 폴더를 넣은 직후', { FAKE_KILL_MV_MATCH: '/etc/tls' }, 'old'],
+      ['share/ca.crt를 바꾼 직후', { FAKE_KILL_MV_MATCH: 'share/ca.crt' }, 'old'],
+      ['Runner CA를 바꾼 직후', { FAKE_KILL_MV_MATCH: 'agent-runner/etc/ca.crt' }, 'old'],
+      ['완료 기록(committed)을 쓴 직후', { FAKE_KILL_MV_MATCH: '.tls.swap', FAKE_KILL_MV_NTH: '2' }, 'new'],
+    ];
+    let n = 0;
+    for (const [label, env, expectState] of cuts) {
+      const next = join(root, `rv2-next-${String(n++)}`);
+      makeCerts(next);
+      const cur = await readFile(join(P, 'share/ca.crt'));
+      const curFile = join(root, `rv2-cur-${String(n)}.crt`);
+      await writeFile(curFile, cur);
+      const before = await digest(P, prefix);
+      const args = ['replace-ca', next, '--new-thumbprint', thumb(join(next, 'ca.crt')), '--old-thumbprint', thumb(curFile)];
+      await rm(join(state, 'count-mv-kill'), { force: true });
+      const cut = await awbs(state, prefix, args, env);
+      expect(cut.code, `${label}: ${cut.out}`).not.toBe(0);
+      const pre = await awbs(state, prefix, ['preflight']);
+      expect(pre.code, `${label}: ${pre.out}`).toBe(0);
+      expect(await leftovers(P, prefix), label).toEqual([]);
+      const want = expectState === 'old' ? cur : await readFile(join(next, 'ca.crt'));
+      for (const f of [join(P, 'etc/tls/ca.crt'), join(P, 'share/ca.crt'), join(prefix, 'agent-runner/etc/ca.crt')]) {
+        expect(await readFile(f), `${label} ${f}`).toEqual(want);
+      }
+      if (expectState === 'old') {
+        expect(await digest(P, prefix), label).toBe(before);
+        const retry = await awbs(state, prefix, args);
+        expect(retry.code, `${label} 재시도: ${retry.out}`).toBe(0);
+      }
+    }
+  }, 120_000);
+
+  test('옛 판(ce0aac6) 이름이 남아 etc/tls가 없는 상태도 같은 명령으로 되돌림, install.sh도 먼저 맞춤', async () => {
+    const state = await newState('rv2-legacy');
+    const prefix = join(root, 'p-rv2-legacy');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const P = join(prefix, 'agent-wbs');
+    const before = await digest(P, prefix);
+    execFileSync('/usr/bin/mv', ['-T', join(P, 'etc/tls'), join(P, 'etc/.tls.prev.4242')]);
+    const r = await install(state, prefix, ['--new-secrets']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('멈춘 인증서 교체 흔적을 맞춤');
+    expect(await digest(P, prefix)).toBe(before);
+    expect(await leftovers(P, prefix)).toEqual([]);
+    expect(r.out).not.toContain('바꿈: etc/tls/');
+  }, 60_000);
+});
+
+describe('2차 리뷰 P2 PIN 파일은 원래 바이트로 서버와 같은 규칙', () => {
+  const cases: [string, Buffer][] = [
+    ['LF 있음', Buffer.from('480215\n')],
+    ['LF 없음', Buffer.from('480215')],
+    ['NUL 붙음(7바이트)', Buffer.from('480215\x00')],
+    ['CR', Buffer.from('480215\r')],
+    ['LF 두 개', Buffer.from('480215\n\n')],
+    ['5자리', Buffer.from('48021\n')],
+    ['7자리', Buffer.from('4802151')],
+    ['BOM', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('480215')])],
+    ['가운데 NUL', Buffer.from('480\x00215')],
+    ['쉬운 번호', Buffer.from('123456\n')],
+  ];
+
+  test('설치기 점검·preflight 판정이 PIN 브랜치의 loadLoginPin과 같다(NUL·CR 거부, 값 출력 없음)', async () => {
+    const dir = await mkdtemp(join(root, 'pinbytes-'));
+    // 서버 판정: PIN 브랜치의 login-pin.ts를 그대로 실행한다(없으면 이 비교만 건너뜀)
+    let server: string | undefined;
+    try { server = execFileSync('git', ['-C', repoRoot, 'show', 'keeproll/pin-only-owner-login:agent-wbs/apps/api/src/platform/login-pin.ts']).toString(); } catch { server = undefined; }
+    if (server) await writeFile(join(dir, 'login-pin.ts'), server);
+    for (const [i, [label, bytes]] of cases.entries()) {
+      const f = join(dir, `pin-${String(i)}`);
+      await writeFile(f, bytes, { mode: 0o600 });
+      const prefix = join(root, `p-pinbytes-${String(i)}`);
+      const state = await newState(`pinbytes-${String(i)}`);
+      const r = await install(state, prefix, ['--new-secrets', `--login-pin-file=${f}`]);
+      const installerOk = r.code === 0;
+      expect(r.out).not.toContain('480215');
+      if (installerOk) {
+        expect(await readFile(join(prefix, 'agent-wbs/etc/secrets/login-pin'))).toEqual(bytes);
+      } else {
+        expect(existsSync(prefix), label).toBe(false);
+      }
+      if (server) {
+        const s = await sh(process.execPath, ['-e', `import(${JSON.stringify(join(dir, 'login-pin.ts'))}).then(m => { try { m.loadLoginPin({ AWBS_LOGIN_PIN_FILE: process.argv[1] }); process.exit(0); } catch { process.exit(1); } })`, f], { PATH: '/usr/bin:/bin' });
+        expect(installerOk, `${label}: 설치기=${String(installerOk)} 서버=${String(s.code === 0)}`).toBe(s.code === 0);
+      }
+    }
+    expect(cases.length).toBe(10);
+  }, 120_000);
+
+  test('preflight: 설치 뒤 PIN 파일이 NUL 등으로 바뀌면 거부(권한은 맞아도)', async () => {
+    const state = await newState('pinbytes-pre');
+    const repo2 = join(root, 'repo-pin2');
+    await cp(repo, repo2, { recursive: true });
+    const composeFile = join(repo2, 'agent-wbs/deploy/compose.prod.yaml');
+    await writeFile(composeFile, `${await readFile(composeFile, 'utf8')}\n# login_pin 시험 표식\n`);
+    execFileSync('git', ['-C', repo2, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'pin compose']);
+    const good = join(root, 'pinbytes-good');
+    await writeFile(good, '480215\n', { mode: 0o600 });
+    const prefix = join(root, 'p-pinbytes-pre');
+    const r = await sh('bash', [join(repo2, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', `--login-pin-file=${good}`], baseEnv(state));
+    expect(r.code, r.out).toBe(0);
+    const pin = join(prefix, 'agent-wbs/etc/secrets/login-pin');
+    expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
+    for (const bad of [Buffer.from('480215\x00'), Buffer.from('480215\r'), Buffer.from('111111\n')]) {
+      await writeFile(pin, bad);
+      await chmod(pin, 0o600);
+      const p = await awbs(state, prefix, ['preflight']);
+      expect(p.code).toBe(3);
+      expect(p.out).toContain('PIN 파일 내용이 서버 규칙과 다름');
+      expect(p.out).not.toContain('480215');
+      expect(p.out).not.toContain('111111');
+    }
   }, 60_000);
 });
