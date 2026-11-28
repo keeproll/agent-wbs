@@ -8,7 +8,7 @@
 #                                       새 토큰을 먼저 발급·저장하고, 옛 토큰은 그 뒤에 폐기한다
 #   agent-wbs-runner status             서비스 상태·판·runtime 버전·토큰 파일 유무(값은 보지 않음)
 #   sudo agent-wbs-runner verify        releases/<판>·runtime 내용 지문 대조
-#   sudo agent-wbs-runner heartbeat-check [--wait=<초>]   서비스가 켜져 있고 서버 DB에 이 Runner의 최근 heartbeat가 있는지(기본 90초까지 기다림)
+#   sudo agent-wbs-runner heartbeat-check [--wait=<초>]   이 Runner ID의, 이번 서비스 시작 뒤 세션에 이 확인 뒤 heartbeat가 오는지(기본 150초까지 기다림)
 #   sudo agent-wbs-runner legacy-rollback   이행 되돌리기(6.1 「되돌리기」): 옛 사용자 서비스와 옛 http 서버로 돌아간다
 #
 # 비밀 값(Runner 토큰)은 어떤 명령도 화면에 출력하지 않는다. 파일 사이로만 옮긴다.
@@ -123,6 +123,56 @@ put_token() { # $1 새 토큰 임시 파일 → etc/secrets/runner-token 원자�
   install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0600 "$1" "$TOKEN.new.$$"
   mv -f "$TOKEN.new.$$" "$TOKEN"
 }
+# 폐기 보류 목록(리뷰 2): 폐기해야 하는 옛 토큰을 root 0600 파일에 줄마다 둔다. 폐기에 성공한 줄만 지운다.
+#   PENDING       = 새 토큰 저장이 확인된 뒤의 「폐기할 옛 토큰」 목록. 다음 enroll(옵션 없이도)이 먼저 처리한다.
+#   NEXT, BASIS   = 이번 다시 발급에서 폐기할 후보와, 후보를 적을 때의 토큰 파일 사본.
+#                   새 토큰 저장이 확인되면 NEXT를 PENDING으로 옮긴다. 그 전에 끊겼으면 다음 실행이 토큰 파일과 BASIS를 비교해
+#                   같으면(새 토큰 저장 전) 후보를 버리고(옛 토큰은 아직 현재 토큰), 다르면(저장 뒤) PENDING으로 옮긴다.
+PENDING="$ETC/secrets/revoke-pending"
+NEXT="$ETC/secrets/revoke-next"
+BASIS="$ETC/secrets/revoke-next.basis"
+secret_write() { # $1 대상, 표준 입력 → root 0600 원자적 쓰기
+  local t="$1.tmp.$$"
+  (umask 077; cat > "$t") && chmod 0600 "$t" && mv -f "$t" "$1"
+}
+recover_next() {
+  [[ -e "$NEXT" ]] || return 0
+  local basis_same=0
+  if [[ -e "$BASIS" ]]; then cmp -s "$BASIS" "$TOKEN" && basis_same=1
+  else [[ ! -e "$TOKEN" ]] && basis_same=1; fi
+  if ((basis_same)); then
+    say "  지난 다시 발급이 새 토큰 저장 전에 멈췄습니다. 옛 토큰은 그대로 현재 토큰이라 폐기 후보를 버립니다."
+  else
+    { cat "$PENDING" 2>/dev/null || true; cat "$NEXT"; } | { grep -vxF -f <(cat "$TOKEN" 2>/dev/null) || true; } | sort -u | secret_write "$PENDING"
+    say "  지난 다시 발급의 폐기 후보를 폐기 보류 목록으로 옮겼습니다(새 토큰은 이미 저장됨)."
+  fi
+  rm -f -- "$NEXT" "$BASIS"
+}
+process_pending() { # 보류 목록의 옛 토큰을 하나씩 폐기. 실패한 줄은 남긴다. 현재 토큰과 같은 줄은 폐기하지 않는다.
+  [[ -s "$PENDING" ]] || { rm -f -- "$PENDING"; return 0; }
+  local line kept=0 done_n=0 rest; rest="$(mktemp)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    if [[ -e "$TOKEN" && "$line" == "$(cat "$TOKEN")" ]]; then say "  경고: 보류 목록에 현재 토큰이 있어 폐기하지 않고 뺍니다."; continue; fi
+    if printf '%s\n' "$line" | "$SERVER_BIN" revoke-runner >/dev/null; then done_n=$((done_n + 1))
+    else printf '%s\n' "$line" >> "$rest"; kept=$((kept + 1)); fi
+  done < "$PENDING"
+  if ((kept)); then secret_write "$PENDING" < "$rest"; else rm -f -- "$PENDING"; fi
+  rm -f -- "$rest"
+  ((done_n)) && say "  옛 Runner 토큰 폐기 $done_n 개"
+  ((kept == 0)) || die "옛 토큰 $kept 개를 폐기하지 못했습니다(새 토큰은 저장돼 있고 Runner는 새 토큰으로 동작합니다). 서버 상태를 확인한 뒤 다시: sudo $self enroll" 5
+}
+# 서비스 상태 되돌리기(리뷰 3): 멈춘 뒤에는 어떤 이유로 끝나든(실패·INT·TERM) 원래 켜져 있었으면 다시 켠다.
+ENROLL_RESTART=0
+enroll_exit() {
+  local rc=$?
+  rm -rf -- "${ENROLL_WORK:-}"
+  if ((ENROLL_RESTART)) && ! systemctl is-active --quiet "$UNIT" 2>/dev/null; then
+    if systemctl start "$UNIT"; then say "  $UNIT 를 원래대로 다시 켰습니다(토큰 파일은 $( ((rc)) && echo '바꾸기 전 그대로' || echo '새 것'))."
+    else printf '실패: %s 를 다시 켜지 못했습니다. 확인: journalctl -u %s\n' "$UNIT" "$UNIT" >&2; ((rc)) || rc=6; fi
+  fi
+  exit "$rc"
+}
 cmd_enroll() {
   need_root enroll
   load_install
@@ -137,7 +187,9 @@ cmd_enroll() {
     shift
   done
   [[ -z "$from_env" || $reissue == 1 ]] || die "--revoke-from-env 는 --reissue 와 함께 씁니다." 2
-  if [[ -e "$TOKEN" && $reissue == 0 && -z "$from_env" ]]; then say "Runner 토큰 파일이 이미 있습니다(그대로 둠, 값은 보지 않음). 다시 발급: --reissue"; return 0; fi
+  local need_server=0
+  [[ -e "$NEXT" || -s "$PENDING" || ! -e "$TOKEN" || $reissue == 1 ]] && need_server=1
+  if ((need_server == 0)); then say "Runner 토큰 파일이 이미 있습니다(그대로 둠, 값은 보지 않음). 다시 발급: --reissue"; return 0; fi
   if [[ ! -x "$SERVER_BIN" ]]; then
     say "이 PC에 서버 관리 명령이 없어 자동 등록을 건너뜁니다($SERVER_BIN). 서버 쪽에서 발급한 토큰을 $TOKEN (root 0600)에 두세요(4.5)."
     return 4
@@ -149,46 +201,53 @@ cmd_enroll() {
     return 4
   fi
   local work; work="$(mktemp -d)"; chmod 0700 "$work"
-  ENROLL_WORK="$work"; trap 'rm -rf -- "${ENROLL_WORK:-}"' EXIT
-  # 폐기할 옛 토큰은 「바꾸기 직전 값」 하나다(4.5). 파일로만 옮긴다.
-  local old=""
-  if [[ -n "$from_env" ]]; then
-    [[ -r "$from_env" ]] || die "옛 .env를 읽을 수 없습니다: $from_env" 2
-    sed -n 's/^AWBS_RUNNER_TOKEN=//p' "$from_env" | tail -n1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/" > "$work/old"
-    token_ok "$work/old" || die "옛 .env에서 Runner 토큰 줄을 찾지 못했습니다(값은 보지 않음): $from_env" 2
-    old="$work/old"
-  elif [[ -e "$TOKEN" ]]; then
-    cp "$TOKEN" "$work/old"; old="$work/old"
+  ENROLL_WORK="$work"; trap enroll_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  # 0. 지난 실행이 남긴 폐기 후보·보류부터 처리한다(옛 토큰을 잃지 않게)
+  recover_next
+  process_pending
+  if [[ -e "$TOKEN" && $reissue == 0 ]]; then say "Runner 토큰 파일이 이미 있습니다(그대로 둠). 남은 폐기는 처리했습니다."; return 0; fi
+  # 1. 이번 다시 발급의 폐기 후보를 먼저 적는다(새 토큰 저장 확인 뒤에만 보류 목록으로 옮겨 폐기한다)
+  if ((reissue)); then
+    {
+      if [[ -n "$from_env" ]]; then
+        [[ -r "$from_env" ]] || die "옛 .env를 읽을 수 없습니다: $from_env" 2
+        sed -n 's/^AWBS_RUNNER_TOKEN=//p' "$from_env" | tail -n1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/" > "$work/env-old"
+        token_ok "$work/env-old" || die "옛 .env에서 Runner 토큰 줄을 찾지 못했습니다(값은 보지 않음): $from_env" 2
+        cat "$work/env-old"
+      fi
+      [[ -e "$TOKEN" ]] && cat "$TOKEN"
+    } > "$work/next"
+    if [[ -s "$work/next" ]]; then
+      if [[ -e "$TOKEN" ]]; then secret_write "$BASIS" < "$TOKEN"; else rm -f -- "$BASIS"; fi
+      secret_write "$NEXT" < "$work/next"
+    fi
   fi
-
-  # 1. Runner 서비스가 켜져 있으면 멈춘다(데이터 폴더 잠금). 끝나면 다시 켠다.
-  local was_active=0
-  if systemctl is-active --quiet "$UNIT" 2>/dev/null; then was_active=1; systemctl stop "$UNIT"; say "  $UNIT 멈춤(데이터 폴더 잠금 때문)"; fi
-  # 2. Runner 계정으로 공개키·Runner ID(상태 파일의 실제 ID)
+  # 2. Runner 서비스가 켜져 있으면 멈춘다(데이터 폴더 잠금). 이 뒤로는 어떻게 끝나든 원래대로 다시 켠다(enroll_exit).
+  if systemctl is-active --quiet "$UNIT" 2>/dev/null; then ENROLL_RESTART=1; systemctl stop "$UNIT"; say "  $UNIT 멈춤(데이터 폴더 잠금 때문)"; fi
+  # 3. Runner 계정으로 공개키·Runner ID(상태 파일의 실제 ID)
   local pubdir home id
   pubdir="$(as_runner mktemp -d)"
   home="$(env_value "$RUNNER_ENV" AWBS_HOME)"; home="${home:-$RUNNER_HOME/.agentwbs}"
   if ! id="$(cd "$ROOT/current" && as_runner "AWBS_HOME=$home" "$RT/node" scripts/runner-public-key.ts "$pubdir/runner.pub")"; then
-    as_runner rm -rf "$pubdir"; ((was_active)) && systemctl start "$UNIT"; die "Runner 공개키를 만들지 못했습니다."
+    as_runner rm -rf "$pubdir"; die "Runner 공개키를 만들지 못했습니다(옛 토큰 그대로)."
   fi
-  [[ "$id" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || { as_runner rm -rf "$pubdir"; die "Runner ID 형식이 맞지 않습니다."; }
+  [[ "$id" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || { as_runner rm -rf "$pubdir"; die "Runner ID 형식이 맞지 않습니다(옛 토큰 그대로)."; }
   cp "$pubdir/runner.pub" "$work/runner.pub"; as_runner rm -rf "$pubdir"
-  # 3. 서버에서 발급 → 화면이 아닌 임시 파일(0600)로 받는다
-  if ! "$SERVER_BIN" runner-token "$id" "$work/runner.pub" > "$work/new"; then
-    ((was_active)) && systemctl start "$UNIT"; die "Runner 토큰 발급 실패(옛 토큰은 그대로 둠)."
-  fi
-  token_ok "$work/new" || { ((was_active)) && systemctl start "$UNIT"; die "발급 결과 형식이 맞지 않습니다(값은 보지 않음). 옛 토큰은 그대로 둠."; }
-  # 4. 새 토큰 저장이 먼저(4.5, 리뷰 P1-5)
-  put_token "$work/new"
-  cmp -s "$work/new" "$TOKEN" || die "토큰 저장 확인 실패"
+  # 4. 서버에서 발급 → 화면이 아닌 임시 파일(0600)로 받는다
+  "$SERVER_BIN" runner-token "$id" "$work/runner.pub" > "$work/new" || die "Runner 토큰 발급 실패(옛 토큰 그대로)."
+  token_ok "$work/new" || die "발급 결과 형식이 맞지 않습니다(값은 보지 않음). 옛 토큰 그대로."
+  # 5. 새 토큰 저장이 먼저(4.5). 저장이 실패하면 옛 토큰 파일은 그대로다(mv는 원자적).
+  put_token "$work/new" || die "새 토큰 저장 실패(디스크·권한 확인). 옛 토큰 그대로."
+  cmp -s "$work/new" "$TOKEN" || die "토큰 저장 확인 실패. 다시 실행하면 지난 상태를 보고 이어 갑니다."
   say "  새 Runner 토큰 저장: $TOKEN (root 0600, 값은 출력하지 않음)"
-  ((was_active)) && { systemctl start "$UNIT"; say "  $UNIT 다시 시작"; }
-  # 5. 옛 토큰 폐기는 나중. 표준 입력으로만 넘긴다(화면·인자에 쓰지 않음)
-  if [[ -n "$old" ]]; then
-    if cmp -s "$old" "$work/new"; then say "  옛 토큰과 새 토큰이 같습니다. 폐기하지 않습니다."
-    elif "$SERVER_BIN" revoke-runner < "$old" >/dev/null; then say "  옛 Runner 토큰 폐기"
-    else die "새 토큰은 저장했지만 옛 토큰 폐기에 실패했습니다. 서버 상태를 확인한 뒤 다시: sudo $self enroll --reissue" 5; fi
+  # 6. 저장이 확인됐으니 이번 폐기 후보를 보류 목록으로 옮긴다
+  if [[ -e "$NEXT" ]]; then
+    { cat "$PENDING" 2>/dev/null || true; cat "$NEXT"; } | { grep -vxF -f "$TOKEN" || true; } | sort -u | secret_write "$PENDING"
+    rm -f -- "$NEXT" "$BASIS"
   fi
+  if ((ENROLL_RESTART)); then systemctl start "$UNIT" && { ENROLL_RESTART=0; say "  $UNIT 다시 시작"; }; fi
+  # 7. 옛 토큰 폐기는 나중. 표준 입력으로만 넘긴다(화면·인자에 쓰지 않음)
+  process_pending
   say "Runner 등록 완료"
 }
 
@@ -212,25 +271,41 @@ cmd_verify() {
   say "지문 대조 통과: $cur, runtime"
 }
 
-# ---------- heartbeat-check(첫 heartbeat 확인, 6.1 10단계) ----------
-# Runner ID는 Runner 데이터 폴더의 상태 파일에서 읽지 않고(잠금), 서버 DB에서 「끝나지 않은 세션 중 최근 heartbeat」를 본다.
+# ---------- heartbeat-check(첫 heartbeat 확인, 6.1 10단계, 리뷰 5) ----------
+# 이 설치의 Runner ID(데이터 폴더 상태 파일)로 한정하고, 「이번 서비스 시작 이후」 만들어진 세션에 「이 확인을 시작한 뒤」 heartbeat가 와야 통과한다.
+# 시계: 벽시계끼리 비교하지 않는다. 서비스가 켜진 뒤 흐른 시간(호스트 단조 시계)을 DB의 now()에서 빼서 DB 시계로 시작 시각을 잡고, 5초 여유를 둔다.
+psql_q() { "$SERVER_BIN" compose exec -T postgres psql -X -q -At -v ON_ERROR_STOP=1 -U awbs_owner -d awbs -c "$1" 2>/dev/null | tail -n1; }
 cmd_heartbeat_check() {
   need_root heartbeat-check
-  local wait=90 arg
+  load_install
+  local wait=150 arg
   for arg in "$@"; do case "$arg" in --wait=*) wait="${arg#*=}" ;; *) die "알 수 없는 옵션: $arg" 2 ;; esac; done
   [[ "$wait" =~ ^[0-9]{1,4}$ ]] || die "--wait 형식: $wait" 2
   systemctl is-active --quiet "$UNIT" || die "$UNIT 가 켜져 있지 않습니다(sudo systemctl start $UNIT)."
   [[ -x "$SERVER_BIN" ]] || die "서버 관리 명령이 없습니다: $SERVER_BIN" 2
+  local home id mono up elapsed
+  home="$(env_value "$RUNNER_ENV" AWBS_HOME)"; home="${home:-$RUNNER_HOME/.agentwbs}"
+  id="$(as_runner "$RT/node" -e 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(s.runnerId))' "$home/state/runner.json" 2>/dev/null || true)"
+  [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "Runner ID를 읽지 못했습니다($home/state/runner.json)."
+  mono="$(systemctl show -p ActiveEnterTimestampMonotonic --value "$UNIT" 2>/dev/null || true)"
+  [[ "$mono" =~ ^[1-9][0-9]*$ ]] || die "$UNIT 의 시작 시각을 읽지 못했습니다(systemctl show)."
+  up="$(cut -d' ' -f1 /proc/uptime)"; up="${up%%.*}"
+  elapsed=$(( up - mono / 1000000 ))
+  ((elapsed >= 0)) || elapsed=0
+  local since baseline
+  since="$(psql_q "select to_char(now() - make_interval(secs => $((elapsed + 5))), 'YYYY-MM-DD\"T\"HH24:MI:SS.USOF')")"
+  baseline="$(psql_q "select to_char(now(), 'YYYY-MM-DD\"T\"HH24:MI:SS.USOF')")"
+  [[ "$since" =~ ^[0-9T:.+-]+$ && "$baseline" =~ ^[0-9T:.+-]+$ ]] || die "서버 DB 시각을 읽지 못했습니다(agent-wbs compose exec postgres)."
+  say "Runner $id · 서비스가 켜진 지 ${elapsed}초 · 이 확인 뒤의 heartbeat를 기다림(최대 ${wait}초, heartbeat 간격은 서버 설정)"
   local deadline=$((SECONDS + wait)) n=""
   while :; do
-    n="$("$SERVER_BIN" compose exec -T postgres psql -X -q -At -U awbs_owner -d awbs -c \
-      "select count(*) from runner_sessions where ended_at is null and last_heartbeat_at > now() - interval '2 minutes'" 2>/dev/null | tail -n1 || true)"
-    [[ "$n" =~ ^[1-9][0-9]*$ ]] && { say "heartbeat 확인: 최근 2분 안 heartbeat가 있는 열린 Runner 세션 $n 개"; return 0; }
+    n="$(psql_q "select count(*) from runner_sessions where runner_id='$id' and ended_at is null and created_at >= '$since'::timestamptz and last_heartbeat_at > '$baseline'::timestamptz" || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] && { say "heartbeat 확인: 이번 시작 뒤 만든 세션에 이 확인 뒤 heartbeat가 들어왔습니다(Runner $id)"; return 0; }
     ((SECONDS < deadline)) || break
     sleep 5
   done
   journalctl -u "$UNIT" -n 20 --no-pager 2>/dev/null | sed 's/^/  /' >&2 || true
-  die "최근 heartbeat가 없습니다(${wait}초 기다림). 위 로그(journalctl -u $UNIT)를 보세요."
+  die "이번 시작 뒤 heartbeat가 없습니다(${wait}초 기다림). 위 로그(journalctl -u $UNIT)를 보세요."
 }
 
 # ---------- legacy-rollback(6.1 「되돌리기」, T-13) ----------

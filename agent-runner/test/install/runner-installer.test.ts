@@ -112,7 +112,8 @@ beforeAll(async () => {
     'case "$1" in',
     '  runner-token) [[ -e "$s/issue-fail" ]] && exit 1; [[ -r "$3" ]] || exit 1; cat "$s/token-out" ;;',
     '  revoke-runner) cp "$RUNNER_TOKEN_FILE" "$s/token-at-revoke"; { cat; echo; } >> "$s/revoked"; [[ -e "$s/revoke-fail" ]] && exit 1; exit 0 ;;',
-    '  compose) [[ " $* " == *" psql "* ]] || exit 2; [[ -e "$s/heartbeat" ]] && echo 1 || echo 0 ;;',
+    '  compose) [[ " $* " == *" psql "* ]] || exit 2; q="${*: -1}"; printf "%s\\n" "$q" >> "$s/queries"',
+    '    if [[ "$q" == *to_char* ]]; then echo "2026-11-28T00:00:00.000000+00"; elif [[ -e "$s/hb-runner" && "$q" == *"runner_id=\'$(cat "$s/hb-runner")\'"* ]]; then cat "$s/hb-count" 2>/dev/null || echo 0; else echo 0; fi ;;',
     '  *) exit 2 ;;', 'esac', ''].join('\n'));
   await chmod(join(root, 'fake-server/agent-wbs'), 0o755);
   // 가짜 서버의 /health(시험 인증서 web.crt). curl --cacert <시험 CA>로만 붙는다.
@@ -328,52 +329,150 @@ describe('토큰 등록(4.5): 화면 출력 없음, 이미 있으면 유지, 다
     expect((await readFile(join(c.state, 'revoked'), 'utf8')).trim()).toBe(old);
   }, 60_000);
 
-  test('발급 실패면 옛 토큰 그대로, 폐기 실패면 새 토큰은 남기고 종료 5', async () => {
-    const before = await readFile(join(c.P, 'etc/secrets/runner-token'), 'utf8');
+  const tokenNow = async () => (await readFile(join(c.P, 'etc/secrets/runner-token'), 'utf8')).trim();
+  const secret = (n: string) => join(c.P, 'etc/secrets', n);
+  const revoked = async () => existsSync(join(c.state, 'revoked')) ? (await readFile(join(c.state, 'revoked'), 'utf8')).split('\n').filter(Boolean) : [];
+
+  test('발급 실패·형식 오류면 옛 토큰 그대로이고 폐기 후보도 남기지 않는다', async () => {
+    const before = await tokenNow();
     await writeFile(join(c.state, 'issue-fail'), '');
     const r = await runnerCmd(c, ['enroll', '--reissue']);
     await rm(join(c.state, 'issue-fail'));
     expect(r.code).not.toBe(0);
-    expect(await readFile(join(c.P, 'etc/secrets/runner-token'), 'utf8')).toBe(before);
-    const bad = 'short';
-    await tokenOut(bad);
+    expect(await tokenNow()).toBe(before);
+    await tokenOut('short');
     const r2 = await runnerCmd(c, ['enroll', '--reissue']);
     expect(r2.code).not.toBe(0);
-    expect(r2.out).not.toContain(bad);
-    expect(await readFile(join(c.P, 'etc/secrets/runner-token'), 'utf8')).toBe(before);
-    const third = 'NEW-TOKEN-THREE-0123456789abcdefghijklmn';
-    await tokenOut(third);
+    expect(r2.out).not.toContain('short');
+    expect(await tokenNow()).toBe(before);
+    await rm(join(c.state, 'revoked'), { force: true });
+    const plain = await runnerCmd(c, ['enroll']); // 다음 실행: 남은 후보(새 토큰 저장 전)는 버리고 현재 토큰은 폐기하지 않는다
+    expect(plain.code, plain.out).toBe(0);
+    expect(await revoked()).toEqual([]);
+    expect(existsSync(secret('revoke-next'))).toBe(false);
+    expect(existsSync(secret('revoke-pending'))).toBe(false);
+  }, 60_000);
+
+  test('리뷰 2: 폐기 실패 → 종료 5·새 토큰 유지·옛 토큰은 보류 목록(0600) → 옵션 없는 다음 enroll이 그 옛 토큰을 폐기', async () => {
+    const a = await tokenNow();
+    const b = 'NEW-TOKEN-RETRY-B-0123456789abcdefghijk';
+    await tokenOut(b);
     await writeFile(join(c.state, 'revoke-fail'), '');
-    const r3 = await runnerCmd(c, ['enroll', '--reissue']);
+    await rm(join(c.state, 'revoked'), { force: true });
+    const r = await runnerCmd(c, ['enroll', '--reissue']);
     await rm(join(c.state, 'revoke-fail'));
-    expect(r3.code, r3.out).toBe(5);
-    expect((await readFile(join(c.P, 'etc/secrets/runner-token'), 'utf8')).trim()).toBe(third);
+    expect(r.code, r.out).toBe(5);
+    expect(r.out).not.toContain(a); expect(r.out).not.toContain(b);
+    expect(await tokenNow()).toBe(b);
+    expect(await mode(secret('revoke-pending'))).toBe('600');
+    expect((await readFile(secret('revoke-pending'), 'utf8')).trim()).toBe(a);
+    await rm(join(c.state, 'revoked'), { force: true });
+    const retry = await runnerCmd(c, ['enroll']);
+    expect(retry.code, retry.out).toBe(0);
+    expect(await revoked()).toEqual([a]);
+    expect(existsSync(secret('revoke-pending'))).toBe(false);
+    expect(await tokenNow()).toBe(b);
+  }, 60_000);
+
+  test('리뷰 2: 폐기 실패 뒤 예전 안내처럼 --reissue로 다시 해도 처음 옛 토큰(A)까지 모두 폐기된다', async () => {
+    const a = await tokenNow();
+    const b = 'NEW-TOKEN-RETRY-C-0123456789abcdefghijk', cTok = 'NEW-TOKEN-RETRY-D-0123456789abcdefghijk';
+    await tokenOut(b);
+    await writeFile(join(c.state, 'revoke-fail'), '');
+    expect((await runnerCmd(c, ['enroll', '--reissue'])).code).toBe(5);
+    await rm(join(c.state, 'revoke-fail'));
+    await rm(join(c.state, 'revoked'), { force: true });
+    await tokenOut(cTok);
+    const r = await runnerCmd(c, ['enroll', '--reissue']);
+    expect(r.code, r.out).toBe(0);
+    expect((await revoked()).sort()).toEqual([a, b].sort());
+    expect(await tokenNow()).toBe(cTok);
+    expect(existsSync(secret('revoke-pending'))).toBe(false);
+  }, 60_000);
+
+  test('저장 직후 끊겨 폐기 후보가 보류로 옮겨지지 않았어도(토큰 파일 ≠ 후보 기록 시점) 다음 실행이 옛 토큰을 폐기한다', async () => {
+    const stale = 'STALE-OLD-TOKEN-0123456789abcdefghijklmn';
+    await writeFile(secret('revoke-next'), `${stale}\n`, { mode: 0o600 });
+    await writeFile(secret('revoke-next.basis'), `${stale}\n`, { mode: 0o600 }); // 그때의 토큰 파일 = stale, 지금은 다름
+    await rm(join(c.state, 'revoked'), { force: true });
+    const r = await runnerCmd(c, ['enroll']);
+    expect(r.code, r.out).toBe(0);
+    expect(await revoked()).toEqual([stale]);
+    expect(existsSync(secret('revoke-next'))).toBe(false);
+  }, 60_000);
+
+  test('리뷰 3: 새 토큰 저장 실패(install 실패 주입)면 옛 토큰 그대로, 멈췄던 Runner 서비스는 다시 켜지고 이유를 알린다', async () => {
+    const before = await tokenNow();
+    await mkdir(join(c.state, 'active'), { recursive: true });
+    await writeFile(join(c.state, 'active/agent-wbs-runner.service'), '');
+    await writeFile(join(c.state, 'calls'), '');
+    await tokenOut('NEW-TOKEN-SAVEFAIL-0123456789abcdefghij');
+    const r = await runnerCmd(c, ['enroll', '--reissue'], { FAKE_FAIL_INSTALL_MATCH: 'runner-token.new' });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('새 토큰 저장 실패');
+    expect(r.out).toContain('원래대로 다시 켰습니다');
+    expect(r.out).not.toContain('SAVEFAIL');
+    expect(await tokenNow()).toBe(before);
+    expect(existsSync(join(c.state, 'active/agent-wbs-runner.service'))).toBe(true);
+    const calls = (await readFile(join(c.state, 'calls'), 'utf8')).split('\n');
+    expect(calls.indexOf('systemctl start agent-wbs-runner.service')).toBeGreaterThan(calls.indexOf('systemctl stop agent-wbs-runner.service'));
+    await rm(join(c.state, 'revoked'), { force: true });
+    const next = await runnerCmd(c, ['enroll']); // 남은 후보는 저장 전 상태라 버리고, 현재 토큰은 폐기하지 않는다
+    expect(next.code, next.out).toBe(0);
+    expect(await revoked()).toEqual([]);
+    await rm(join(c.state, 'active/agent-wbs-runner.service'));
   }, 60_000);
 
   test('--revoke-from-env: 옛 .env의 토큰을 폐기 대상으로(값은 출력 안 함)', async () => {
     const oldEnv = join(c.state, 'old.env');
     await writeFile(oldEnv, 'AWBS_URL=http://127.0.0.1:5173\nAWBS_RUNNER_TOKEN="OLD-ENV-TOKEN-0123456789abcdefghijklmn"\n', { mode: 0o600 });
+    const replaced = await tokenNow();
     await tokenOut('NEW-TOKEN-FOUR-0123456789abcdefghijklmno');
     await rm(join(c.state, 'revoked'), { force: true });
     const r = await runnerCmd(c, ['enroll', '--reissue', '--revoke-from-env', oldEnv]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).not.toContain('OLD-ENV-TOKEN');
-    expect((await readFile(join(c.state, 'revoked'), 'utf8')).trim()).toBe('OLD-ENV-TOKEN-0123456789abcdefghijklmn');
+    // 옛 .env 토큰과, 이번에 바뀐 직전 토큰 둘 다 폐기한다
+    expect((await revoked()).sort()).toEqual(['OLD-ENV-TOKEN-0123456789abcdefghijklmn', replaced].sort());
   }, 60_000);
 
-  test('heartbeat-check: 서비스가 켜져 있고 서버 DB에 최근 heartbeat가 있어야 통과', async () => {
+  test('리뷰 5 heartbeat-check: 이 Runner ID로만, 이번 서비스 시작 뒤 세션에 이 확인 뒤 heartbeat가 와야 통과', async () => {
+    const id = JSON.parse(await readFile(join(c.home, '.agentwbs/state/runner.json'), 'utf8')).runnerId as string;
+    const unit = 'agent-wbs-runner.service';
     await mkdir(join(c.state, 'active'), { recursive: true });
-    await rm(join(c.state, 'active/agent-wbs-runner.service'), { force: true });
+    await rm(join(c.state, `active/${unit}`), { force: true });
+    expect((await runnerCmd(c, ['heartbeat-check', '--wait=0'])).code).not.toBe(0); // 꺼짐
+    await writeFile(join(c.state, `active/${unit}`), '');
+    const noStart = await runnerCmd(c, ['heartbeat-check', '--wait=0']);
+    expect(noStart.code).not.toBe(0);
+    expect(noStart.out).toContain('시작 시각을 읽지 못했습니다');
+    const up = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    await writeFile(join(c.state, `show-${unit}-ActiveEnterTimestampMonotonic`), `${String(Math.floor((up - 10) * 1e6))}\n`);
+    // 다른 Runner의 최근 heartbeat만 있음 → 실패
+    await writeFile(join(c.state, 'hb-runner'), '00000000-0000-4000-8000-000000000000');
+    await writeFile(join(c.state, 'hb-count'), '1');
+    const other = await runnerCmd(c, ['heartbeat-check', '--wait=0']);
+    expect(other.code, other.out).not.toBe(0);
+    expect(other.out).toContain('이번 시작 뒤 heartbeat가 없습니다');
+    // 이 Runner지만 조건(이번 시작 뒤 세션·이 확인 뒤 heartbeat)에 맞는 행이 0 → 실패
+    await writeFile(join(c.state, 'hb-runner'), id);
+    await writeFile(join(c.state, 'hb-count'), '0');
     expect((await runnerCmd(c, ['heartbeat-check', '--wait=0'])).code).not.toBe(0);
-    await writeFile(join(c.state, 'active/agent-wbs-runner.service'), '');
-    const none = await runnerCmd(c, ['heartbeat-check', '--wait=0']);
-    expect(none.code, none.out).not.toBe(0);
-    expect(none.out).toContain('최근 heartbeat가 없습니다');
-    await writeFile(join(c.state, 'heartbeat'), '');
+    await writeFile(join(c.state, 'hb-count'), '1');
+    await rm(join(c.state, 'queries'), { force: true });
     const ok = await runnerCmd(c, ['heartbeat-check', '--wait=0']);
     expect(ok.code, ok.out).toBe(0);
-    expect(ok.out).toContain('heartbeat 확인');
-    await rm(join(c.state, 'active/agent-wbs-runner.service'));
+    expect(ok.out).toContain(`Runner ${id}`);
+    const qs = await readFile(join(c.state, 'queries'), 'utf8');
+    const count = qs.split('\n').find(q => q.includes('count(*)')) ?? '';
+    expect(count).toContain(`runner_id='${id}'`);
+    expect(count).toContain('ended_at is null');
+    expect(count).toMatch(/created_at >= '[^']+'::timestamptz/);
+    expect(count).toMatch(/last_heartbeat_at > '[^']+'::timestamptz/);
+    const secs = Number(/make_interval\(secs => (\d+)\)/.exec(qs)?.[1]);
+    expect(secs).toBeGreaterThanOrEqual(15); // 켜진 지 10초 + 여유 5초
+    expect(secs).toBeLessThanOrEqual(20);
+    await rm(join(c.state, `active/${unit}`));
   }, 60_000);
 
   test('Runner 서비스가 켜져 있으면 멈추고 등록한 뒤 다시 켠다', async () => {

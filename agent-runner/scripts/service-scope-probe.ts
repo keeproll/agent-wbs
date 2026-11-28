@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENT_EXEC, AGENT_ROOT, AGENT_USER, agentControl, selectIsolation } from '../src/cli/dedicated-user.ts';
 import { clearScope, scopeCgroup, scopeCgroupPath, scopeEmpty } from '../src/exec/scope.ts';
@@ -13,7 +14,13 @@ import { createRunCommand, probeEnv } from '../src/readiness/command.ts';
  *   node scripts/service-scope-probe.ts finish <상태 파일>   (Runner 재시작 흉내: 다른 서비스 실행) scope가 남아 있는지 대조 → cgroup.kill → 비었는지
  *
  * 출력은 「키=값」 줄이다. 판정은 셸 스크립트가 한다. 비밀은 다루지 않는다.
+ *
+ * 정리 기록(T1_LEDGER, T1_TAG): 만든 「직후」(scope는 띄우기 「전」) 정확한 이름을 이번 실행 전용 기록 파일에 한 줄씩 적는다.
+ * 셸 스크립트의 정리는 이 기록에 있는 것만 지운다(시작 이후 새로 생긴 것 전부 같은 차집합·패턴 삭제는 하지 않는다).
  */
+const ledger = process.env.T1_LEDGER;
+const tag = process.env.T1_TAG ?? '';
+const record = (kind: 'dir' | 'scope', value: string) => { if (ledger) appendFileSync(ledger, `${kind} ${value}\n`); };
 const [phase, stateFile] = process.argv.slice(2);
 const out = (key: string, value: unknown) => process.stdout.write(`${key}=${String(value)}\n`);
 const run = createRunCommand({ env: probeEnv(process.env), timeoutMs: 30_000 });
@@ -41,13 +48,16 @@ if (phase === 'start') {
   out('isolation_reason', choice.reason ?? 'none');
   if (choice.reason || !choice.isolation.command) process.exit(1);
   // 실제 작업 폴더처럼 Agent 작업 영역 안에 만든다(isolation.md §6). ci-run은 실행마다 새 HOME(.awbs-home)을 요구한다.
-  const dir = await mkdtemp(join(AGENT_ROOT, 'worktrees', 'awbs-w3-t1-'));
+  if (!/^awbs-w3-t1-[0-9]+$/.test(tag)) { process.stderr.write('T1_TAG(awbs-w3-t1-<번호>)가 필요합니다.\n'); process.exit(2); }
+  const dir = await mkdtemp(join(AGENT_ROOT, 'worktrees', `${tag}-`));
+  record('dir', dir);
   await chmod(dir, 0o770);
   await mkdir(join(dir, '.awbs-home'), { mode: 0o770 }); await chmod(join(dir, '.awbs-home'), 0o770);
   const launch = choice.isolation.command({ file: 'sh', args: ['-c', 'id -u; exec sleep 600'], env: { LANG: 'C.UTF-8', CI: '1' }, cwd: dir, stdin: '' });
   const unit = launch.scope ?? '';
   out('launch_file', launch.file);
   out('scope_unit', unit);
+  record('scope', unit);
   const child = spawn(launch.file, launch.args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
   const agentUid = await new Promise<string>((resolve) => {
     let text = '';

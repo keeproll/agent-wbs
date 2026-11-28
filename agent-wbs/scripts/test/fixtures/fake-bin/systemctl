@@ -25,5 +25,7 @@ case "$verb" in
   restart) run_bin stop && run_bin preflight && run_bin start && touch "$s/active/$unit" ;;
   reload) run_bin reload ;;
   daemon-reload) exit 0 ;;
+  # show -p <속성> --value <unit>: $FAKE_STATE/show-<unit>-<속성> 내용(없으면 빈 값)
+  show) u="${args[-1]}"; p=""; for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == -p ]] && p="${args[i+1]}"; done; cat "$s/show-$u-$p" 2>/dev/null; exit 0 ;;
   *) exit 0 ;;
 esac
