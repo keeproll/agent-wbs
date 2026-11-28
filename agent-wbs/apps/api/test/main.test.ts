@@ -7,7 +7,7 @@ const main = join(import.meta.dirname, '../src/main.ts');
 
 function start(env: NodeJS.ProcessEnv) {
   const child = spawn(process.execPath, ['--conditions=awbs-source', main], {
-    env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_x', AWBS_LOGIN_PIN: '739284', ...env },
+    env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_x', AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64), ...env },
   });
   const state = { output: '' };
   child.stdout.on('data', (chunk) => (state.output += String(chunk)));

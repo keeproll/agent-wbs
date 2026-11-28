@@ -1,4 +1,4 @@
-import { loadLoginPin } from './platform/login-pin.ts';
+import { loadLoginPin, pinSessionTag } from './platform/login-pin.ts';
 import { parseDatabaseUrl } from '@awbs/db';
 import { isIP } from 'node:net';
 
@@ -11,6 +11,7 @@ export interface Config {
   lan: boolean;
   origin: string;
   loginPinHash?: string;
+  loginPinTag?: string;
   trustProxy?: string[];
   tls?: { certFile: string; keyFile: string };
 }
@@ -58,7 +59,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, api = true): Config {
   }
   return {
     ...(api && certFile && keyFile ? { tls: { certFile, keyFile } } : {}),
-    ...(loginPinHash ? { loginPinHash } : {}),
+    ...(loginPinHash ? { loginPinHash, loginPinTag: pinSessionTag(loginPinHash, env.AWBS_SECRET_KEY) } : {}),
     ...(trustProxy ? { trustProxy } : {}),
     host,
     port,

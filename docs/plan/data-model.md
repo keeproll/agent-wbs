@@ -92,7 +92,7 @@
 - `file_delete_queue`
   - epoch, path, reason, attempts, last_error
   - 근거: §9.5-1
-- `lead_sessions`: token_hash unique·만료·csrf·pin_hash. PIN 변경 시 이전 세션을 거부·삭제한다.
+- `lead_sessions`: token_hash unique·만료·csrf·pin_hash(이름은 유지하되 서버 비밀 키의 HMAC만 저장, PIN 해시는 저장하지 않음). PIN 변경 시 이전 세션을 거부·삭제한다.
 - `login_guards`: key(전역 또는 주소 지문), failures, blocked_until, seen_at. 재시작 뒤에도 잠금을 유지한다. 앱은 SELECT/INSERT/UPDATE/DELETE만 가능하며 프로젝트 초기화로 지우지 않는다.
 - 0049 전환에서 사용하지 않는 이전 로그인 표 둘을 제거하고 기존 세션을 폐기한다. PIN 평문은 DB에 넣지 않는다.
   - 근거: owner Q-01

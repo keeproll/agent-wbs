@@ -53,7 +53,7 @@ try {
       app.log.warn({ attempt, err: error }, 'DB 연결 재시도');
     },
   });
-  if (!isStopping()) await pool.query("delete from lead_sessions where pin_hash<>$1", [config.loginPinHash]);
+  if (!isStopping()) await pool.query("delete from lead_sessions where pin_hash<>$1", [config.loginPinTag]);
   if (!isStopping() && config.lan && config.origin.startsWith('http:')) {
     app.log.warn('LAN 평문 HTTP에서는 같은 네트워크의 사용자가 PIN과 세션을 볼 수 있습니다. HTTPS를 사용하세요.');
   }

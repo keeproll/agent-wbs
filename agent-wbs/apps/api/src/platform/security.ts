@@ -10,7 +10,7 @@ import { installErrors, PlatformError } from './errors.ts';
 import { dropChanges, flushChanges } from '../changes/events.ts';
 import { changedRunnerReference, redactRunnerInput, redactText } from './redact.ts';
 
-export interface SecurityOptions { origin: string; lan: boolean; port?: number; loginPinHash?: string; trustProxy?: string[]; now?: () => number }
+export interface SecurityOptions { origin: string; lan: boolean; port?: number; loginPinHash?: string; loginPinTag?: string; trustProxy?: string[]; now?: () => number }
 interface Session { token_hash: string; expires_at: Date; csrf: string }
 interface StoredResponse { status: number; payload: string | null; headers: Record<string, string> }
 interface Context {
@@ -31,7 +31,6 @@ interface Context {
 declare module 'fastify' { interface FastifyRequest { platform: Context | null } }
 
 const write = (request: FastifyRequest) => !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
-const loopback = (address: string | undefined) => address === '::1' || /^(?:::ffff:)?127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(address ?? '');
 const cookieToken = (request: FastifyRequest, name: string): string => {
   const cookies = request.headers.cookie?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(`${name}=`)) ?? [];
   return cookies.length === 1 ? (cookies[0]?.slice(name.length + 1) ?? '') : '';
@@ -71,8 +70,6 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   const secure = originUrl.protocol === 'https:';
   const cookieName = secure ? '__Host-awbs_session' : 'awbs_session';
   const clock = options.now ?? (() => performance.timeOrigin + performance.now());
-  const localPort = options.port ?? Number(originUrl.port || (originUrl.protocol === 'https:' ? 443 : 80));
-  const localOrigins = [`${originUrl.protocol}//127.0.0.1:${String(localPort)}`, `${originUrl.protocol}//[::1]:${String(localPort)}`].map((origin) => new URL(origin).origin);
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method];
     for (const method of methods) {
@@ -107,14 +104,14 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
       if (body?.runnerId !== undefined && body.runnerId !== token.runner_id) throw new PlatformError('FORBIDDEN_PRINCIPAL');
     } else if (principal === 'lead') {
       const token = cookieToken(request, cookieName);
-      const session = token ? (await pool.query<Session>('select token_hash,expires_at,csrf from lead_sessions where token_hash=$1 and expires_at>now() and pin_hash=$2', [tokenHash(token), options.loginPinHash ?? ''])).rows[0] : undefined;
+      const session = token ? (await pool.query<Session>('select token_hash,expires_at,csrf from lead_sessions where token_hash=$1 and expires_at>now() and pin_hash=$2', [tokenHash(token), options.loginPinTag ?? ''])).rows[0] : undefined;
       if (!session) throw new PlatformError('LEAD_UNAUTHORIZED');
       context.session = session;
     }
     if (write(request) && principal !== 'runner') {
       const csrf = request.headers['x-csrf-token'];
       const origin = request.headers.origin;
-      const originAllowed = origin === options.origin || options.lan && loopback(request.raw.socket.remoteAddress) && typeof origin === 'string' && localOrigins.includes(origin);
+      const originAllowed = origin === options.origin;
       if (!originAllowed || principal === 'lead' && (typeof csrf !== 'string' || !equal(csrf, context.session?.csrf ?? ''))) throw new PlatformError('FORBIDDEN_PRINCIPAL');
     }
     const state = (await pool.query<{ epoch: number }>('select epoch from system_state where id=1')).rows[0];
@@ -258,11 +255,13 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
     const valid = verifyLoginPin(input.pin, options.loginPinHash ?? '');
     const failures = valid ? 0 : global.failures + 1;
     // 잠금에 5초를 더해 약 2.3초의 벽시계 역행에도 최소 대기 시간을 지킨다.
-    const delay = failures < 5 ? 0 : Math.min(900_000, 5_000 * 2 ** Math.min(8, failures - 5)) + 5_000;
+    // shortcut: 무제한 분산 주소에는 약하다, 공개 배포 전 별도 접근 제한을 추가한다.
+    const delay = failures < 5 ? 0 : Math.min(60_000, 5_000 * 2 ** Math.min(4, failures - 5)) + 5_000;
     await client.query("update login_guards set failures=$1,blocked_until=$2,seen_at=$3 where key='*'", [failures, delay ? now + delay : 0, now]);
-    const localFailures = valid || Number(local.blocked_until) > 0 ? (valid ? 0 : 1) : local.failures + 1;
-    await client.query('update login_guards set failures=$2,blocked_until=$3,seen_at=$4 where key=$1', [address, localFailures, localFailures >= 5 ? now + 65_000 : 0, now]);
-    await client.query("delete from login_guards where key<>'*' and key<>$1 and seen_at<$2 and blocked_until<$3", [address, now - 86_400_000, now]);
+    const localFailures = valid ? 0 : local.failures + 1;
+    const localDelay = localFailures < 5 ? 0 : Math.min(86_400_000, 900_000 * 2 ** Math.min(7, localFailures - 5)) + 5_000;
+    await client.query('update login_guards set failures=$2,blocked_until=$3,seen_at=$4 where key=$1', [address, localFailures, localDelay ? now + localDelay : 0, now]);
+    await client.query("delete from login_guards where key<>'*' and key<>$1 and seen_at<$2 and blocked_until<$3", [address, now - 7 * 86_400_000, now]);
     if (!valid) {
       assert(request.platform);
       request.platform.commitOnError = true;
@@ -272,7 +271,7 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
     if (old) await client.query('delete from lead_sessions where token_hash=$1', [tokenHash(old)]);
     const token = randomToken();
     const csrf = randomToken();
-    await client.query("insert into lead_sessions(token_hash,expires_at,csrf,pin_hash) values($1,now()+interval '12 hours',$2,$3)", [tokenHash(token), csrf, options.loginPinHash]);
+    await client.query("insert into lead_sessions(token_hash,expires_at,csrf,pin_hash) values($1,now()+interval '12 hours',$2,$3)", [tokenHash(token), csrf, options.loginPinTag]);
     return reply.header('Cache-Control', 'no-store').header('Set-Cookie', cookie(token, 43_200)).code(204).send();
   });
   app.get('/api/session', (request, reply) => {

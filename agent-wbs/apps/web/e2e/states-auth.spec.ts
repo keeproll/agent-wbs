@@ -127,6 +127,7 @@ test('UAT-AUTH-03 틀린 PIN 반복: 실패 안내, 429는 Retry-After 동안 �
   await submit.click();
   await expect(page.getByRole('alert')).toContainText('로그인 시도가 너무 많습니다');
   await expect(page.getByRole('alert')).not.toContainText(/LOGIN_FAILED|RATE_LIMITED/);
+  await expect(page.getByRole('alert')).not.toContainText(/unlock|잠금 해제|관리 명령/);
   await expect(page.getByRole('button', { name: /초 뒤 다시 시도/ })).toBeDisabled();
   await page.clock.runFor(3_250);
   await expect(page.getByRole('button', { name: '로그인', exact: true })).toBeEnabled({ timeout: 6_000 });

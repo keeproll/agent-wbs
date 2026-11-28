@@ -18,7 +18,7 @@ describe('security 비밀값과 기동 설정', () => {
   });
 
   test('LAN은 명시적 허용과 정확한 Origin 설정이 필요하다', () => {
-    const env = { AWBS_LOGIN_PIN: '739284', DATABASE_URL: 'postgres://u:p@127.0.0.1:26471/awbs_test_m201', AWBS_HOST: '0.0.0.0' };
+    const env = { AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64), DATABASE_URL: 'postgres://u:p@127.0.0.1:26471/awbs_test_m201', AWBS_HOST: '0.0.0.0' };
     expect(() => loadConfig(env)).toThrow();
     expect(() => loadConfig({ ...env, AWBS_ALLOW_LAN: 'true' })).toThrow();
     expect(loadConfig({ ...env, AWBS_ALLOW_LAN: 'true', AWBS_ORIGIN: 'http://192.168.1.2:3100' }))
@@ -38,7 +38,7 @@ describe('security 비밀값과 기동 설정', () => {
 
 
 test('운영 API는 TLS 파일 두 개와 HTTPS Origin이 필요하고 개발 HTTP는 유지한다', () => {
-  const env = { AWBS_LOGIN_PIN: '739284', DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_tls', NODE_ENV: 'production' };
+  const env = { AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64), DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_tls', NODE_ENV: 'production' };
   expect(() => loadConfig(env)).toThrow('AWBS_TLS_CERT_FILE');
   expect(() => loadConfig({ ...env, AWBS_TLS_CERT_FILE: 'cert' })).toThrow();
   expect(() => loadConfig({ DATABASE_URL: env.DATABASE_URL, AWBS_TLS_KEY_FILE: 'key' })).toThrow();
@@ -46,5 +46,5 @@ test('운영 API는 TLS 파일 두 개와 HTTPS Origin이 필요하고 개발 HT
   expect(() => loadConfig({ ...env, ...tls, AWBS_ORIGIN: 'http://127.0.0.1:8443' })).toThrow('https');
   expect(loadConfig({ ...env, ...tls })).toMatchObject({ origin: 'https://127.0.0.1:3100', tls: { certFile: 'cert', keyFile: 'key' } });
   expect(loadConfig(env, false)).toMatchObject({ origin: 'https://127.0.0.1:3100' });
-  expect(loadConfig({ DATABASE_URL: env.DATABASE_URL, AWBS_LOGIN_PIN: '739284' }).origin).toBe('http://127.0.0.1:3100');
+  expect(loadConfig({ DATABASE_URL: env.DATABASE_URL, AWBS_LOGIN_PIN: '739284', AWBS_SECRET_KEY: 'a'.repeat(64) }).origin).toBe('http://127.0.0.1:3100');
 });

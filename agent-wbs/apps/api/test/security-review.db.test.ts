@@ -1,11 +1,11 @@
-import { TEST_PIN, TEST_PIN_HASH } from './pin-fixture.ts';
+import { TEST_PIN, TEST_PIN_HASH, TEST_SECRET_KEY, TEST_PIN_TAG } from './pin-fixture.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { afterAll, beforeAll, beforeEach, expect, inject, test, vi } from 'vitest';
 import { buildApp } from './pin-fixture.ts';
 import { loggerOptions } from '../src/log.ts';
-import { issueRunnerToken } from '../src/platform/credentials.ts';
+import { issueRunnerToken, unlockLogin } from '../src/platform/credentials.ts';
 import { hashLoginPin } from '../src/platform/login-pin.ts';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 
@@ -67,11 +67,11 @@ test('분산·동시 실패도 전체 기준으로 잠그고 재시작·시계 �
         expect(blocked.statusCode).toBe(429);
         const seconds = Number(blocked.headers['retry-after']);
         expect(seconds).toBeGreaterThanOrEqual(previous);
-        expect(seconds).toBeLessThanOrEqual(905);
+        expect(seconds).toBeLessThanOrEqual(65);
         previous = seconds;
         now += seconds * 1000;
       }
-      expect(previous).toBe(905);
+      expect(previous).toBe(65);
       expect((await login(restarted, '203.0.113.1', TEST_PIN)).statusCode).toBe(204);
       expect((await pool.query("select failures from login_guards where key='*'")).rows[0]?.failures).toBe(0);
     } finally { await restarted.close(); }
@@ -88,6 +88,66 @@ test('기본 로그인 시계는 실행 중 벽시계가 역행해도 단조 증
   } finally { wall.mockRestore(); await local.close(); }
 });
 
+test('재시작 뒤 30초 역행을 저장 시각으로 보정하고 셸 명령은 모든 잠금과 오래된 시각을 지운다', async () => {
+  const at = Date.now();
+  await pool.query("insert into login_guards(key,failures,blocked_until,seen_at) values('*',5,$1,$2),('ip:fixture',8,$1,$2)", [at + 10_000, at]);
+  const local = buildApp(pool, false, { origin: localOrigin, lan: false, now: () => at - 30_000 });
+  const login = () => local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: localOrigin }, payload: { method: 'pin', pin: TEST_PIN } });
+  try {
+    const blocked = await login();
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.headers['retry-after']).toBe('10');
+    const cli = spawnSync(process.execPath, ['--conditions=awbs-source', new URL('../src/platform/auth-cli.ts', import.meta.url).pathname, 'unlock-login'], {
+      env: { DATABASE_URL: appUrl.href }, encoding: 'utf8',
+    });
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(cli.stdout).toContain('해제했습니다');
+    expect((await pool.query('select key,failures,blocked_until::text,seen_at::text from login_guards')).rows).toEqual([{ key: '*', failures: 0, blocked_until: '0', seen_at: '0' }]);
+    expect((await login()).statusCode).toBe(204);
+  } finally { await local.close(); }
+});
+
+test('해제 명령과 동시에 대기 중인 로그인도 전역 행을 잃지 않고 처리된다', async () => {
+  const local = buildApp(pool, false, { origin: localOrigin, lan: false });
+  try {
+    const requests = Array.from({ length: 20 }, () => local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: localOrigin }, payload: { method: 'pin', pin: TEST_PIN } }));
+    const results = await Promise.all([...requests, unlockLogin(pool)]);
+    for (const result of results) if (result) expect(result.statusCode).toBe(204);
+  } finally { await local.close(); }
+});
+
+test('같은 주소의 실패는 대기 후에도 누적되어 최대 하루까지 잠그고 다른 주소 로그인은 가능하다', async () => {
+  let now = Date.now();
+  const local = buildApp(pool, false, { origin: localOrigin, lan: false, now: () => now });
+  const login = (pin: string, remoteAddress = '192.0.2.1') => local.inject({ method: 'POST', url: '/api/auth/session', remoteAddress, headers: { origin: localOrigin }, payload: { method: 'pin', pin } });
+  try {
+    let last = 0;
+    for (let i = 1; i <= 13; i++) {
+      expect((await login('000000')).statusCode).toBe(401);
+      if (i >= 5) {
+        const blocked = await login(TEST_PIN);
+        expect(blocked.statusCode).toBe(429);
+        const seconds = Number(blocked.headers['retry-after']);
+        expect(seconds).toBeGreaterThanOrEqual(last);
+        expect(seconds).toBeLessThanOrEqual(86_405);
+        last = seconds;
+        now += seconds * 1000;
+      }
+      expect((await login(TEST_PIN, '192.0.2.2')).statusCode).toBe(204);
+    }
+    expect(last).toBe(86_405);
+  } finally { await local.close(); }
+});
+
+test('LAN과 loopback 프록시에서도 설정한 Origin 하나만 받는다', async () => {
+  const local = buildApp(pool, false, { origin: lanOrigin, lan: true, port: 3100, trustProxy: ['127.0.0.1'] });
+  try {
+    const request = { method: 'POST' as const, url: '/api/auth/session', remoteAddress: '127.0.0.1', payload: { method: 'pin', pin: TEST_PIN } };
+    expect((await local.inject({ ...request, headers: { origin: localOrigin, 'x-forwarded-for': '192.0.2.1' } })).statusCode).toBe(403);
+    expect((await local.inject({ ...request, headers: { origin: lanOrigin } })).statusCode).toBe(204);
+  } finally { await local.close(); }
+});
+
 test('주소별 5회 실패 제한은 다른 주소의 성공으로 풀리지 않고 성공한 주소만 초기화한다', async () => {
   let now = Date.now();
   const local = buildApp(pool, false, { origin: localOrigin, lan: false, now: () => now });
@@ -99,8 +159,8 @@ test('주소별 5회 실패 제한은 다른 주소의 성공으로 풀리지 �
     }
     const limited = await login('192.0.2.1', TEST_PIN);
     expect(limited.statusCode).toBe(429);
-    expect(Number(limited.headers['retry-after'])).toBe(65);
-    now += 65_000;
+    expect(Number(limited.headers['retry-after'])).toBe(905);
+    now += 905_000;
     expect((await login('192.0.2.1', TEST_PIN)).statusCode).toBe(204);
     for (let i = 0; i < 4; i++) {
       expect((await login('192.0.2.1', '000000')).statusCode).toBe(401);
@@ -136,6 +196,9 @@ test('HTTPS 쿠키·CSRF·Origin·12시간 고정 만료와 PIN 변경 세션 �
     let cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
     let session = await local.inject({ url: '/api/session', headers: { cookie } });
     expect(session.json().method).toBe('pin');
+    const stored = (await pool.query('select pin_hash from lead_sessions where csrf=$1', [session.json().csrfToken])).rows[0]?.pin_hash;
+    expect(stored).toBe(TEST_PIN_TAG);
+    expect(stored).not.toBe(TEST_PIN_HASH);
     expect(Date.parse(session.json().expiresAt) - Date.now()).toBeGreaterThan(43_190_000);
     expect((await same.inject({ url: '/api/session', headers: { cookie } })).statusCode).toBe(200);
     expect((await changed.inject({ url: '/api/session', headers: { cookie } })).statusCode).toBe(401);
@@ -168,7 +231,7 @@ test('실제 재시작은 같은 PIN 세션을 유지하고 변경 때 영구 �
       server.close();
       await once(server, 'close');
       const child = spawn(process.execPath, ['--conditions=awbs-source', new URL('../src/main.ts', import.meta.url).pathname], {
-        env: { DATABASE_URL: appUrl.href, AWBS_LOGIN_PIN: pin, AWBS_PORT: String(address.port) },
+        env: { DATABASE_URL: appUrl.href, AWBS_LOGIN_PIN: pin, AWBS_SECRET_KEY: TEST_SECRET_KEY, AWBS_PORT: String(address.port) },
       });
       let output = '';
       child.stdout.on('data', chunk => { output += String(chunk); });
@@ -183,7 +246,7 @@ test('실제 재시작은 같은 PIN 세션을 유지하고 변경 때 영구 �
         expect((await local.inject({ url: '/api/session', headers: { cookie } })).statusCode).toBe(pin === TEST_PIN ? 200 : 401);
       } finally { child.kill('SIGTERM'); await closed; }
     }
-    expect((await pool.query('select count(*)::int n from lead_sessions where pin_hash=$1', [TEST_PIN_HASH])).rows[0]?.n).toBe(0);
+    expect((await pool.query('select count(*)::int n from lead_sessions where pin_hash=$1', [TEST_PIN_TAG])).rows[0]?.n).toBe(0);
   } finally { await local.close(); }
 });
 
