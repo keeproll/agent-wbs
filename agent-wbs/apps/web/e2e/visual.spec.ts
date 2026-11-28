@@ -90,7 +90,7 @@ test('SYS-01 불러오기 실패 카드', async ({ page }) => {
   await page.goto('/dashboard');
   await expect(page.getByRole('region', { name: '대시보드 화면을 불러오지 못했습니다' })).toBeVisible();
   const png = await shot(page);
-  record('SYS-01-error', null, '문구 차이: 「503 SERVICE_UNAVAILABLE · 10초 초과」→ 계약 코드 「503 UNAVAILABLE」, 마지막 시각 표시. 카드 위치·크기·버튼은 같아야 함',
+  record('SYS-01-error', null, '문구 차이: 원본의 코드 「(503 SERVICE_UNAVAILABLE · 10초 초과)」를 화면에서 뺌(owner 2026-11-28), 마지막 시각 표시. 카드 위치·크기·버튼은 같아야 함',
     compareRegion('SYS-01-error', 'desktop-clock20261105/SYS-01-error.png', { x: 181, y: 65, width: 800, height: 300 }, png, { x: 181, y: 65, width: 800, height: 300 }));
 });
 
@@ -111,7 +111,7 @@ test('SYS-02 저장 오류 막대', async ({ page }) => {
   const box = await bar.boundingBox();
   const png = await shot(page);
   if (!box) throw new Error('오류 막대 없음');
-  record('SYS-02-errbar', null, '모양(테두리·왼쪽 4px 빨강·아이콘·버튼 위치)은 같고 문구가 다름: 코드 「500 INTERNAL_ERROR」→「500 INTERNAL」, 대상 문구',
+  record('SYS-02-errbar', null, '모양(테두리·왼쪽 4px 빨강·아이콘·버튼 위치)은 같고 문구가 다름: 코드 「500 INTERNAL_ERROR」를 화면에서 뺌(owner 2026-11-28), 대상 문구',
     compareRegion('SYS-02-errbar', 'desktop/SYS-02.png', { x: 204, y: 76, width: 1692, height: 89 }, png, { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }));
 });
 
@@ -123,7 +123,7 @@ test('MOD-01 충돌 창', async ({ page }) => {
   const box = await dialog.boundingBox();
   const png = await shot(page);
   if (!box) throw new Error('충돌 창 없음');
-  record('MOD-01-modal', null, '폭 620px·제목·버튼 2개 배치는 같고, 먼저 저장된 변경이 서버 목록(MM-20)이라 본문 문구·높이가 다름',
+  record('MOD-01-modal', null, '폭 620px·제목·버튼 2개 배치는 같고, 먼저 저장된 변경이 서버 목록(MM-20)이라 본문 문구·높이가 다름. 머리글의 「409 VERSION_CONFLICT」는 뺌(owner 2026-11-28)',
     compareRegion('MOD-01-modal', 'desktop/MOD-01.png', { x: 650, y: 377, width: 620, height: 326 }, png, { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }));
   expect(Math.round(box.width)).toBe(620);
 });

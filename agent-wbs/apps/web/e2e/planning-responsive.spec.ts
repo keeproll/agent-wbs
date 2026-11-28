@@ -78,7 +78,7 @@ test.describe('390px 휴대폰', () => {
     const clipped = await page.evaluate(() => [...document.querySelectorAll('.cp-detail .pane-h *, .cp-detail .banner-b, .cp-detail .sec p, .cp-detail .lst li')]
       .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).map((el) => el.textContent?.slice(0, 30)));
     expect(clipped).toEqual([]);
-    await expect(page.getByRole('region', { name: '보류 사유' })).toContainText('JUDGEMENT_NOT_MET');
+    await expect(page.getByRole('region', { name: '보류 사유' })).toContainText('판단 불충족');
     // 표(Diff·판단 결과)는 자체 가로 스크롤로 마지막 열까지
     for (const name of ['변경 전 / 후 비교', '판단 결과']) {
       const box = page.getByRole('region', { name });

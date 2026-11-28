@@ -70,7 +70,7 @@ export function ProposalModal({ tasks, onDirty, onClose, onSubmitted }: {
     },
     onSuccess: (result, payload) => {
       if (!result.submitted) {
-        setBlocked({ cpKey: result.cp.cpKey, reasons: result.preview.issues.map((i) => `${i.taskKey ? `${i.taskKey} · ` : ''}${i.message} (${i.code})`) });
+        setBlocked({ cpKey: result.cp.cpKey, reasons: result.preview.issues.map((i) => `${i.taskKey ? `${i.taskKey} · ` : ''}${i.message}`) });
         return;
       }
       notify(`${result.submitted.cpKey} 변경 제안을 제출했습니다. 승인 전에는 WBS에 반영되지 않습니다.`);

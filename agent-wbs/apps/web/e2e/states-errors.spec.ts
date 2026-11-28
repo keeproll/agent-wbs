@@ -24,7 +24,7 @@ test('UAT-STATE-07 서버 검증 400: 고칠 항목 안내, 초안 유지, 다�
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('저장하지 못했습니다 — 서버 검증 실패');
-  await expect(bar).toContainText('400 VALIDATION_FAILED');
+  await expect(bar).toContainText('서버 검증 실패');
   await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 제목은 비울 수 없습니다.');
   await expect(bar).toContainText('대상: TASK-0001 제목 저장');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
@@ -46,7 +46,7 @@ test('저장 500: 데이터 미반영·입력 유지·동작/코드/시각/조�
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('저장하지 못했습니다 — 서버 오류');
-  await expect(bar).toContainText('500 INTERNAL');
+  await expect(bar).toContainText('서버에서 요청을 처리하지 못했습니다');
   await expect(bar).toContainText('입력한 내용은 화면에 그대로 남아 있습니다.');
   await expect(bar).toContainText('잠시 후 다시 시도하세요.');
   await expect(bar).toContainText('대상: TASK-0001 제목 저장 · 2026-11-26 10:00');
@@ -65,7 +65,7 @@ test('저장 중 네트워크 끊김: NETWORK_ERROR와 다시 시도, 입력 유
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('서버에 연결할 수 없음');
-  await expect(bar).toContainText('NETWORK_ERROR');
+  await expect(bar).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toBeVisible();
   await expect(page.getByLabel('제목')).toHaveValue('네트워크 제목');
   await bar.getByRole('button', { name: '닫기' }).click();
@@ -91,7 +91,7 @@ test('409 충돌 창: 같은 Task의 서버 변경·내 변경 표시, 포커스
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const dialog = page.getByRole('alertdialog', { name: '다른 변경이 먼저 저장되었습니다' });
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('409 VERSION_CONFLICT');
+  await expect(dialog).toContainText('다른 변경이 먼저 저장되었습니다');
   await expect(dialog).toContainText('2026-11-26 10:02 · Runner — title: 원래 제목 → Runner가 바꾼 제목');
   await expect(dialog).toContainText('제목: 내 제목');
   await expect(dialog.getByRole('button', { name: '최신 내용 불러오기 (내 변경 버림)' })).toBeFocused();

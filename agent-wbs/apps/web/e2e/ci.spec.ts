@@ -122,7 +122,7 @@ test.describe('UAT-CI-01 실행 기록 · 상세', () => {
 
   test('없는 실행 주소는 404 안내와 목록으로', async ({ page }) => {
     await open(page, '/ci/nope');
-    await expect(page.getByRole('alert')).toContainText('실행 기록을 찾을 수 없습니다 (404)');
+    await expect(page.getByRole('alert')).toContainText('실행 기록을 찾을 수 없습니다');
     await page.getByRole('button', { name: '목록으로' }).click();
     await expect(page).toHaveURL('/ci');
   });

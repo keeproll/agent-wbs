@@ -25,6 +25,7 @@ import { useEditGuard } from '../../shared/state/useEditGuard.ts';
 import { useSave } from '../../shared/state/useSave.tsx';
 import { useSessionDraft } from '../../shared/state/useSessionDraft.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
+import { causeMessage } from '../../shared/ui/errors.ts';
 import { evidenceKind, evidenceName, type EvidenceItem } from './model.ts';
 import { ApiError } from '../../shared/api/client.ts';
 
@@ -98,7 +99,7 @@ export function EvidenceLinks({ task, verificationId, evidence }: { task: TaskDe
       } catch (error) {
         // 서버 거부 사유(빈 경로·형식·중복)는 입력 칸 아래에 그대로 보인다.
         const reasons = error instanceof ApiError ? (error.body?.error.details as { reasons?: unknown } | undefined)?.reasons : undefined;
-        if (error instanceof ApiError && error.kind === 'validation') setAddProblem(Array.isArray(reasons) && reasons.length ? reasons.map(String).join(' ') : error.message);
+        if (error instanceof ApiError && error.kind === 'validation') setAddProblem(Array.isArray(reasons) && reasons.length ? reasons.map(String).join(' ') : causeMessage(error, false));
         throw error;
       }
     },

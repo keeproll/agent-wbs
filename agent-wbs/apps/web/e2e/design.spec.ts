@@ -138,7 +138,7 @@ test('UAT-DESIGN-02: 다른 곳에서 먼저 바뀌면 충돌 창, 최신 불러
   if (x) x.updatedAt = new Date('2026-11-06T15:00:00+09:00').toISOString();
   await decRow(page, 'TD-03').getByRole('button', { name: '승인' }).click();
   const dlg = page.getByRole('alertdialog');
-  await expect(dlg).toContainText('409 VERSION_CONFLICT');
+  await expect(dlg).toContainText('다른 변경이 먼저 저장되었습니다');
   await dlg.getByRole('button', { name: /최신 내용 불러오기/ }).click();
   await expect(dlg).toHaveCount(0);
   await decRow(page, 'TD-03').getByRole('button', { name: '승인' }).click();
@@ -587,7 +587,7 @@ test('리뷰 r2-P3: 제안 뒤 연결한 불일치가 닫히면 승인은 400 VA
   });
   const x = data.drifts[0]; if (x) x.status = 'done';
   await decRow(page, 'TD-05').getByRole('button', { name: '승인' }).click();
-  await expect(page.locator('.errbar')).toContainText('VALIDATION_FAILED');
+  await expect(page.locator('.errbar')).toContainText('서버 검증 실패');
   await expect(decRow(page, 'TD-05').locator('.vf')).toHaveText('변경 제안 — 승인 대기');
 });
 

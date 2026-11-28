@@ -111,11 +111,12 @@ describe('영향 분석: 관계 삭제 op', () => {
 });
 
 describe('보류 사유(D-33~35)', () => {
-  it('코드 이름을 지우지 않고 뜻을 붙인다', () => {
+  it('코드 이름은 화면에 쓰지 않고 뜻만 보인다(owner 2026-11-28)', () => {
     expect(holdReasonText({ code: 'JUDGEMENT_NOT_MET', taskKey: 'TASK-0013', rule: 'contract', message: '계약 판단 불충족' }))
-      .toBe('판단 불충족(JUDGEMENT_NOT_MET) · TASK-0013 · 규칙 7 contract — 계약 판단 불충족');
+      .toBe('판단 불충족 · TASK-0013 · 규칙 7 contract — 계약 판단 불충족');
     expect(holdReasonText({ code: 'ACTIVE_TASK_BLOCKED', message: 'TASK-0008 차단' }))
-      .toBe('진행 중 Task 새 차단(ACTIVE_TASK_BLOCKED) — TASK-0008 차단');
+      .toBe('진행 중 Task 새 차단 — TASK-0008 차단');
+    expect(holdReasonText({ code: 'NEW_HOLD_CODE', message: '새 사유' })).toBe('보류 — 새 사유');
   });
 });
 

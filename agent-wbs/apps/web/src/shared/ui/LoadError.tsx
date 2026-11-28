@@ -1,7 +1,8 @@
 /**
  * 화면 불러오기 실패(SYS-01 오류 카드) — 원본 P L692–700 모양.
  * 메뉴 제목·원인(코드)·확인할 것·마지막으로 불러온 시각·「다시 시도」를 보인다(UAT-STATE-04).
- * 원본의 「503 SERVICE_UNAVAILABLE」은 계약 코드 `503 UNAVAILABLE`로 바꿔 쓴다(contracts §1.1).
+ * 원본은 「(503 SERVICE_UNAVAILABLE · 10초 초과)」처럼 코드를 보였지만 제품은 코드를 화면에 쓰지 않는다(owner 2026-11-28).
+ * 원인·조치 문구는 shared/ui/errors.ts 표에서 오고, 코드는 개발자 콘솔에만 남는다(reportError).
  */
 import type { ReactNode } from 'react';
 import { useApi } from '../api/ApiProvider.tsx';
@@ -9,18 +10,17 @@ import type { ApiError } from '../api/client.ts';
 import { formatDateTime } from '../format.ts';
 import { Page } from '../layout/Page.tsx';
 import { BusyButton } from './BusyButton.tsx';
-import { codeLabel } from './errors.ts';
+import { loadFailMessage, reportError } from './errors.ts';
 
 function reason(error: ApiError): string {
-  const code = codeLabel(error);
+  // 서버 쪽 문제(응답 없음·연결 안 됨·503)는 원본 문장(P L696)에서 코드만 뺀 그대로 쓴다.
   if (error.kind === 'timeout' || error.kind === 'unavailable') {
-    return `Agent WBS 서버가 응답하지 않습니다 (${code}). 서버가 실행 중인지, 같은 PC에서 돌고 있다면 PC가 켜져 있는지 확인하세요.`;
+    return 'Agent WBS 서버가 응답하지 않습니다. 서버가 실행 중인지, 같은 PC에서 돌고 있다면 PC가 켜져 있는지 확인하세요.';
   }
   if (error.kind === 'network') {
-    return `Agent WBS 서버에 연결할 수 없습니다 (${code}). 서버가 실행 중인지, 같은 PC에서 돌고 있다면 PC가 켜져 있는지 확인하세요.`;
+    return 'Agent WBS 서버에 연결할 수 없습니다. 서버가 실행 중인지, 같은 PC에서 돌고 있다면 PC가 켜져 있는지 확인하세요.';
   }
-  const body = error.body?.error;
-  return `서버가 요청을 처리하지 못했습니다 (${code}).${body ? ` ${body.message} ${body.fix}` : ' 잠시 후 다시 시도하세요.'}`;
+  return loadFailMessage(error);
 }
 
 /**
@@ -28,6 +28,7 @@ function reason(error: ApiError): string {
  */
 export function LoadError({ title, error, onRetry, retrying, children }: { title: string; error: ApiError; onRetry: () => void; retrying: boolean; children?: ReactNode }) {
   const { lastSuccessAt } = useApi();
+  reportError(error, `${title} 화면 불러오기`);
   const last = lastSuccessAt === null ? '마지막으로 불러온 시각 없음(이번 접속에서 아직 불러오지 못함)' : `마지막으로 불러온 시각 ${formatDateTime(lastSuccessAt)}`;
   return (
     <Page title={title}>

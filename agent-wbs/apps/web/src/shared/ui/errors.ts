@@ -1,14 +1,127 @@
 /**
- * 오류를 화면 문구로 바꾸는 규칙(G§0.3 「오류 처리 규칙」, contracts §1.1).
- * 문구에는 무엇을 하려다(대상 동작)·왜 실패했고(코드·원인)·무엇을 하면 되는지(조치)를 함께 쓴다.
+ * 오류를 화면 문구로 바꾸는 규칙(G§0.3 「오류 처리 규칙」, contracts §1.1) — 화면 오류 문구의 단 한 곳.
+ *
+ * 화면 문구에는 무엇이 안 됐는지와 할 수 있는 일을 쓴다. HTTP 상태 숫자(404 등)·내부 코드(PROJECT_NOT_FOUND 등)는
+ * 화면에 쓰지 않는다(owner 지시 2026-11-28 「404 PROJECT_NOT_FOUND 같은 코드값을 그대로 보여주지 않기」).
+ * 코드는 개발자용으로만 남긴다: 브라우저 개발자 도구 콘솔(reportError)과 ApiError 객체(code·status·body.requestId).
+ *
+ * - 코드별 문구는 아래 ERROR_COPY 표 하나에 있다. 표에 없는 코드는 오류 갈래(kind)별 일반 문구를 쓴다.
+ * - 서버가 보낸 message·fix는 그 요청에만 맞는 구체적인 이유라 입력 오류·상태 거부(400·409)에서만 덧붙인다.
+ *   서버 문장에 코드 모양 글자가 섞여 있으면 쓰지 않는다(cleanServerText).
+ * - 문구 톤은 원본 errFlags(P L6846–6851)·불러오기 실패 카드(P L695–697)와 같다: 「…하지 못했습니다」 + 「…하세요」.
  */
-import type { ApiError } from '../api/client.ts';
+import type { ApiError, ErrorKind } from '../api/client.ts';
+import type { ErrorCode } from '../api/contract.ts';
 
-/** 오류 코드 칸에 보일 글자. 예: `500 INTERNAL`, `NETWORK_ERROR`, `응답 없음 · 10초 초과` */
-export function codeLabel(error: ApiError): string {
-  if (error.kind === 'timeout') return '응답 없음 · 10초 초과';
-  if (error.status === null) return error.code;
-  return `${String(error.status)} ${error.code}`;
+/** 한 오류의 화면 문구. title: 짧은 원인(오류 막대 제목 뒷부분), what: 무엇이 안 됐는지, todo: 할 수 있는 일 */
+export interface ErrorCopy { title: string; what: string; todo: string }
+
+type CopyKey = ErrorCode | 'NETWORK_ERROR' | 'TIMEOUT';
+
+const RETRY_LATER = '잠시 후 다시 시도하세요. 계속 실패하면 서버 로그를 확인해야 합니다.';
+const RELOAD = '화면을 새로 불러와 최신 상태를 확인한 뒤 다시 하세요.';
+
+/** 코드별 문구 표. 원본에 같은 상황이 있으면 원본 문구를 그대로 쓴다(주석의 P 줄 번호). */
+export const ERROR_COPY: Readonly<Record<CopyKey, ErrorCopy>> = {
+  // 400 — 입력을 고쳐야 한다(P L6849 e400)
+  VALIDATION_FAILED: { title: '서버 검증 실패', what: '서버가 입력값을 받아들이지 않았습니다.', todo: '표시된 항목을 고친 뒤 다시 저장하세요.' },
+  DEPENDENCY_SELF: { title: '자기 자신은 선행으로 둘 수 없음', what: 'Task를 자기 자신의 선행 Task로 연결할 수 없습니다.', todo: '다른 Task를 선행으로 고르세요.' },
+  LIMIT_EXCEEDS_CAP: { title: '상한을 넘는 값', what: '입력한 동시 실행 수가 이 PC의 상한보다 큽니다.', todo: '상한 이하로 줄인 뒤 다시 저장하세요.' },
+  IDEMPOTENCY_KEY_REQUIRED: { title: '요청 형식 오류', what: '화면이 보낸 요청에 필요한 정보가 빠졌습니다.', todo: '화면을 새로 불러온 뒤 다시 하세요.' },
+  // 401·403 — 로그인
+  LEAD_UNAUTHORIZED: { title: '로그인이 필요함', what: '로그인이 끝났거나 아직 로그인하지 않았습니다.', todo: '다시 로그인하세요.' },
+  RUNNER_UNAUTHORIZED: { title: 'Runner 인증 실패', what: 'Runner 인증이 맞지 않습니다.', todo: 'Runner를 다시 연결하세요.' },
+  LOGIN_FAILED: { title: '로그인 실패', what: '로그인하지 못했습니다.', todo: 'PIN 또는 1회용 링크를 확인한 뒤 다시 시도하세요.' },
+  FORBIDDEN_PRINCIPAL: { title: '권한 없음', what: '이 작업을 할 권한이 없습니다.', todo: '팀장 계정으로 로그인했는지 확인하세요.' },
+  // 404 — 대상 없음
+  TASK_NOT_FOUND: { title: 'Task를 찾을 수 없음', what: 'Task를 찾을 수 없습니다. 삭제되었거나 주소가 잘못되었습니다.', todo: 'WBS 목록에서 Task를 다시 고르세요.' },
+  PROJECT_NOT_FOUND: { title: '등록된 프로젝트 없음', what: '아직 등록된 프로젝트가 없습니다.', todo: '프로젝트 메뉴에서 먼저 프로젝트를 등록하세요.' },
+  WBS_NODE_NOT_FOUND: { title: 'WBS 항목을 찾을 수 없음', what: '고른 WBS 단계·작업 묶음이 지워졌거나 바뀌었습니다.', todo: '최신 WBS에서 다시 고르세요.' },
+  DEPENDENCY_NOT_FOUND: { title: '연결을 찾을 수 없음', what: '선행 연결이 이미 지워졌습니다.', todo: RELOAD },
+  ATTEMPT_NOT_FOUND: { title: '실행 기록을 찾을 수 없음', what: '실행 기록을 찾을 수 없습니다. 다른 프로젝트의 기록이거나 잘못된 주소입니다.', todo: '목록에서 다시 고르세요.' },
+  MESSAGE_NOT_FOUND: { title: '메시지를 찾을 수 없음', what: '메시지를 찾을 수 없습니다.', todo: RELOAD },
+  NOT_FOUND: { title: '대상을 찾을 수 없음', what: '요청한 대상을 찾을 수 없습니다. 삭제되었거나 주소가 잘못되었습니다.', todo: '목록에서 다시 고르세요.' },
+  // 409 — 지금 상태와 맞지 않음
+  VERSION_CONFLICT: { title: '다른 변경이 먼저 저장됨', what: '내가 이 화면을 연 뒤 같은 대상이 먼저 변경되었습니다.', todo: '최신 내용을 확인한 뒤 다시 저장하세요.' },
+  EPOCH_MISMATCH: { title: '프로젝트가 초기화됨', what: '프로젝트가 초기화되어 이전 요청을 받을 수 없습니다.', todo: RELOAD },
+  DEPENDENCY_DUPLICATE: { title: '이미 연결됨', what: '이미 연결된 선행 Task입니다.', todo: '다른 Task를 고르세요.' },
+  RECIPIENT_DUPLICATE: { title: '이미 등록된 주소', what: '이미 등록된 주소입니다.', todo: '다른 주소를 입력하세요.' },
+  DEPENDENCY_CYCLE: { title: '순환 연결', what: '이 연결을 추가하면 Task들이 서로를 기다리는 순환이 생깁니다.', todo: '순환 경로의 연결 하나를 빼고 다시 하세요.' },
+  TASK_HAS_SUCCESSORS: { title: '후속 Task가 있음', what: '이 Task를 선행으로 둔 후속 Task가 있어 지울 수 없습니다.', todo: '후속 Task의 연결을 먼저 정리하세요.' },
+  EXTERNAL_WRITE_BLOCKED: { title: '외부 쓰기 막힘', what: 'GitHub 등 외부로 쓰는 작업이 지금은 막혀 있습니다.', todo: '설정에서 연결 상태를 확인하세요.' },
+  PROJECT_EXISTS: { title: '이미 등록된 프로젝트', what: '이미 등록된 프로젝트가 있습니다. 프로젝트는 하나만 등록됩니다.', todo: '새로 시작하려면 「프로젝트 초기화」를 먼저 하세요.' },
+  INPUT_UNCHANGED: { title: '바뀐 입력 없음', what: '입력 자료가 지난 버전과 같습니다.', todo: '바뀐 파일을 올린 뒤 다시 하세요.' },
+  ATTEMPT_CLOSED: { title: '이미 끝난 실행', what: '이 실행 시도는 이미 끝났습니다.', todo: RELOAD },
+  SCHEDULE_CYCLE: { title: '일정 순환', what: '선행 연결에 순환이 있어 일정을 계산할 수 없습니다.', todo: 'WBS에서 순환 연결을 찾아 빼세요.' },
+  INVALID_TRANSITION: { title: '지금 상태에서는 할 수 없음', what: '지금 상태에서는 이 작업을 할 수 없습니다.', todo: RELOAD },
+  SPLIT_JUDGEMENT_REQUIRED: { title: '분할 판단 필요', what: '분할 규칙 판단 기록이 없어 반영할 수 없습니다.', todo: '판단을 기록한 뒤 다시 하세요.' },
+  ACTIVE_TASK_BLOCKED: { title: '진행 중 Task가 막힘', what: '이 변경을 반영하면 진행 중인 Task가 새로 막힙니다.', todo: '변경 내용을 고친 뒤 다시 하세요.' },
+  ORDER_NOT_PRESERVED: { title: '실행 순서 보장 안 됨', what: '이 변경을 반영하면 실행 순서를 지킬 수 없습니다.', todo: '변경 내용을 고친 뒤 다시 하세요.' },
+  GATE_NOT_PASSED: { title: '완료 조건 미통과', what: 'Completion Gate 조건을 모두 통과하지 않아 완료 처리할 수 없습니다.', todo: '검증 탭에서 통과하지 못한 조건을 확인하세요.' },
+  MERGE_MISMATCH: { title: '병합 정보 불일치', what: '병합 정보가 서버 기록과 맞지 않습니다.', todo: RELOAD },
+  CLAIM_REJECTED: { title: '실행을 맡을 수 없음', what: '다른 실행이 이미 이 작업을 맡았거나 지금은 맡을 수 없습니다.', todo: RELOAD },
+  LEASE_LOST: { title: '실행 권한 만료', what: '실행 권한이 만료되었습니다.', todo: RELOAD },
+  CLEANUP_PENDING: { title: 'Runner 정리 대기', what: 'Runner가 이전 프로젝트 정리를 마치지 않았습니다.', todo: 'Runner를 연결해 정리가 끝난 뒤 다시 하세요.' },
+  IDEMPOTENCY_CONFLICT: { title: '요청 중복', what: '같은 요청이 다른 내용으로 이미 처리되었습니다.', todo: RELOAD },
+  DECISIONS_PENDING: { title: '승인 대기 결정 있음', what: '아직 승인하지 않은 기술 결정이 있습니다.', todo: '기술 결정을 먼저 승인하세요.' },
+  SUBAGENT_INSTALL_FAILED: { title: '하위 Agent 설치 실패', what: '하위 Agent를 설치하지 못해 실행을 시작하지 않았습니다.', todo: '작업 폴더 쓰기 권한을 확인한 뒤 다시 시도하세요.' },
+  // 429·5xx·연결
+  RATE_LIMITED: { title: '요청이 너무 많음', what: '짧은 시간에 요청이 너무 많았습니다.', todo: '잠시 기다린 뒤 다시 시도하세요.' },
+  INTERNAL: { title: '서버 오류', what: '서버에서 요청을 처리하지 못했습니다.', todo: RETRY_LATER },
+  UNAVAILABLE: { title: '서버를 잠시 쓸 수 없음', what: 'Agent WBS 서버가 응답하지 않습니다.', todo: '서버가 실행 중인지, 같은 PC에서 돌고 있다면 PC가 켜져 있는지 확인하세요.' },
+  PDF_FAILED: { title: 'PDF 변환 실패', what: '서버의 PDF 변환이 시간 안에 끝나지 않았습니다. 화면 보기는 계속 사용할 수 있습니다.', todo: '다시 시도하거나, 기간을 나눠 생성하세요.' },
+  NETWORK_ERROR: { title: '서버에 연결할 수 없음', what: 'Agent WBS 서버에 연결할 수 없습니다(응답 없음).', todo: '연결이 복구되면 다시 시도하세요.' },
+  TIMEOUT: { title: '서버에 연결할 수 없음', what: 'Agent WBS 서버가 10초 안에 응답하지 않았습니다.', todo: '서버가 실행 중인지 확인한 뒤 다시 시도하세요.' },
+};
+
+/** 표에 없는 코드(새로 생긴 코드 등)는 갈래별 일반 문구 */
+const BY_KIND: Readonly<Record<ErrorKind, ErrorCopy>> = {
+  validation: ERROR_COPY.VALIDATION_FAILED,
+  conflict: ERROR_COPY.VERSION_CONFLICT,
+  rejected: ERROR_COPY.INVALID_TRANSITION,
+  unauthorized: ERROR_COPY.LEAD_UNAUTHORIZED,
+  forbidden: ERROR_COPY.FORBIDDEN_PRINCIPAL,
+  notFound: ERROR_COPY.NOT_FOUND,
+  rateLimited: ERROR_COPY.RATE_LIMITED,
+  server: ERROR_COPY.INTERNAL,
+  unavailable: ERROR_COPY.UNAVAILABLE,
+  network: ERROR_COPY.NETWORK_ERROR,
+  timeout: ERROR_COPY.TIMEOUT,
+};
+
+/** 코드 모양 글자(PROJECT_NOT_FOUND)·오류 상태 숫자(404). 화면에 나가면 안 된다(e2e/support/no-error-codes.ts와 같은 규칙). */
+const CODE_LIKE = /[A-Z]{3,}_[A-Z_]+|(?<![\d.:/-])(?:4\d\d|5\d\d)(?![\d.:/-])/;
+
+/** 서버 문장을 화면에 써도 되는가. 비었거나 코드 모양이 섞였으면 null */
+export function cleanServerText(text: string | null | undefined): string | null {
+  const value = text?.trim();
+  return value && !CODE_LIKE.test(value) ? value : null;
+}
+
+export function errorCopy(error: Pick<ApiError, 'code' | 'kind'>): ErrorCopy {
+  return (ERROR_COPY as Partial<Record<string, ErrorCopy>>)[error.code] ?? BY_KIND[error.kind];
+}
+
+/** 서버의 구체적인 이유(message·fix)를 덧붙이는 갈래: 입력 오류·상태 거부. 나머지는 표 문구가 더 쓸모 있다. */
+const DETAILED: readonly ErrorKind[] = ['validation', 'rejected', 'conflict'];
+
+/** 서버가 알려 준 이유와 조치(쓸 수 있을 때만). 예: 「완료 조건은 비워 둘 수 없습니다. 완료 조건을 입력하세요.」 */
+export function serverDetail(error: ApiError): string | null {
+  if (!DETAILED.includes(error.kind)) return null;
+  const body = error.body?.error;
+  const parts = [cleanServerText(body?.message), cleanServerText(body?.fix)].filter((x): x is string => x !== null);
+  return parts.length ? parts.join(' ') : null;
+}
+
+/**
+ * 개발자용 기록. 화면에는 코드를 쓰지 않으므로 지원·디버깅에 필요한 값(상태·코드·요청 번호)은 콘솔에 남긴다.
+ * 같은 오류 객체는 한 번만 남긴다(다시 그릴 때마다 쌓이지 않게).
+ */
+const reported = new WeakSet<object>();
+export function reportError(error: ApiError, target: string): void {
+  if (reported.has(error)) return;
+  reported.add(error);
+  console.warn(`[Agent WBS] ${target} 실패`, { status: error.status, code: error.code, kind: error.kind, requestId: error.body?.error.requestId ?? null, body: error.body });
 }
 
 /** 같은 요청을 그대로 다시 보내도 되는 오류인가. 400(입력 수정 필요)·409(최신 상태 확인 필요)는 아니다. */
@@ -17,28 +130,37 @@ export const canRetry = (error: ApiError): boolean =>
 
 /** 오류 막대 제목의 뒷부분(원본 errFlags P L6846–6851 문구를 따른다) */
 export function causeTitle(error: ApiError): string {
-  switch (error.kind) {
-    case 'validation': return '서버 검증 실패';
-    case 'network':
-    case 'timeout': return '서버에 연결할 수 없음';
-    case 'unavailable': return '서버를 잠시 쓸 수 없음';
-    case 'rateLimited': return '요청이 너무 많음';
-    case 'rejected': return '지금 상태에서는 할 수 없음';
-    case 'notFound': return '대상을 찾을 수 없음';
-    case 'forbidden': return '권한 없음';
-    case 'conflict': return '다른 변경이 먼저 저장됨';
-    case 'unauthorized': return '로그인이 필요함';
-    default: return '서버 오류';
-  }
+  return errorCopy(error).title;
 }
 
-/** 원인과 조치 문장. 서버가 보낸 message·fix를 우선 쓴다. */
+/** 원인과 조치 문장(저장·작업 실패용). keepsInput이면 입력이 남아 있다고 알린다(원본 P L6847). */
 export function causeMessage(error: ApiError, keepsInput = true): string {
-  const kept = keepsInput ? ' 입력한 내용은 화면에 그대로 남아 있습니다.' : '';
-  if (error.kind === 'network') return `Agent WBS 서버에 연결할 수 없습니다(응답 없음).${kept} 연결이 복구되면 다시 시도하세요.`;
-  if (error.kind === 'timeout') return `Agent WBS 서버가 10초 안에 응답하지 않았습니다.${kept} 서버가 실행 중인지 확인한 뒤 다시 시도하세요.`;
-  const body = error.body?.error;
-  if (body) return [body.message, kept.trim(), body.fix].filter(Boolean).join(' ');
-  if (error.kind === 'validation') return `서버가 입력값을 받아들이지 않았습니다.${kept} 표시된 항목을 고친 뒤 다시 저장하세요.`;
-  return `서버에서 요청을 처리하지 못했습니다.${kept} 잠시 후 다시 시도하세요. 계속 실패하면 서버 로그를 확인해야 합니다.`;
+  const copy = errorCopy(error);
+  const kept = keepsInput ? '입력한 내용은 화면에 그대로 남아 있습니다.' : '';
+  const detail = serverDetail(error);
+  // 서버가 이유·조치를 구체적으로 알려 주면 그 문장이 표의 일반 조치보다 낫다.
+  return [detail ?? copy.what, kept, detail ? '' : copy.todo].filter(Boolean).join(' ');
 }
+
+/**
+ * 「무엇을 불러오지 못했습니다」 다음에 붙일 원인·조치 한두 문장(조회 실패용).
+ * 예: 「아직 등록된 프로젝트가 없습니다. 프로젝트 메뉴에서 먼저 프로젝트를 등록하세요.」
+ */
+export function loadFailMessage(error: ApiError): string {
+  const copy = errorCopy(error);
+  return `${serverDetail(error) ?? copy.what} ${copy.todo}`;
+}
+
+/** 목적어에 맞는 조사 을/를. 끝 글자에 받침이 있으면 「을」. 한글이 아니면 「을(를)」 대신 「를」을 쓰지 않도록 받침 규칙을 숫자·영문에도 적용한다. */
+export function objectParticle(word: string): '을' | '를' {
+  const last = word.trim().at(-1) ?? '';
+  const code = last.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 === 0 ? '를' : '을';
+  // 영문·숫자: 읽을 때 받침이 생기는 끝소리(예: Evidence → 「를」, CI → 「를」, 1·3·6·7·8·0 → 「을」)
+  if (/[013678]$/.test(last)) return '을';
+  if (/[lmnLMN]$/.test(last)) return '을';
+  return '를';
+}
+
+/** 「가용 용량을」「Evidence를」처럼 조사를 붙인 목적어 */
+export const withObject = (word: string): string => `${word}${objectParticle(word)}`;

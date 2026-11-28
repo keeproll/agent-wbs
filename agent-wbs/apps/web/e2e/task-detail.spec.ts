@@ -136,7 +136,7 @@ test('UAT-EMPTY-01 기록 없는 Task: 모든 탭을 열 수 있고 「기록 �
   await expect(page.getByRole('table', { name: '이력' })).toContainText('이 Task의 이력이 없습니다.');
 });
 
-test('없는 Task 주소: 404 TASK_NOT_FOUND 안내(취소·초기화 가능성)', async ({ page }) => {
+test('없는 Task 주소: 찾을 수 없음 안내(취소·초기화 가능성)', async ({ page }) => {
   await open(page, '/wbs/TASK-0999');
-  await expect(page.getByRole('alert')).toContainText('TASK-0999를 찾을 수 없습니다 404 TASK_NOT_FOUND — Change Proposal로 취소되었거나');
+  await expect(page.getByRole('alert')).toContainText('TASK-0999를 찾을 수 없습니다 — Change Proposal로 취소되었거나');
 });

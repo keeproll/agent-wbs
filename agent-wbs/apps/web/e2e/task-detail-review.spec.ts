@@ -33,7 +33,7 @@ test('R1 다른 사용자가 저장한 뒤 변경 polling으로 캐시가 최신
   await expect(page.locator('#ov-title')).toHaveValue('내가 고친 제목');
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const modal = page.getByRole('alertdialog');
-  await expect(modal).toContainText('409 VERSION_CONFLICT');
+  await expect(modal).toContainText('다른 변경이 먼저 저장되었습니다');
   await modal.getByRole('button', { name: /다시 적용/ }).click();
   await expect(page.getByRole('heading', { level: 2, name: '내가 고친 제목' })).toBeVisible();
   // 상대가 저장한 목적은 그대로, 내가 건드리지 않은 목적을 옛 값으로 되돌리지 않는다
@@ -143,8 +143,8 @@ for (const [path, label] of [
     await page.reload();
     await page.getByRole('tab', { name: new RegExp(`^${label === '실행 기록' ? '실행' : label === '검증 결과' ? '검증·Evidence' : label}`) }).click();
     const card = page.locator('.dt-body').getByRole('alert');
-    await expect(card).toContainText(`${label}을(를) 불러오지 못했습니다`);
-    await expect(card).toContainText('503 UNAVAILABLE');
+    await expect(card).toContainText(`${label}${label === '실행 기록' || label === '이력' ? '을' : '를'} 불러오지 못했습니다`);
+    await expect(card).toContainText('Agent WBS 서버가 응답하지 않습니다');
     fail = false;
     await card.getByRole('button', { name: '다시 시도' }).click();
     await expect(page.locator('.dt-body').getByRole('alert')).toHaveCount(0);

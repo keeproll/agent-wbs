@@ -50,8 +50,8 @@ test('D-33~35: 보류 사유와 판단 결과를 보이고 승인·재제출을 
   await expect(page.locator('.cp-detail .cps')).toHaveText('보류');
   const holds = page.getByRole('region', { name: '보류 사유' });
   await expect(holds.locator('li')).toHaveText([
-    '판단 불충족(JUDGEMENT_NOT_MET) · TASK-0013 · 규칙 9 refactor — 규칙 9 판단이 불충족입니다.',
-    '진행 중 Task 새 차단(ACTIVE_TASK_BLOCKED) · TASK-0008 — 실행 중인 TASK-0008을 새로 차단합니다.',
+    '판단 불충족 · TASK-0013 · 규칙 9 refactor — 규칙 9 판단이 불충족입니다.',
+    '진행 중 Task 새 차단 · TASK-0008 — 실행 중인 TASK-0008을 새로 차단합니다.',
   ]);
   const judged = page.getByRole('region', { name: '판단 결과' });
   await expect(judged.locator('.gtr').nth(1)).toContainText('TASK-0008규칙 5 revert충족Claude · Codex되돌리기 쉬운 단위');
@@ -108,9 +108,9 @@ test('보류 409(ACTIVE_TASK_BLOCKED): 오류 막대로 알리고 다시 시도�
   server.state.proposals = server.state.proposals.map((p) => (p.id === CP2.id ? { ...p, holdReasons: hold } as unknown as Proposal : p));
   await page.getByRole('button', { name: '승인', exact: true }).click();
   const bar = page.getByRole('alert').filter({ hasText: '승인하지 못했습니다' });
-  await expect(bar).toContainText('409 ACTIVE_TASK_BLOCKED');
+  await expect(bar).toContainText('진행 중 Task가 막힘');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
-  await expect(page.getByRole('region', { name: '보류 사유' })).toContainText('진행 중 Task 새 차단(ACTIVE_TASK_BLOCKED) · TASK-0006');
+  await expect(page.getByRole('region', { name: '보류 사유' })).toContainText('진행 중 Task 새 차단 · TASK-0006');
   await expect(page.getByRole('button', { name: '승인', exact: true })).toBeDisabled();
 });
 
@@ -123,7 +123,7 @@ test('409 VERSION_CONFLICT: 충돌 창 → 최신 위에 다시 적용은 서버
   server.state.proposals = server.state.proposals.map((p) => (p.id === CP2.id ? { ...p, updatedAt: '2026-11-05T10:59:00.000Z' } as Proposal : p));
   await page.getByRole('button', { name: '반려' }).click();
   const dialog = page.getByRole('alertdialog');
-  await expect(dialog).toContainText('VERSION_CONFLICT');
+  await expect(dialog).toContainText('다른 변경이 먼저 저장되었습니다');
   await expect(page.getByLabel('승인 의견')).toHaveValue('범위 확인');
   await dialog.getByRole('button', { name: /다시 적용/ }).click();
   await expect(page.locator('.cp-detail .cps')).toHaveText('반려');
@@ -189,7 +189,7 @@ test('MOD-07·UAT-CP-01: 7가지 행 추가·삭제(행 id 기준)·필수 검�
   await expect(dialog.getByRole('region', { name: '변경 전 / 후 미리보기' }).locator('.gtr')).toHaveCount(3);
   await dialog.getByRole('button', { name: '제출 — 승인 요청' }).click();
   await expect(dialog.getByRole('alert')).toContainText('서버 미리보기에서 문제가 나와 제출하지 않았습니다. 초안 CP-011은(는) 「작성 중」으로 남습니다.');
-  await expect(dialog.getByRole('alert')).toContainText('TASK-0004 · 완료된 Task는 바꿀 수 없습니다. (TASK_DONE)');
+  await expect(dialog.getByRole('alert')).toContainText('TASK-0004 · 완료된 Task는 바꿀 수 없습니다.');
   expect(created[0]).toEqual({ title: '완료 Task 수정 시험', reason: '사유', source: { kind: 'manual' }, ops: [
     { op: 'modify', task: 'TASK-0004', field: 'scopeAdd', after: '범위 A' },
     { op: 'dep-add', pred: 'TASK-0009', succ: 'TASK-0004', type: 'FS' },
@@ -266,7 +266,7 @@ test('알림 링크의 CP가 최근 200건 밖이면 단건 조회(GET /api/prop
   expect(api.calls()).toContain('GET /api/proposals/CP-003');
   expect(api.calls().filter((c) => c.startsWith('GET /api/proposals?')).every((c) => !c.includes('cursor='))).toBe(true);
   await page.goto('/change/CP-999');
-  await expect(page.getByText('변경 제안 CP-999을(를) 찾지 못했습니다.')).toBeVisible();
+  await expect(page.getByText('변경 제안 CP-999를 찾지 못했습니다.')).toBeVisible();
 });
 
 test('세션 만료(401) 뒤 다시 로그인하면 승인 의견 복원을 제안한다', async ({ page }) => {

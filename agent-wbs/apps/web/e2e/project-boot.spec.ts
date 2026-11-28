@@ -94,7 +94,7 @@ test('서버가 DECISIONS_PENDING으로 거부하면 이유를 보이고 다시 
   await panel.locator('[data-td="TD-05"]').getByRole('button', { name: '승인' }).click();
   api.on(`POST /api/projects/${PROJECT_ID}/boot/tech/confirm`, (route) => json(route, 409, errorBody('DECISIONS_PENDING', { message: '정하지 않은 결정이 있습니다: TD-06', fix: '모든 제안을 승인 또는 반려하세요.' })));
   await panel.getByRole('button', { name: '기술 결정 확정' }).click();
-  await expect(page.getByRole('alert')).toContainText('409 DECISIONS_PENDING');
+  await expect(page.getByRole('alert')).toContainText('승인 대기 결정 있음');
   await expect(page.getByRole('alert')).toContainText('정하지 않은 결정이 있습니다: TD-06');
 });
 
@@ -157,7 +157,7 @@ test('승인 거부 409 SPLIT_JUDGEMENT_REQUIRED: 오류 막대로 이유를 보
   await page.getByRole('button', { name: '초기 WBS 승인' }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('승인하지 못했습니다');
-  await expect(bar).toContainText('409 SPLIT_JUDGEMENT_REQUIRED');
+  await expect(bar).toContainText('분할 판단 필요');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
 });
 
@@ -165,7 +165,7 @@ test('승인 500 → 같은 멱등 키로 다시 시도', async ({ page }) => {
   const api = await openBoot(page, bootProject({ steps: steps('approve'), draft: true, revision: 1 }));
   api.on('POST /api/project/bootstrap/approve', (route) => json(route, 500, errorBody('INTERNAL')));
   await page.getByRole('button', { name: '초기 WBS 승인' }).click();
-  await expect(page.getByRole('alert')).toContainText('500 INTERNAL');
+  await expect(page.getByRole('alert')).toContainText('서버에서 요청을 처리하지 못했습니다');
   api.on('POST /api/project/bootstrap/approve', (route) => {
     api.on('GET /api/project', (r) => json(r, 200, activeProject()));
     return json(route, 200, { baselineVersion: 1, taskCount: 3 });
@@ -203,7 +203,7 @@ test('리뷰 P2: 기술 결정 충돌 재적용의 응답을 잃으면 같은 �
   let n = 0;
   api.on(url, (route) => (++n === 1 ? route.abort('failed') : json(route, 200, { decisions: [] })));
   await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
-  await expect(modal).toContainText('NETWORK_ERROR');
+  await expect(modal).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
   await expect(modal).toHaveCount(0);
   const [, a, b] = api.requests(url);

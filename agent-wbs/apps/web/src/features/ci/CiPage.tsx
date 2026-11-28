@@ -29,6 +29,7 @@ import { LoadError } from '../../shared/ui/LoadError.tsx';
 import { AreaLoading, PageSkeleton, useDelayedFlag } from '../../shared/ui/loading.tsx';
 import { TableScroll } from '../../shared/ui/TableScroll.tsx';
 import { useTopBar } from '../../shared/ui/feedback.tsx';
+import { loadFailMessage } from '../../shared/ui/errors.ts';
 import {
   autoReintegrateNote, causeRows, detailSteps, formatDuration, mergeLine, retryState, githubLabel, lastDeploy, mainStatus, position, prLabel, queueRows, resultLabel, runDurationMs, runRows, short,
   stageCounts, stageLabel, STAGE_LABEL, STAGES, summaryLine, tabBadges,
@@ -272,13 +273,13 @@ function DetailError({ error, retrying, onRetry, onClose }: { error: ApiError | 
   if (error?.status === 404) {
     return (
       <div className="banner danger" role="alert">
-        <div className="banner-b"><b>실행 기록을 찾을 수 없습니다 (404)</b> — 다른 프로젝트의 기록이거나 잘못된 주소입니다. <button type="button" className="btn sm" onClick={onClose}>목록으로</button></div>
+        <div className="banner-b"><b>실행 기록을 찾을 수 없습니다</b> — 다른 프로젝트의 기록이거나 잘못된 주소입니다. <button type="button" className="btn sm" onClick={onClose}>목록으로</button></div>
       </div>
     );
   }
   return (
     <div className="banner danger" role="alert">
-      <div className="banner-b"><b>실행 상세를 불러오지 못했습니다</b> — {error?.message ?? ''} <BusyButton busy={retrying} busyLabel="다시 시도 중…" variant="default" small onClick={onRetry}>다시 시도</BusyButton></div>
+      <div className="banner-b"><b>실행 상세를 불러오지 못했습니다</b> — {error ? loadFailMessage(error) : '잠시 후 다시 시도하세요.'} <BusyButton busy={retrying} busyLabel="다시 시도 중…" variant="default" small onClick={onRetry}>다시 시도</BusyButton></div>
     </div>
   );
 }

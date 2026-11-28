@@ -104,7 +104,7 @@ test('UAT-PROJECT-02 주소 형식: 브랜치·폴더 주소는 보내지 않고
   await page.getByLabel('GitHub 저장소').fill('http://gitlab.com/a/b');
   await page.getByRole('button', { name: '저장소 접근 확인' }).click();
   await expect(page.locator('#reg-url-err')).toHaveText('저장소 주소는 https://github.com/<owner>/<repo> 형식이어야 합니다.');
-  await expect(page.getByRole('alert')).toContainText('400 VALIDATION_FAILED');
+  await expect(page.getByRole('alert')).toContainText('서버 검증 실패');
 });
 
 for (const c of [
@@ -210,7 +210,7 @@ test('등록 409 CLEANUP_PENDING: 오류 막대로 이유를 보이고 입력은
   await page.getByRole('button', { name: '등록 · 초기 분석 시작' }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('등록하지 못했습니다');
-  await expect(bar).toContainText('409 CLEANUP_PENDING');
+  await expect(bar).toContainText('Runner 정리 대기');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   await expect(page.getByLabel('프로젝트 이름')).toHaveValue('Verum-SDN Agent WBS — Self Development');
 });

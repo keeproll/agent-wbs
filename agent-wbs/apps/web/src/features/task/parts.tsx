@@ -2,7 +2,7 @@
 import { Component, type ReactNode } from 'react';
 import type { ApiError } from '../../shared/api/client.ts';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
-import { causeMessage, codeLabel } from '../../shared/ui/errors.ts';
+import { loadFailMessage, reportError, withObject } from '../../shared/ui/errors.ts';
 import { cellText, readGrid, segs, type Col } from './labels.ts';
 
 /** `백틱` 부분을 <code>로(P L1095 등) */
@@ -42,10 +42,11 @@ export const short = (v: unknown) => {
  * 원본 불러오기 실패 카드(SYS-01, `.card.load-err`)와 같은 모양이다. 다른 탭·머리는 계속 쓸 수 있다.
  */
 export function ListError({ label, error, retrying, onRetry }: { label: string; error: ApiError; retrying: boolean; onRetry: () => void }) {
+  reportError(error, `${label} 불러오기`);
   return (
     <section className="card load-err" role="alert" aria-label={`${label} 불러오기 실패`}>
-      <h4 style={{ margin: '0 0 6px' }}>{label}을(를) 불러오지 못했습니다</h4>
-      <p style={{ margin: 0 }}>{causeMessage(error, false)} ({codeLabel(error)})</p>
+      <h4 style={{ margin: '0 0 6px' }}>{withObject(label)} 불러오지 못했습니다</h4>
+      <p style={{ margin: 0 }}>{loadFailMessage(error)}</p>
       <div className="form-acts" style={{ justifyContent: 'flex-start' }}>
         <BusyButton small busy={retrying} busyLabel="다시 불러오는 중…" onClick={onRetry}>다시 시도</BusyButton>
       </div>

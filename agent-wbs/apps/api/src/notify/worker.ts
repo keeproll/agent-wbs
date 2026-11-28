@@ -9,11 +9,12 @@ import { fingerprint, readToken, tokenKey } from './secrets.ts';
 import { message } from './message.ts';
 
 interface Delivery { id: string; project_id: string | null; delivery_id: string; kind: 'biz' | 'test'; attempts: number; payload: NotifyPayload; error: string | null }
+// 전송 이력 화면에 그대로 보이는 문구다. HTTP 상태 숫자는 쓰지 않는다(error-copy, owner 2026-11-28).
 export const ERROR_TEXT = {
-  token_invalid: '토큰 오류(401) — BotFather에서 토큰을 확인하세요.',
-  chat_not_found: '대화 없음(400) — Chat ID와 봇의 시작 여부를 확인하세요.',
-  forbidden: '전송 권한 없음 · 봇 차단(403) — 차단 해제 또는 그룹 재초대 후 테스트하세요.',
-  rate_limited: '요청 제한(429) — 재시도 대기', network: '통신 실패 — 네트워크를 확인하세요.',
+  token_invalid: '토큰 오류 — BotFather에서 토큰을 확인하세요.',
+  chat_not_found: '대화 없음 — Chat ID와 봇의 시작 여부를 확인하세요.',
+  forbidden: '전송 권한 없음 · 봇 차단 — 차단 해제 또는 그룹 재초대 후 테스트하세요.',
+  rate_limited: '요청 제한 — 재시도 대기', network: '통신 실패 — 네트워크를 확인하세요.',
   webhook_in_use: 'Webhook 사용 중 — 해제하지 않습니다. Chat ID를 직접 입력하세요.',
   chat_migrated: '수신 대상 변경 필요 — 새 Chat ID를 입력하고 테스트 후 저장하세요.',
 };

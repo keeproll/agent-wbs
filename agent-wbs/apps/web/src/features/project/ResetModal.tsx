@@ -16,7 +16,7 @@ import type { ResponseOf } from '../../shared/api/contract.ts';
 import { invalidateTopics, useApiQuery } from '../../shared/api/queries.ts';
 import { useSave } from '../../shared/state/useSave.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
-import { canRetry, causeMessage, causeTitle, codeLabel } from '../../shared/ui/errors.ts';
+import { canRetry, causeMessage, causeTitle, reportError } from '../../shared/ui/errors.ts';
 import { useNotice } from '../../shared/ui/feedback.tsx';
 import { ICON, Icon } from '../../shared/ui/Icon.tsx';
 import { AreaLoading } from '../../shared/ui/loading.tsx';
@@ -70,7 +70,7 @@ export function ResetModal({ project, onClose }: { project: RegisteredProject; o
     run: async ({ payload, idempotencyKey }) => {
       setFailure(null);
       try { return await client.call('resetProject', { body: payload, idempotencyKey }); }
-      catch (error) { if (error instanceof ApiError && error.kind !== 'unauthorized') setFailure(error); throw error; }
+      catch (error) { if (error instanceof ApiError && error.kind !== 'unauthorized') { reportError(error, '프로젝트 초기화'); setFailure(error); } throw error; }
     },
     onSuccess: () => {
       onClose();
@@ -114,7 +114,7 @@ export function ResetModal({ project, onClose }: { project: RegisteredProject; o
       {!online && <div className="banner warn"><div className="banner-b">Runner가 연결되어 있지 않습니다. Agent WBS 데이터는 바로 삭제되고, Runner 정리는 다시 연결될 때 실행됩니다. 그전까지 이전 작업의 보고는 초기화 번호가 달라 거부되고, 새 초기 분석은 시작되지 않습니다.</div></div>}
       {failure && (
         <div className="banner danger" data-testid="reset-fail" style={{ marginTop: 10 }}><div className="banner-b">
-          <b>초기화하지 못했습니다 — {causeTitle(failure)}</b> <span className="mono">{codeLabel(failure)}</span>
+          <b>초기화하지 못했습니다 — {causeTitle(failure)}</b>
           <div style={{ marginTop: 4 }}>{causeMessage(failure)}</div>
           {canRetry(failure) && <div className="msg-acts" style={{ marginTop: 6 }}><BusyButton small busy={reset.busy} busyLabel="다시 시도 중…" onClick={() => { void reset.save(); }}>다시 시도</BusyButton></div>}
         </div></div>

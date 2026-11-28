@@ -23,6 +23,7 @@ import { ProposalModal } from './ProposalModal.tsx';
 import type { Proposal } from './types.ts';
 import './change.css';
 import { LINK } from '../../shared/links.ts';
+import { withObject } from '../../shared/ui/errors.ts';
 
 const SUB = 'Change Proposal · 영향 분석 · 승인 · Replanning — 승인 후 「WBS 반영」을 실행해야 WBS가 바뀝니다';
 
@@ -115,7 +116,7 @@ function ChangeBody({ projectId }: { projectId: string }) {
           {deep.isError && <LoadError title="변경 제안" error={deep.error as never} retrying={deep.isFetching} onRetry={() => { void deep.refetch(); }} />}
           {notFound && (
             <div className="card" role="status">
-              <p className="empty" style={{ margin: '0 0 6px' }}>변경 제안 {cpRef}을(를) 찾지 못했습니다.</p>
+              <p className="empty" style={{ margin: '0 0 6px' }}>변경 제안 {withObject(cpRef)} 찾지 못했습니다.</p>
               <p className="fhint" style={{ margin: 0 }}>전체 목록을 끝까지 확인했습니다. 주소가 맞는지, 프로젝트가 초기화되지 않았는지 확인하세요. <Link to="/change">최근 변경 제안 보기</Link></p>
             </div>
           )}

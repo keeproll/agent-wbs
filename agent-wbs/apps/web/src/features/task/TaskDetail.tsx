@@ -6,7 +6,8 @@
  */
 import { useMemo, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { codeLabel } from '../../shared/ui/errors.ts';
+import type { ApiError } from '../../shared/api/client.ts';
+import { loadFailMessage, reportError, withObject } from '../../shared/ui/errors.ts';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
 import { AreaLoading } from '../../shared/ui/loading.tsx';
 import { useConfirm } from '../../shared/ui/feedback.tsx';
@@ -291,18 +292,19 @@ function GatePanel({ rows, note, canComplete, task }: { rows: { key: unknown; re
   );
 }
 
-function TaskLoadError({ taskKey, error, retrying, onRetry }: { taskKey: string; error: Parameters<typeof codeLabel>[0]; retrying: boolean; onRetry: () => void }) {
+function TaskLoadError({ taskKey, error, retrying, onRetry }: { taskKey: string; error: ApiError; retrying: boolean; onRetry: () => void }) {
+  reportError(error, `${taskKey} 상세 불러오기`);
   if (error.kind === 'notFound') {
     return (
       <div className="banner danger" role="alert">
-        <div className="banner-b"><b>{taskKey}를 찾을 수 없습니다</b> <span className="mono">404 TASK_NOT_FOUND</span> — Change Proposal로 취소되었거나, 프로젝트 초기화로 삭제된 Task일 수 있습니다. 이전 보고서 · 메시지의 링크로 열었다면 그 이후에 바뀌었습니다.</div>
+        <div className="banner-b"><b>{withObject(taskKey)} 찾을 수 없습니다</b> — Change Proposal로 취소되었거나, 프로젝트 초기화로 삭제된 Task일 수 있습니다. 이전 보고서 · 메시지의 링크로 열었다면 그 이후에 바뀌었습니다.</div>
       </div>
     );
   }
   return (
     <section className="card load-err" aria-label="Task 불러오기 실패">
       <h3>{taskKey} 상세를 불러오지 못했습니다</h3>
-      <p>서버가 요청을 처리하지 못했습니다 ({codeLabel(error)}). 잠시 후 다시 시도하세요.</p>
+      <p>{loadFailMessage(error)}</p>
       <div className="form-acts" style={{ justifyContent: 'flex-start' }}>
         <BusyButton busy={retrying} busyLabel="다시 불러오는 중…" onClick={onRetry}>다시 시도</BusyButton>
       </div>

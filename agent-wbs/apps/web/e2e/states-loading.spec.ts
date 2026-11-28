@@ -34,7 +34,7 @@ test('UAT-STATE-04 응답 없음 10초 → 메뉴 제목·원인·마지막 성�
   await page.clock.fastForward(1_100);
   await expect(page.getByRole('heading', { level: 1, name: '보고서' })).toBeVisible();
   const card = page.getByRole('region', { name: '보고서 화면을 불러오지 못했습니다' });
-  await expect(card).toContainText('Agent WBS 서버가 응답하지 않습니다 (응답 없음 · 10초 초과)');
+  await expect(card).toContainText('Agent WBS 서버가 응답하지 않습니다. 서버가 실행 중인지');
   await expect(card).toContainText('마지막으로 불러온 시각 2026-11-26 10:00');
 
   api.on('GET /api/project', (route) => json(route, 200, ACTIVE_PROJECT));
@@ -54,7 +54,7 @@ test('UAT-STATE-04 서버 503이면 503 원인을 보이고, 6초 고정 타이�
   await expect(page.getByRole('status', { name: 'WBS 불러오는 중' })).toBeVisible();
   slow.release();
   const card = page.getByRole('region', { name: 'WBS 화면을 불러오지 못했습니다' });
-  await expect(card).toContainText('(503 UNAVAILABLE)');
+  await expect(card).toContainText('Agent WBS 서버가 응답하지 않습니다.');
   await expect(card.getByRole('button', { name: '다시 시도' })).toBeVisible();
 });
 

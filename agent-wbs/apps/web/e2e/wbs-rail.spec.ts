@@ -103,11 +103,11 @@ test('펼치기로 돌아오면 표의 스크롤 위치를 유지한다', async 
   await expect.poll(centerKey).toBe(key);
 });
 
-test('UAT-WBS-05 없는 Task 링크: 404 TASK_NOT_FOUND 안내와 닫기, 메뉴·표는 그대로', async ({ page }) => {
+test('UAT-WBS-05 없는 Task 링크: 찾을 수 없음 안내와 닫기, 메뉴·표는 그대로', async ({ page }) => {
   await wbsApi(page);
   await page.goto('/wbs/TASK-9999');
   const banner = page.getByRole('alert').filter({ hasText: 'TASK-9999를 찾을 수 없습니다' });
-  await expect(banner).toContainText('404 TASK_NOT_FOUND');
+  await expect(banner).toContainText('찾을 수 없습니다');
   await expect(banner).toContainText('Change Proposal로 취소되었거나, 프로젝트 초기화로 삭제된 Task일 수 있습니다.');
   await expect(page.getByRole('heading', { level: 1, name: 'WBS' })).toBeVisible();
   await expect(table(page)).toBeVisible();

@@ -109,7 +109,7 @@ test('실행 정책: seed 기본값 표시 → 변경 저장 → 새로고침해
   await card.getByRole('button', { name: '저장', exact: true }).last().click();
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('VERSION_CONFLICT');
+  await expect(dialog).toContainText('다른 변경이 먼저 저장되었습니다');
   await dialog.getByRole('button', { name: /최신 내용 불러오기/ }).click();
   await expect(dialog).toHaveCount(0);
   await expect(card.getByRole('group', { name: '최상위 등급 재작업 알림' }).getByRole('button', { name: '3회째' })).toHaveAttribute('aria-pressed', 'true');

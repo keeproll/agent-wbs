@@ -51,7 +51,7 @@ test('UAT-APPROVE-01 실제 서버: 명세 미완료 요청 400 거부, 판단 �
   if (await bar.getByRole('button', { name: '착수 승인 요청' }).count()) {
     await bar.getByRole('button', { name: '착수 승인 요청' }).click();
     const alert = page.getByRole('alert');
-    await expect(alert).toContainText('400');
+    await expect(alert).toContainText('서버 검증 실패');
     console.log(`[요청 거부] ${(await alert.innerText()).replace(/\n/g, ' | ')}`);
     await expect(status(page)).toHaveText('계획 중');
   }
@@ -116,7 +116,7 @@ test('재리뷰 P1 실제 서버: 설계 충돌 「다시 적용」은 내가 �
   expect((await apiCall(page, 'tasks/TASK-0004/design/DB', 'PATCH', { updatedAt: t.updatedAt, content: changed })).status).toBe(200);
   await page.getByRole('button', { name: '저장', exact: true }).first().click();
   const modal = page.getByRole('alertdialog');
-  await expect(modal).toContainText('409');
+  await expect(modal).toContainText('다른 변경이 먼저 저장되었습니다');
   await modal.getByRole('button', { name: /다시 적용/ }).click();
   await expect(page.getByRole('form')).toHaveCount(0);
   const after = (await apiCall(page, 'tasks/TASK-0004')).body.designs.find((x: { kind: string }) => x.kind === 'DB').content;
@@ -137,7 +137,7 @@ test('재리뷰 P2 실제 서버: 첫 응답 유실 → 새 입력으로 추가 
   const input = page.getByLabel('체크 내용', { exact: true });
   await input.fill('서버에 저장된 첫 항목');
   await page.getByRole('button', { name: '추가', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('NETWORK_ERROR');
+  await expect(page.getByRole('alert')).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   await input.fill('아직 저장하지 않은 둘째 항목');
   await page.getByRole('button', { name: '추가', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('이전 요청');
@@ -176,7 +176,7 @@ test('재리뷰2 P1 실제 서버: 편집 중 서버의 테이블 순서가 바�
   await expect(page.getByRole('button', { name: '저장', exact: true }).first()).toBeEnabled({ timeout: 5_000 });
   await page.getByRole('button', { name: '저장', exact: true }).first().click();
   const modal = page.getByRole('alertdialog');
-  await expect(modal).toContainText('409');
+  await expect(modal).toContainText('다른 변경이 먼저 저장되었습니다');
   console.log('[재리뷰2] 409');
   await modal.getByRole('button', { name: /다시 적용/ }).click();
   await expect(page.getByRole('form')).toHaveCount(0);

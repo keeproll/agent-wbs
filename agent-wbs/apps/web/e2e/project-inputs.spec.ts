@@ -59,7 +59,7 @@ test('UAT-PROJECT-09 a: 「분석 안 함」은 확인 기록을 남기고, 이�
   const api = await openProject(page);
   api.on('POST /api/project/inputs', (route) => json(route, 409, errorBody('INPUT_UNCHANGED', { message: '이미 분석한 입력 커밋입니다.' })));
   await page.getByRole('button', { name: '이 버전으로 분석' }).click();
-  await expect(page.getByRole('alert')).toContainText('409 INPUT_UNCHANGED');
+  await expect(page.getByRole('alert')).toContainText('바뀐 입력 없음');
   await page.getByRole('alert').getByRole('button', { name: '닫기' }).click();
 
   api.on('POST /api/project/inputs/skip', (route) => {
@@ -121,7 +121,7 @@ test('재작성 경고가 이미 풀렸으면(409 INVALID_TRANSITION) 이유를 
     return json(route, 409, errorBody('INVALID_TRANSITION', { message: '열린 입력 이력 재작성 경고가 없습니다.' }));
   });
   await page.getByRole('button', { name: '복구 확인 · 입력 확인 다시 시도' }).click();
-  await expect(page.getByRole('alert')).toContainText('409 INVALID_TRANSITION');
+  await expect(page.getByRole('alert')).toContainText('지금 상태에서는 할 수 없음');
   await expect(page.getByTestId('rewrite-alert')).toHaveCount(0);
 });
 
@@ -161,7 +161,7 @@ test('리뷰 P2: recheck 충돌 재적용의 응답을 잃으면 최신을 다�
   let n = 0;
   api.on(url, (route) => (++n === 1 ? route.abort('failed') : json(route, 202, { inputRecheck: 2 })));
   await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
-  await expect(modal).toContainText('NETWORK_ERROR');
+  await expect(modal).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   // 그사이 프로젝트 버전이 또 바뀌어도 결과를 모르는 요청을 먼저 그대로 끝낸다.
   api.on('GET /api/project', (r) => json(r, 200, activeProject({ updatedAt: '2026-11-05T11:09:00.000000Z' })));
   await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
@@ -185,7 +185,7 @@ for (const c of [
     let n = 0;
     api.on(c.url, (route) => (++n === 1 ? route.abort('failed') : c.ok(route)));
     await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
-    await expect(modal).toContainText('NETWORK_ERROR');
+    await expect(modal).toContainText('Agent WBS 서버에 연결할 수 없습니다');
     await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
     await expect(modal).toHaveCount(0);
     const [, a, b] = api.requests(c.url);
@@ -270,11 +270,11 @@ test('재리뷰 P2-1: 재적용 응답 유실 뒤 Esc로 닫아도 결과 모르
   api.on('GET /api/project', (r) => json(r, 200, activeProject({ updatedAt: V2 })));
   api.on(url, (route) => route.abort('failed'));
   await modal.getByRole('button', { name: '최신 내용에 내 변경 다시 적용' }).click();
-  await expect(modal).toContainText('NETWORK_ERROR');
+  await expect(modal).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   await page.keyboard.press('Escape');
   await expect(modal).toHaveCount(0);
   // 창을 닫아도 결과 모르는 요청은 오류 막대에 남는다.
-  await expect(page.getByRole('alert')).toContainText('NETWORK_ERROR');
+  await expect(page.getByRole('alert')).toContainText('Agent WBS 서버에 연결할 수 없습니다');
   // 그사이 변경 이벤트로 프로젝트 버전이 바뀐다.
   api.on('GET /api/project', (r) => json(r, 200, activeProject({ updatedAt: '2026-11-05T11:10:00.000000Z' })));
   let once = true;
@@ -303,7 +303,7 @@ test('재리뷰 P2-2: 입력 분석 충돌 창의 최신 불러오기가 실패�
   api.on('GET /api/project', (r) => json(r, 503, errorBody('UNAVAILABLE')));
   await modal.getByRole('button', { name: '최신 내용 불러오기 (내 변경 버림)' }).click();
   await expect(modal).toContainText('최신 내용을 불러오지 못했습니다');
-  await expect(modal).toContainText('503 UNAVAILABLE');
+  await expect(modal).toContainText('Agent WBS 서버가 응답하지 않습니다');
   await expect(page.getByText('최신 내용을 불러왔습니다. 내 변경은 적용되지 않았습니다.')).toHaveCount(0);
   await expect(page.getByLabel('팀장 지시')).toHaveValue('유지할 지시');
 });

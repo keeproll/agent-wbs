@@ -120,12 +120,14 @@ function GithubCard({ repoUrl }: { repoUrl: string | null }) {
   });
 
   const ok = data ? githubOk(data.scopes) : false;
+  // 아직 한 번도 확인하지 않음(빈 DB·첫 화면). 실패가 아니므로 위험 안내 대신 할 일을 안내한다(error-copy).
+  const unchecked = !!data && data.scopes === null && (data.status === null || data.status === 'unchecked');
   return (
     <section className="card" aria-labelledby="set-gh">
       <CardHead id="set-gh" title="GitHub 연결">
         {data && (
           <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <span className={ok ? 'vf v-pass' : 'vf v-fail'}>{ok ? '연결됨' : '실패'}</span>
+            <span className={ok ? 'vf v-pass' : unchecked ? 'vf v-none' : 'vf v-fail'}>{ok ? '연결됨' : unchecked ? '확인 전' : '실패'}</span>
           </span>
         )}
       </CardHead>
@@ -160,11 +162,16 @@ function GithubCard({ repoUrl }: { repoUrl: string | null }) {
             </div>
           </TableScroll>
           {data.warning && <div className="banner warn" role="note"><div className="banner-b">{data.warning}</div></div>}
-          {!ok && (
+          {unchecked && (
+            <div className="banner info" role="note">
+              <div className="banner-b">아직 GitHub 연결을 확인하지 않았습니다 — 인증 방식을 정한 뒤 「연결 확인」을 누르세요. 확인 전에는 입력 변경 확인 · 브랜치 push · PR을 하지 않습니다.</div>
+            </div>
+          )}
+          {!ok && !unchecked && (
             <div className="banner danger" role="note">
               <div className="banner-b">
                 {data.scopes === null
-                  ? `GitHub 연결을 확인하지 못했습니다${data.status ? ` (${data.status})` : ''} — 입력 변경 확인 · 브랜치 push · PR이 멈춥니다. 인증을 고친 뒤 「연결 확인」을 누르세요.`
+                  ? `GitHub 연결을 확인하지 못했습니다 — 입력 변경 확인 · 브랜치 push · PR이 멈춥니다. 인증을 고친 뒤 「연결 확인」을 누르세요.`
                   : '필요한 권한이 없습니다 — 위 표의 「없음」 권한을 토큰(또는 gh 로그인 계정)에 더한 뒤 「연결 확인」을 누르세요. 그때까지 입력 변경 확인 · push · PR은 보류됩니다.'}
               </div>
             </div>

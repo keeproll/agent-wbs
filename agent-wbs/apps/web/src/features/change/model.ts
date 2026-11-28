@@ -164,10 +164,10 @@ const RULE: Record<string, string> = {
 };
 const ruleLabel = (rule: string | number) => RULE[String(rule)] ?? String(rule);
 
-/** 보류 사유 한 줄. 코드(JUDGEMENT_NOT_MET 등)는 지우지 않고 뜻을 앞에 붙인다. */
+/** 보류 사유 한 줄. 코드(JUDGEMENT_NOT_MET 등)는 화면에 쓰지 않고 뜻만 보인다(owner 2026-11-28). 모르는 코드는 「보류」. */
 export function holdReasonText(reason: Pick<HoldReason, 'message'> & { code: string | number; taskKey?: string; rule?: string | number }): string {
   const code = String(reason.code);
-  const parts = [`${HOLD[code] ?? code}(${code})`];
+  const parts = [HOLD[code] ?? '보류'];
   if (reason.taskKey) parts.push(reason.taskKey);
   if (reason.rule !== undefined) parts.push(ruleLabel(reason.rule));
   return `${parts.join(' · ')} — ${reason.message}`;

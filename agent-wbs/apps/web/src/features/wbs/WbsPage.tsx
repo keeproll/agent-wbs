@@ -30,7 +30,7 @@ import { TaskRail } from './TaskRail.tsx';
 import { TaskWizard, type Draft as WizardDraft } from './TaskWizard.tsx';
 import { useSessionDraft } from '../../shared/state/useSessionDraft.tsx';
 import { EditGuardHost, useEditGuard } from '../../shared/state/useEditGuard.ts';
-import { codeLabel } from '../../shared/ui/errors.ts';
+import { loadFailMessage, reportError, withObject } from '../../shared/ui/errors.ts';
 import { WbsGantt } from './WbsGantt.tsx';
 import { WbsTable } from './WbsTable.tsx';
 import { WbsToolbar } from './WbsToolbar.tsx';
@@ -130,6 +130,7 @@ function WbsBody({ projectId }: { projectId: string }) {
 
   // 없는 Task 주소(404 TASK_NOT_FOUND): 상단 안내 + 닫기, 메뉴와 표는 그대로 둔다(UAT-WBS-05).
   const notFound = detailQ.isError && detailQ.error.code === 'TASK_NOT_FOUND';
+  if (detailQ.isError) reportError(detailQ.error, `${selKey ?? 'Task'} 상세 불러오기`);
   const missing = notFound ? selKey : null;
   // Gantt의 「현재」 선은 1분마다 옮긴다.
   useEffect(() => {
@@ -219,7 +220,7 @@ function WbsBody({ projectId }: { projectId: string }) {
       {missing && (
         <div className="banner danger" style={{ marginBottom: 10 }} role="alert">
           <div className="banner-b">
-            <b>{missing}를 찾을 수 없습니다</b> <span className="mono">404 TASK_NOT_FOUND</span> — Change Proposal로 취소되었거나, 프로젝트 초기화로 삭제된 Task일 수 있습니다. 이전 보고서 · 메시지의 링크로 열었다면 그 이후에 바뀌었습니다.{' '}
+            <b>{withObject(missing)} 찾을 수 없습니다</b> — Change Proposal로 취소되었거나, 프로젝트 초기화로 삭제된 Task일 수 있습니다. 이전 보고서 · 메시지의 링크로 열었다면 그 이후에 바뀌었습니다.{' '}
             <button type="button" className="reflink" onClick={() => { void navigate('/wbs', { replace: true }); }}>닫기</button>
           </div>
         </div>
@@ -227,7 +228,7 @@ function WbsBody({ projectId }: { projectId: string }) {
       {selKey && !selTask && detailQ.isError && !notFound && (
         <div className="banner danger" style={{ marginBottom: 10 }} role="alert">
           <div className="banner-b">
-            <b>{selKey} 상세를 불러오지 못했습니다</b> <span className="mono">{codeLabel(detailQ.error)}</span> — {detailQ.error.body?.error.message ?? '서버가 응답하지 않습니다.'} 잠시 뒤 다시 시도하세요.{' '}
+            <b>{selKey} 상세를 불러오지 못했습니다</b> — {loadFailMessage(detailQ.error)}{' '}
             <button type="button" className="btn sm" onClick={() => { void detailQ.refetch(); }} disabled={detailQ.isFetching}>다시 시도</button>{' '}
             <button type="button" className="reflink" onClick={() => { void navigate('/wbs', { replace: true }); }}>닫기</button>
           </div>
