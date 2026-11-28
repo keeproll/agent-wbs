@@ -6,8 +6,12 @@
  * 코드는 개발자용으로만 남긴다: 브라우저 개발자 도구 콘솔(reportError)과 ApiError 객체(code·status·body.requestId).
  *
  * - 코드별 문구는 아래 ERROR_COPY 표 하나에 있다. 표에 없는 코드는 오류 갈래(kind)별 일반 문구를 쓴다.
- * - 서버가 보낸 message·fix는 그 요청에만 맞는 구체적인 이유라 입력 오류·상태 거부(400·409)에서만 덧붙인다.
- *   서버 문장에 코드 모양 글자가 섞여 있으면 쓰지 않는다(cleanServerText).
+ * - 오류 막대·카드·창의 문장은 항상 이 표에서 온다(제목·무엇이 안 됐는지·할 일). 서버 본문을 그대로 붙이는 경로는 없다(Codex 리뷰 error-copy 1·4).
+ *   다만 입력 오류·상태 거부(400·409)는 그 요청에만 맞는 이유가 있어(예: 「정하지 않은 결정이 있습니다: TD-06」, UAT-EXEC-09의 재개 거부 사유)
+ *   서버 message·fix 중 cleanServerText를 통과한 한글 문장만 표 문장 사이에 덧붙인다(reasonOf). 통과하지 못하면 표 문장만 남는다.
+ * - 입력 칸별 안내(400 errors[])만 서버 문장을 쓰되 fieldText 한 곳을 거친다: 한글 문장이고 코드·상태 숫자가 없을 때만,
+ *   아니면 규칙(rule)별 표 문구. ApiError.fieldErrors가 이미 이 규칙으로 정리된 값을 준다(shared/api/client.ts).
+ * - 모르는 원인은 단정하지 않는다(예: PDF 실패를 시간 초과로 쓰지 않는다).
  * - 문구 톤은 원본 errFlags(P L6846–6851)·불러오기 실패 카드(P L695–697)와 같다: 「…하지 못했습니다」 + 「…하세요」.
  */
 import type { ApiError, ErrorKind } from '../api/client.ts';
@@ -34,13 +38,13 @@ export const ERROR_COPY: Readonly<Record<CopyKey, ErrorCopy>> = {
   LOGIN_FAILED: { title: '로그인 실패', what: '로그인하지 못했습니다.', todo: 'PIN 또는 1회용 링크를 확인한 뒤 다시 시도하세요.' },
   FORBIDDEN_PRINCIPAL: { title: '권한 없음', what: '이 작업을 할 권한이 없습니다.', todo: '팀장 계정으로 로그인했는지 확인하세요.' },
   // 404 — 대상 없음
-  TASK_NOT_FOUND: { title: 'Task를 찾을 수 없음', what: 'Task를 찾을 수 없습니다. 삭제되었거나 주소가 잘못되었습니다.', todo: 'WBS 목록에서 Task를 다시 고르세요.' },
+  TASK_NOT_FOUND: { title: 'Task를 찾을 수 없음', what: 'Task를 찾을 수 없습니다. 삭제되었거나 주소가 바뀌었을 수 있습니다.', todo: 'WBS 목록에서 Task를 다시 고르세요.' },
   PROJECT_NOT_FOUND: { title: '등록된 프로젝트 없음', what: '아직 등록된 프로젝트가 없습니다.', todo: '프로젝트 메뉴에서 먼저 프로젝트를 등록하세요.' },
   WBS_NODE_NOT_FOUND: { title: 'WBS 항목을 찾을 수 없음', what: '고른 WBS 단계·작업 묶음이 지워졌거나 바뀌었습니다.', todo: '최신 WBS에서 다시 고르세요.' },
   DEPENDENCY_NOT_FOUND: { title: '연결을 찾을 수 없음', what: '선행 연결이 이미 지워졌습니다.', todo: RELOAD },
-  ATTEMPT_NOT_FOUND: { title: '실행 기록을 찾을 수 없음', what: '실행 기록을 찾을 수 없습니다. 다른 프로젝트의 기록이거나 잘못된 주소입니다.', todo: '목록에서 다시 고르세요.' },
+  ATTEMPT_NOT_FOUND: { title: '실행 기록을 찾을 수 없음', what: '실행 기록을 찾을 수 없습니다. 다른 프로젝트의 기록이거나 주소가 바뀌었을 수 있습니다.', todo: '목록에서 다시 고르세요.' },
   MESSAGE_NOT_FOUND: { title: '메시지를 찾을 수 없음', what: '메시지를 찾을 수 없습니다.', todo: RELOAD },
-  NOT_FOUND: { title: '대상을 찾을 수 없음', what: '요청한 대상을 찾을 수 없습니다. 삭제되었거나 주소가 잘못되었습니다.', todo: '목록에서 다시 고르세요.' },
+  NOT_FOUND: { title: '대상을 찾을 수 없음', what: '요청한 대상을 찾을 수 없습니다. 삭제되었거나 주소가 바뀌었을 수 있습니다.', todo: '목록에서 다시 고르세요.' },
   // 409 — 지금 상태와 맞지 않음
   VERSION_CONFLICT: { title: '다른 변경이 먼저 저장됨', what: '내가 이 화면을 연 뒤 같은 대상이 먼저 변경되었습니다.', todo: '최신 내용을 확인한 뒤 다시 저장하세요.' },
   EPOCH_MISMATCH: { title: '프로젝트가 초기화됨', what: '프로젝트가 초기화되어 이전 요청을 받을 수 없습니다.', todo: RELOAD },
@@ -64,12 +68,13 @@ export const ERROR_COPY: Readonly<Record<CopyKey, ErrorCopy>> = {
   CLEANUP_PENDING: { title: 'Runner 정리 대기', what: 'Runner가 이전 프로젝트 정리를 마치지 않았습니다.', todo: 'Runner를 연결해 정리가 끝난 뒤 다시 하세요.' },
   IDEMPOTENCY_CONFLICT: { title: '요청 중복', what: '같은 요청이 다른 내용으로 이미 처리되었습니다.', todo: RELOAD },
   DECISIONS_PENDING: { title: '승인 대기 결정 있음', what: '아직 승인하지 않은 기술 결정이 있습니다.', todo: '기술 결정을 먼저 승인하세요.' },
-  SUBAGENT_INSTALL_FAILED: { title: '하위 Agent 설치 실패', what: '하위 Agent를 설치하지 못해 실행을 시작하지 않았습니다.', todo: '작업 폴더 쓰기 권한을 확인한 뒤 다시 시도하세요.' },
+  SUBAGENT_INSTALL_FAILED: { title: '하위 Agent 설치 실패', what: '하위 Agent를 설치하지 못해 실행을 시작하지 않았습니다.', todo: 'Runner 기록에서 원인을 확인한 뒤 다시 시도하세요.' },
   // 429·5xx·연결
   RATE_LIMITED: { title: '요청이 너무 많음', what: '짧은 시간에 요청이 너무 많았습니다.', todo: '잠시 기다린 뒤 다시 시도하세요.' },
   INTERNAL: { title: '서버 오류', what: '서버에서 요청을 처리하지 못했습니다.', todo: RETRY_LATER },
   UNAVAILABLE: { title: '서버를 잠시 쓸 수 없음', what: 'Agent WBS 서버가 응답하지 않습니다.', todo: '서버가 실행 중인지, 같은 PC에서 돌고 있다면 PC가 켜져 있는지 확인하세요.' },
-  PDF_FAILED: { title: 'PDF 변환 실패', what: '서버의 PDF 변환이 시간 안에 끝나지 않았습니다. 화면 보기는 계속 사용할 수 있습니다.', todo: '다시 시도하거나, 기간을 나눠 생성하세요.' },
+  // 시간 초과만이 아니라 렌더러 예외·외부 공개 내용 검사 거부도 같은 코드다(apps/api pdf/service.ts). 원인을 단정하지 않는다(Codex 리뷰 5).
+  PDF_FAILED: { title: 'PDF 생성 실패', what: 'PDF를 만들지 못했습니다. 화면의 보고서는 계속 볼 수 있습니다.', todo: '다시 시도하세요. 계속 실패하면 기간을 나눠 생성해 보세요.' },
   NETWORK_ERROR: { title: '서버에 연결할 수 없음', what: 'Agent WBS 서버에 연결할 수 없습니다(응답 없음).', todo: '연결이 복구되면 다시 시도하세요.' },
   TIMEOUT: { title: '서버에 연결할 수 없음', what: 'Agent WBS 서버가 10초 안에 응답하지 않았습니다.', todo: '서버가 실행 중인지 확인한 뒤 다시 시도하세요.' },
 };
@@ -89,28 +94,60 @@ const BY_KIND: Readonly<Record<ErrorKind, ErrorCopy>> = {
   timeout: ERROR_COPY.TIMEOUT,
 };
 
+/** 알려진 코드 낱말(밑줄 없는 INTERNAL·TIMEOUT 포함). 대소문자 그대로 낱말로 서 있을 때만 걸린다. */
+const KNOWN_CODES = Object.keys(ERROR_COPY);
+const KNOWN_WORD = new RegExp(`(?<![A-Za-z_])(?:${KNOWN_CODES.join('|')})(?![A-Za-z_])`);
 /** 코드 모양 글자(PROJECT_NOT_FOUND)·오류 상태 숫자(404). 화면에 나가면 안 된다(e2e/support/no-error-codes.ts와 같은 규칙). */
 const CODE_LIKE = /[A-Z]{3,}_[A-Z_]+|(?<![\d.:/-])(?:4\d\d|5\d\d)(?![\d.:/-])/;
+const HANGUL = /[가-힣]/;
 
-/** 서버 문장을 화면에 써도 되는가. 비었거나 코드 모양이 섞였으면 null */
+/** 화면 글자에 코드값이 들어 있는가(밑줄 코드·알려진 코드 낱말·오류 상태 숫자) */
+export const hasCodeText = (text: string): boolean => CODE_LIKE.test(text) || KNOWN_WORD.test(text);
+
+/** 서버 문장을 화면에 써도 되는가. 비었거나, 한글 문장이 아니거나(개발자용 영문 등), 코드값이 섞였으면 null */
 export function cleanServerText(text: string | null | undefined): string | null {
   const value = text?.trim();
-  return value && !CODE_LIKE.test(value) ? value : null;
+  return value && HANGUL.test(value) && !hasCodeText(value) ? value : null;
 }
 
 export function errorCopy(error: Pick<ApiError, 'code' | 'kind'>): ErrorCopy {
   return (ERROR_COPY as Partial<Record<string, ErrorCopy>>)[error.code] ?? BY_KIND[error.kind];
 }
 
-/** 서버의 구체적인 이유(message·fix)를 덧붙이는 갈래: 입력 오류·상태 거부. 나머지는 표 문구가 더 쓸모 있다. */
-const DETAILED: readonly ErrorKind[] = ['validation', 'rejected', 'conflict'];
+/**
+ * HTTP 오류가 아니라 200 응답 안의 실패 결과(Runner가 보고한 원문 등)를 보일 때의 문구. 원문은 화면에 쓰지 않고 콘솔에 남긴다.
+ * 왜: 저장소 확인 실패의 error는 GitHub 응답 원문(예: 「GET 저장소: 404 Not Found」)이다(Codex 리뷰 error-copy 2).
+ */
+export const RESULT_COPY = {
+  repoCheck: '저장소에 접근하지 못했습니다. 주소와 GitHub 연결 권한을 확인한 뒤 다시 확인하세요.',
+  /** Runner 단계 실패(초기 분석·차이 분석)의 사유를 쓸 수 없을 때 */
+  stepReason: '원인은 Runner 기록에서 확인할 수 있습니다.',
+} as const;
+export function reportResult(target: string, raw: unknown): void {
+  console.warn(`[Agent WBS] ${target} 실패`, raw);
+}
 
-/** 서버가 알려 준 이유와 조치(쓸 수 있을 때만). 예: 「완료 조건은 비워 둘 수 없습니다. 완료 조건을 입력하세요.」 */
-export function serverDetail(error: ApiError): string | null {
-  if (!DETAILED.includes(error.kind)) return null;
+/** 입력 칸 규칙별 일반 안내. 서버 문장을 쓸 수 없을 때 쓴다. */
+const FIELD_RULE: Readonly<Record<string, string>> = {
+  required: '값을 입력하세요.', minLength: '값을 입력하세요.', maxLength: '너무 깁니다. 줄여서 입력하세요.',
+  format: '형식이 맞지 않습니다. 예시 형식으로 입력하세요.', pattern: '형식이 맞지 않습니다. 예시 형식으로 입력하세요.',
+  minimum: '값이 너무 작습니다.', maximum: '값이 너무 큽니다.', enum: '고를 수 있는 값이 아닙니다. 목록에서 고르세요.',
+};
+/** 입력 칸 하나의 화면 문장. 서버 문장은 cleanServerText를 통과할 때만 쓴다. */
+export function fieldText(field: { rule?: string; message?: string }): string {
+  return cleanServerText(field.message) ?? FIELD_RULE[field.rule ?? ''] ?? '이 항목을 확인하세요.';
+}
+
+/** 이유를 덧붙여도 되는 갈래: 입력 오류·상태 거부·충돌. 404·5xx·연결 실패는 표 문장만 쓴다(원인을 서버 문장으로 단정하지 않음). */
+const REASON_KINDS: readonly ErrorKind[] = ['validation', 'rejected', 'conflict'];
+/** 서버가 알려 준 그 요청만의 이유(문구 규칙을 통과한 한글 문장만). 표 문장과 같으면 빼서 되풀이하지 않는다. */
+export function reasonOf(error: ApiError): string {
+  if (!REASON_KINDS.includes(error.kind)) return '';
+  const copy = errorCopy(error);
   const body = error.body?.error;
-  const parts = [cleanServerText(body?.message), cleanServerText(body?.fix)].filter((x): x is string => x !== null);
-  return parts.length ? parts.join(' ') : null;
+  return [cleanServerText(body?.message), cleanServerText(body?.fix)]
+    .filter((x): x is string => x !== null && x !== copy.what && x !== copy.todo)
+    .join(' ');
 }
 
 /**
@@ -137,9 +174,7 @@ export function causeTitle(error: ApiError): string {
 export function causeMessage(error: ApiError, keepsInput = true): string {
   const copy = errorCopy(error);
   const kept = keepsInput ? '입력한 내용은 화면에 그대로 남아 있습니다.' : '';
-  const detail = serverDetail(error);
-  // 서버가 이유·조치를 구체적으로 알려 주면 그 문장이 표의 일반 조치보다 낫다.
-  return [detail ?? copy.what, kept, detail ? '' : copy.todo].filter(Boolean).join(' ');
+  return [copy.what, reasonOf(error), kept, copy.todo].filter(Boolean).join(' ');
 }
 
 /**
@@ -148,7 +183,7 @@ export function causeMessage(error: ApiError, keepsInput = true): string {
  */
 export function loadFailMessage(error: ApiError): string {
   const copy = errorCopy(error);
-  return `${serverDetail(error) ?? copy.what} ${copy.todo}`;
+  return [copy.what, reasonOf(error), copy.todo].filter(Boolean).join(' ');
 }
 
 /** 목적어에 맞는 조사 을/를. 끝 글자에 받침이 있으면 「을」. 한글이 아니면 「을(를)」 대신 「를」을 쓰지 않도록 받침 규칙을 숫자·영문에도 적용한다. */

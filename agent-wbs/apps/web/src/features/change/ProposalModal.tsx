@@ -18,7 +18,7 @@ import { useConfirm, useNotice } from '../../shared/ui/feedback.tsx';
 import { ICON, Icon } from '../../shared/ui/Icon.tsx';
 import { Modal } from '../../shared/ui/Modal.tsx';
 import { buildProposal, newRow, removeRow, ROW_TYPES, updateRow, type CreateBody, type FormState, type RowType } from './form.ts';
-import { diffRows, type TaskInfo } from './model.ts';
+import { diffRows, issueText, type TaskInfo } from './model.ts';
 import { DIFF_GRID } from './ProposalDetail.tsx';
 import type { Proposal, ProposalOp, ProposalPreview } from './types.ts';
 
@@ -70,7 +70,7 @@ export function ProposalModal({ tasks, onDirty, onClose, onSubmitted }: {
     },
     onSuccess: (result, payload) => {
       if (!result.submitted) {
-        setBlocked({ cpKey: result.cp.cpKey, reasons: result.preview.issues.map((i) => `${i.taskKey ? `${i.taskKey} · ` : ''}${i.message}`) });
+        setBlocked({ cpKey: result.cp.cpKey, reasons: result.preview.issues.map(issueText) });
         return;
       }
       notify(`${result.submitted.cpKey} 변경 제안을 제출했습니다. 승인 전에는 WBS에 반영되지 않습니다.`);

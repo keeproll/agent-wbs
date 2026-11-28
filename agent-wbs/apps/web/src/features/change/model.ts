@@ -6,6 +6,7 @@
  * (shared/README §8). 그래서 읽을 때만 느슨한 모양(LooseOp)으로 본다.
  */
 import type { HoldReason, Impact, Proposal, ProposalOp, DiffEntry } from './types.ts';
+import { cleanServerText } from '../../shared/ui/errors.ts';
 
 export interface TaskInfo { title: string; status: string }
 
@@ -170,7 +171,12 @@ export function holdReasonText(reason: Pick<HoldReason, 'message'> & { code: str
   const parts = [HOLD[code] ?? '보류'];
   if (reason.taskKey) parts.push(reason.taskKey);
   if (reason.rule !== undefined) parts.push(ruleLabel(reason.rule));
-  return `${parts.join(' · ')} — ${reason.message}`;
+  return `${parts.join(' · ')} — ${cleanServerText(reason.message) ?? '사유를 확인하려면 변경 제안을 다시 판정하세요.'}`;
+}
+
+/** 미리보기 문제 한 줄. 서버 문장은 문구 규칙을 거치고, 쓸 수 없으면 일반 안내(코드는 화면에 쓰지 않는다). */
+export function issueText(issue: { taskKey?: string | null; message: string }): string {
+  return `${issue.taskKey ? `${issue.taskKey} · ` : ''}${cleanServerText(issue.message) ?? '이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.'}`;
 }
 
 export interface JudgementRow { target: string; rule: string; result: string; met: boolean; agreedBy: string; basis: string; judgedAt: string }

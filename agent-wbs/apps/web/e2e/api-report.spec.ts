@@ -99,8 +99,8 @@ test('PDF 다운로드: 서버 PDF를 받고, 생성 실패면 본문은 그대�
   await page.getByRole('button', { name: 'PDF 다운로드' }).click();
   const bar = page.locator('.errbar');
   await expect(bar).toContainText('PDF를 만들지 못했습니다');
-  await expect(bar).toContainText('PDF 변환 실패');
-  await expect(bar).toContainText('다시 시도하거나, 기간을 나눠 생성하세요');
+  await expect(bar).toContainText('PDF 생성 실패');
+  await expect(bar).toContainText('계속 실패하면 기간을 나눠 생성해 보세요');
   await expect(bar).toContainText('대상: PDF 생성 (RPT-C-001_팀장용.pdf)');
   // 본문은 그대로이고, 오류 본문을 파일로 저장하지 않는다.
   await expect(doc).toBeVisible();

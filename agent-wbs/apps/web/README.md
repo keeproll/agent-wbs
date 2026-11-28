@@ -142,7 +142,12 @@ owner 지시(2026-11-28): 「완성된 화면에서 404 PROJECT_NOT_FOUND 같은
 
 - 오류 문구는 `src/shared/ui/errors.ts`의 표(`ERROR_COPY`) 한 곳에서 온다. 코드마다 「무엇이 안 됐는지 + 할 수 있는 일」이다. 표에 없는 코드는 오류 갈래(kind)별 일반 문구.
 - HTTP 상태 숫자·내부 코드는 화면에 없다. 개발자용으로 브라우저 콘솔에 `[Agent WBS] <대상> 실패 {status, code, requestId}`로 남는다(`reportError`).
-- 서버 문장(message·fix)은 입력 오류·상태 거부(400·409)에서만 덧붙이고, 코드 모양 글자가 섞이면 쓰지 않는다.
+- 오류 막대·카드·창의 문장은 항상 표에서 온다. 서버 본문을 그대로 붙이는 경로는 없다(Codex 리뷰 반영).
+  - 입력 오류·상태 거부(400·409)의 서버 이유는 `cleanServerText`를 통과한 한글 문장만 표 문장 사이에 덧붙인다(`reasonOf`). 코드 모양·오류 상태 숫자·밑줄 없는 알려진 코드(INTERNAL·TIMEOUT 등)·한글 아닌 문장은 버린다.
+  - `ApiError.message`·`ApiError.fieldErrors[].message`는 이미 정리된 화면 문장이다. 어느 화면이 그려도 원문이 새지 않는다. 원문은 `error.body`(개발자용)에만 있다.
+  - 200 응답 안의 실패 결과(저장소 확인·초기 분석 단계 실패 사유)도 같은 규칙을 거치고, 못 쓰면 `RESULT_COPY` 문구.
+  - 서버 파일 링크(Evidence 원본·데이터 내보내기)는 `shared/ui/FileLink.tsx`로만 만든다. 실패하면 오류 JSON 화면 대신 오류 막대.
+  - 모르는 원인은 단정하지 않는다(예: PDF 실패를 시간 초과라고 쓰지 않는다).
 - 「을(를)」 대신 받침에 맞는 조사를 붙인다(`withObject`).
 - 시험: `W e2e -- error-copy`(대표 코드 주입 후 화면 글자 검사), `W --filter @awbs/web e2e:api-empty`(빈 DB 첫 화면에 오류 0개, 실제 API).
 

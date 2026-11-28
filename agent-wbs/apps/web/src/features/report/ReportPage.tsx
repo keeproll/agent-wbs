@@ -21,6 +21,7 @@ import { BusyButton } from '../../shared/ui/BusyButton.tsx';
 import { LoadError } from '../../shared/ui/LoadError.tsx';
 import { useErrorBar, useTopBar } from '../../shared/ui/feedback.tsx';
 import { ApiError, downloadFile } from '../../shared/api/client.ts';
+import { saveBlob } from '../../shared/ui/FileLink.tsx';
 import { LINK } from '../../shared/links.ts';
 import {
   changedLabel, defaultView, docTitle, externalDoc, formProblem, internalDoc, KIND, lateLabel, pdfName, periodLabel, QUICK, quickRange, rowView,
@@ -217,15 +218,7 @@ function PdfButton({ row, view }: { row: ReportRow; view: ReportView }) {
     setBusy(true);
     errorBar.clear(owner);
     try {
-      const file = await downloadFile('getReportPdf', { params: { reportId: row.id }, query: { view } });
-      const url = URL.createObjectURL(file.blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.fileName ?? name;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => { URL.revokeObjectURL(url); }, 10_000);
+      saveBlob(await downloadFile('getReportPdf', { params: { reportId: row.id }, query: { view } }), name);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       errorBar.show({ owner, error, target: `PDF 생성 (${name})`, failTitle: 'PDF를 만들지 못했습니다', retry: () => { void download(); } });

@@ -11,7 +11,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
-import { ApiError, apiUrl } from '../../shared/api/client.ts';
+import { ApiError } from '../../shared/api/client.ts';
+import { FileLink } from '../../shared/ui/FileLink.tsx';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { invalidateTopics, useApiQuery } from '../../shared/api/queries.ts';
 import { useSave } from '../../shared/state/useSave.tsx';
@@ -128,7 +129,7 @@ export function ResetModal({ project, onClose }: { project: RegisteredProject; o
           <span className="fhint">{keep ? '유지: 동시 실행 상한 · 실행 정책 · 일정 재조정 정책 · 작업 불가일 · 실행 PC 사양 · 세션 메모리 관측 · Runner 가동 기록' : '삭제: 위 설정과 측정값도 기본값으로 돌아갑니다. Runner가 다시 연결되면 PC 사양을 새로 보고합니다.'}</span>
         </div></div>
         <div className="frow"><span className="flabel">초기화 전 내보내기</span><div className="fctl">
-          <a className="btn sm" href={apiUrl('exportProject', {})} download>데이터 내보내기 (선택)</a>
+          <FileLink className="btn sm" id="exportProject" args={{}} fileName="agent-wbs-export.zip" target="데이터 내보내기">데이터 내보내기 (선택)</FileLink>
           <span className="fhint">zip 파일(데이터 JSON · 보고서 PDF · Evidence)로 받습니다. 비밀값과 메일 받는 사람은 들어가지 않습니다. 받지 않아도 진행할 수 있습니다.</span>
         </div></div>
         <div className="frow"><label className="flabel" htmlFor="rs-confirm">확인 입력 <span className="req">*</span></label><div className="fctl">

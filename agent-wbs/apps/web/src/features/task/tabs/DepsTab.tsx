@@ -7,7 +7,7 @@
 import { useRef, useState } from 'react';
 import { ApiError } from '../../../shared/api/client.ts';
 import { useConfirm } from '../../../shared/ui/feedback.tsx';
-import { causeMessage } from '../../../shared/ui/errors.ts';
+import { causeMessage, reasonOf } from '../../../shared/ui/errors.ts';
 import { useEditSlot } from '../edit-slot.tsx';
 import { DEP_LABEL, statusOf, type TaskDetailData, type TaskSummaryData } from '../labels.ts';
 import { depMet } from '../TaskDetail.tsx';
@@ -48,7 +48,7 @@ export function DepsTab({ task: t, tasks, byKey, blocked, onOpenTask }: {
     onSuccess: () => { setBlockErr(null); setQ(''); slot.close(); },
     onRejected: (error: ApiError) => {
       const path = (error.body?.error.details as { path?: string[] } | undefined)?.path;
-      setBlockErr({ t: causeMessage(error, false), path: path?.length ? path.join(' → ') : '' });
+      setBlockErr({ t: reasonOf(error) || causeMessage(error, false), path: path?.length ? path.join(' → ') : '' });
     },
     notice: (p) => `선행 관계 ${p.pred} → ${t.taskKey}를 추가했습니다.`,
   });

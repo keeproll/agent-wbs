@@ -27,6 +27,7 @@ import {
   BLANK_RECIPIENT, EXTERNAL_HINT, SENDER_NAME_RULE, senderNameProblem, LOG_LIMIT, SECURITY, VIEW_LABEL, lastSend, recipientError, recipientSummary, smtpError, stateLabel, withExternal,
   type MailLog, type Recipient, type RecipientForm, type Smtp, type SmtpForm,
 } from './model.ts';
+import { causeMessage } from '../../../shared/ui/errors.ts';
 
 const at = (value: string | null | undefined) => (value ? formatDateTime(value) : '—');
 /** 「11-05 20:00」(P mailVM recL: 연도 생략) */
@@ -170,7 +171,7 @@ function AddRecipient({ existing, refresh }: { existing: readonly Recipient[]; r
     run: ({ payload, idempotencyKey }) => client.call('addRecipient', { body: payload, idempotencyKey }),
     onSuccess: (row) => { setForm(BLANK_RECIPIENT); refresh(); setError(''); notify(`${row.email} 을(를) 수신자로 등록했습니다.`); },
     onFieldErrors: (errors) => { if (errors[0]) setError(errors[0].message); },
-    onRejected: (e) => { setError(e.code === 'RECIPIENT_DUPLICATE' ? '이미 등록된 주소입니다.' : (e.body?.error.message ?? '추가하지 못했습니다.')); },
+    onRejected: (e) => { setError(causeMessage(e, false)); },
   });
   return (
     <>

@@ -18,14 +18,14 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
-import { apiUrl } from '../../shared/api/client.ts';
+import { FileLink } from '../../shared/ui/FileLink.tsx';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { apiKey } from '../../shared/api/queries.ts';
 import { useEditGuard } from '../../shared/state/useEditGuard.ts';
 import { useSave } from '../../shared/state/useSave.tsx';
 import { useSessionDraft } from '../../shared/state/useSessionDraft.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
-import { causeMessage } from '../../shared/ui/errors.ts';
+import { causeMessage, cleanServerText } from '../../shared/ui/errors.ts';
 import { evidenceKind, evidenceName, type EvidenceItem } from './model.ts';
 import { ApiError } from '../../shared/api/client.ts';
 
@@ -99,7 +99,11 @@ export function EvidenceLinks({ task, verificationId, evidence }: { task: TaskDe
       } catch (error) {
         // 서버 거부 사유(빈 경로·형식·중복)는 입력 칸 아래에 그대로 보인다.
         const reasons = error instanceof ApiError ? (error.body?.error.details as { reasons?: unknown } | undefined)?.reasons : undefined;
-        if (error instanceof ApiError && error.kind === 'validation') setAddProblem(Array.isArray(reasons) && reasons.length ? reasons.map(String).join(' ') : causeMessage(error, false));
+        if (error instanceof ApiError && error.kind === 'validation') {
+          // 서버 사유도 문구 규칙(cleanServerText)을 거친다. 하나라도 쓸 수 없으면 표 문구.
+          const texts = Array.isArray(reasons) ? reasons.map((r) => cleanServerText(String(r))) : [];
+          setAddProblem(texts.length && texts.every((t) => t !== null) ? texts.join(' ') : causeMessage(error, false));
+        }
         throw error;
       }
     },
@@ -159,7 +163,7 @@ export function EvidenceLinks({ task, verificationId, evidence }: { task: TaskDe
         <div key={e.id} className="evrow">
           <span className="tag">{evidenceKind(e)}</span>
           <span className="mono evp">{evidenceName(e)}</span>
-          {e.sha256 && <a className="btn ghost sm" href={apiUrl('getEvidenceContent', { params: { id: e.id } })} download>원본 내려받기</a>}
+          {e.sha256 && <FileLink className="btn ghost sm" id="getEvidenceContent" args={{ params: { id: e.id } }} fileName={evidenceName(e)} target={`Evidence 원본 내려받기 (${evidenceName(e)})`}>원본 내려받기</FileLink>}
           <span className="sp" />
           {items.length > 0 && <span className="muted">체크리스트</span>}
           {items.length > 0 && (

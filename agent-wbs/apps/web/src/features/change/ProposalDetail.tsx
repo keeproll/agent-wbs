@@ -22,7 +22,7 @@ import { AreaLoading } from '../../shared/ui/loading.tsx';
 import { useRef, useState } from 'react';
 import { useProposalRefresh } from './ChangePage.tsx';
 import { getProposalOrNull } from './find.ts';
-import { cpStatus, diffRows, eventLabel, holdReasonText, impactRows, judgementRows, sourceLabel, type TaskInfo } from './model.ts';
+import { cpStatus, diffRows, eventLabel, holdReasonText, impactRows, issueText, judgementRows, sourceLabel, type TaskInfo } from './model.ts';
 import type { Proposal, ProposalPreview } from './types.ts';
 import { LINK } from '../../shared/links.ts';
 
@@ -139,7 +139,7 @@ export function ProposalDetail({ cp, tasks, planningLabel, comment, setComment }
         <div className="banner danger" role="region" aria-label="반영할 수 없는 문제">
           <div className="banner-b">
             <b>{closed || status === 'held' ? '반영할 수 없었습니다' : '반영할 수 없는 문제가 있습니다'}</b> — 아래 문제를 해결해야 합니다. 승인하더라도 「WBS 반영」 때 다시 판정해 보류합니다.
-            <ul className="lst" style={{ margin: '4px 0 0', color: 'inherit' }}>{issues.map((i, n) => <li key={`${String(n)}-${i.code}`}>{i.taskKey ? `${i.taskKey} · ` : ''}{i.message}</li>)}</ul>
+            <ul className="lst" style={{ margin: '4px 0 0', color: 'inherit' }}>{issues.map((i, n) => <li key={`${String(n)}-${i.code}`}>{issueText(i)}</li>)}</ul>
           </div>
         </div>
       )}

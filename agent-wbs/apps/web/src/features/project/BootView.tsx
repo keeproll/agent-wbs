@@ -25,6 +25,7 @@ import { useProjectReload } from './reload.ts';
 import { ResetModal } from './ResetModal.tsx';
 import { LINK } from '../../shared/links.ts';
 import { staleTargetError } from '../../shared/api/client.ts';
+import { cleanServerText, RESULT_COPY } from '../../shared/ui/errors.ts';
 
 type Pick = 'approve' | 'reject';
 type Draft = NonNullable<BootProject['bootstrap']['draft']>;
@@ -148,8 +149,8 @@ function BootFailure({ project, stepLabel, onCancel }: { project: BootProject; s
   });
   return (
     <div className="banner danger" data-testid="boot-fail">
-      <div className="banner-b"><b>{stepLabel} 실패</b> — {b.fail?.reason}
-        <div style={{ marginTop: 4 }}>{b.fail?.fix}</div>
+      <div className="banner-b"><b>{stepLabel} 실패</b> — {cleanServerText(b.fail?.reason) ?? RESULT_COPY.stepReason}
+        {cleanServerText(b.fail?.fix) && <div style={{ marginTop: 4 }}>{cleanServerText(b.fail?.fix)}</div>}
         <div className="msg-acts" style={{ marginTop: 6 }}>
           <BusyButton small busy={retry.busy} busyLabel="요청 중…" onClick={() => { void retry.save(); }}>다시 시도</BusyButton>
           <button type="button" className="btn ghost sm" onClick={onCancel}>등록 취소 (초기화)</button>

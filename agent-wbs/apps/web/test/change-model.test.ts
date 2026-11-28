@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cpStatus, diffRows, eventLabel, holdReasonText, impactRows, judgementRows, opText, sourceLabel, type TaskInfo,
+  cpStatus, diffRows, eventLabel, holdReasonText, impactRows, issueText, judgementRows, opText, sourceLabel, type TaskInfo,
 } from '../src/features/change/model.ts';
 import type { Proposal, ProposalOp } from '../src/features/change/types.ts';
 
@@ -117,6 +117,10 @@ describe('보류 사유(D-33~35)', () => {
     expect(holdReasonText({ code: 'ACTIVE_TASK_BLOCKED', message: 'TASK-0008 차단' }))
       .toBe('진행 중 Task 새 차단 — TASK-0008 차단');
     expect(holdReasonText({ code: 'NEW_HOLD_CODE', message: '새 사유' })).toBe('보류 — 새 사유');
+    // 서버 사유에 코드가 섞이면 쓰지 않는다(Codex 리뷰 error-copy)
+    expect(holdReasonText({ code: 'JUDGEMENT_MISSING', message: 'JUDGEMENT_MISSING' })).toBe('판단 기록 없음 — 사유를 확인하려면 변경 제안을 다시 판정하세요.');
+    expect(issueText({ taskKey: 'TASK-0004', message: '완료된 Task는 바꿀 수 없습니다.' })).toBe('TASK-0004 · 완료된 Task는 바꿀 수 없습니다.');
+    expect(issueText({ message: 'TASK_DONE (409)' })).toBe('이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.');
   });
 });
 

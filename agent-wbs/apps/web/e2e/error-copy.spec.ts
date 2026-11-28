@@ -12,6 +12,8 @@ import { errorBody, fakeApi, json, NO_PROJECT } from './support/fake-api.ts';
 import { expectNoErrorCodes } from './support/no-error-codes.ts';
 import { fillPin } from './support/pin.ts';
 import { settingsApi } from './support/settings-fixtures.ts';
+import { GITHUB_OK, REPO_OK } from './support/project-fixtures.ts';
+import { mountTasks, newStore } from './support/task-api.ts';
 
 /** 대표 코드: 갈래(400·401·403·404·409·429·500·503)마다 하나 이상 + 표에 없는 새 코드 */
 const CASES: { status: number; code: ErrorCode }[] = [
@@ -113,4 +115,92 @@ test('코드는 개발자 콘솔에만 남는다', async ({ page }) => {
   await expect(page.getByRole('region', { name: '가용 용량 — 관측값' }).getByRole('alert')).toBeVisible();
   await expect.poll(() => logged).toContainEqual(expect.objectContaining({ status: 404, code: 'PROJECT_NOT_FOUND', requestId: 'req-e2e' }));
   await expectNoErrorCodes(page, '콘솔 시험 화면');
+});
+
+/* ---------------- Codex 리뷰(error-copy) 재현 1~5를 고정한다 ---------------- */
+
+test('리뷰 1: 입력 칸 오류에 섞인 코드·상태 숫자는 화면에 나오지 않고 규칙별 안내로 바뀐다', async ({ page }) => {
+  const api = await fakeApi(page);
+  api.on('GET /api/tasks/TASK-0001', (route) => json(route, 200, { taskKey: 'TASK-0001', title: '원래 제목', updatedAt: '2026-11-26T01:00:00.000000Z' }));
+  api.on('PATCH /api/tasks/TASK-0001', (route) => json(route, 400, errorBody('VALIDATION_FAILED', {
+    message: 'VALIDATION_FAILED (400)', errors: [{ path: 'title', rule: 'required', message: 'VALIDATION_FAILED (400): 제목을 입력하세요.' }],
+  })));
+  await page.goto('/_states');
+  await page.getByRole('button', { name: '편집' }).click();
+  await page.getByLabel('제목').fill(' ');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  const bar = page.locator('.errbar');
+  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 값을 입력하세요.');
+  await expect(page.locator('#sb-title-err')).toHaveText('값을 입력하세요.');
+  await expectNoErrorCodes(page, '입력 칸 오류');
+});
+
+test('리뷰 1: 받는 사람 추가 거부 사유는 입력 칸 아래에도 코드 없이 표 문구로 보인다', async ({ page }) => {
+  const api = await fakeApi(page);
+  settingsApi(api);
+  api.on('GET /api/settings/mail/recipients', (r) => json(r, 200, { items: [] }));
+  api.on('GET /api/settings/mail/smtp', (r) => json(r, 200, { host: 'smtp.test', port: 587, sec: 'starttls', from: 'wbs@example.com', user: '', pwSet: false, updatedAt: null, check: { ok: true, checkedAt: '2026-11-27T00:00:00.000000Z', error: null } }));
+  api.on('GET /api/mail/log', (r) => json(r, 200, { items: [], nextCursor: null }));
+  api.on('GET /api/reports', (r) => json(r, 200, { items: [], nextCursor: null }));
+  await page.goto('/settings/report');
+  const rc = page.getByRole('region', { name: '보고서 메일 — 받는 사람' });
+  for (const [status, code, message] of [[409, 'INVALID_TRANSITION', 'INVALID_TRANSITION (409)'], [409, 'RECIPIENT_DUPLICATE', 'RECIPIENT_DUPLICATE'], [400, 'VALIDATION_FAILED', 'x']] as const) {
+    await test.step(code, async () => {
+      api.on('POST /api/settings/mail/recipients', (route) => json(route, status, errorBody(code, {
+        message, fix: `${code} (${String(status)})`, ...(code === 'VALIDATION_FAILED' ? { errors: [{ path: 'email', rule: 'format', message: 'VALIDATION_FAILED: email (400)' }] } : {}),
+      })));
+      await rc.getByLabel('이메일 주소').fill('qa@example.com');
+      await rc.getByRole('button', { name: '일간 (매일 07:00)' }).click();
+      await rc.getByRole('button', { name: '받는 사람 추가' }).click();
+      await expect(rc.getByRole('alert')).toHaveText(code === 'RECIPIENT_DUPLICATE' ? '이미 등록된 주소입니다. 다른 주소를 입력하세요.'
+        : code === 'VALIDATION_FAILED' ? '형식이 맞지 않습니다. 예시 형식으로 입력하세요.'
+          : '지금 상태에서는 이 작업을 할 수 없습니다. 화면을 새로 불러와 최신 상태를 확인한 뒤 다시 하세요.');
+      await expectNoErrorCodes(page, `받는 사람 추가 ${code}`);
+      await rc.getByRole('button', { name: '일간 (매일 07:00)' }).click();
+    });
+  }
+});
+
+test('리뷰 2: 저장소 접근 확인 실패에 GitHub 응답 원문(404 Not Found)이 나오지 않는다', async ({ page }) => {
+  const api = await fakeApi(page, { project: NO_PROJECT });
+  api.on('GET /api/settings/github', (route) => json(route, 200, GITHUB_OK));
+  api.on('GET /api/system/resets', (route) => json(route, 200, { items: [] }));
+  await page.goto('/project');
+  await page.getByRole('button', { name: '예시 값 채우기' }).click();
+  api.on('POST /api/project/repo-checks', (route) => json(route, 202, { id: 'rc-1' }));
+  api.on('GET /api/project/repo-checks/rc-1', (route) => json(route, 200, { ...REPO_OK, status: 'failed', private: null, commit: null, structure: null, error: 'GET 저장소: 404 Not Found' }));
+  await page.getByRole('button', { name: '저장소 접근 확인' }).click();
+  await expect(page.getByTestId('check-line')).toHaveText('실패 저장소에 접근하지 못했습니다. 주소와 GitHub 연결 권한을 확인한 뒤 다시 확인하세요.');
+  await page.getByRole('button', { name: '등록 · 초기 분석 시작' }).click();
+  await expect(page.getByText('저장소 확인에 실패했습니다 — 저장소에 접근하지 못했습니다.')).toBeVisible();
+  await expectNoErrorCodes(page, '저장소 확인');
+});
+
+test('리뷰 3: Evidence 원본 링크가 실패해도 앱에 남아 오류 막대로 알린다(오류 JSON 화면 없음)', async ({ page }) => {
+  const api = await fakeApi(page);
+  mountTasks(api, newStore());
+  let asked = 0;
+  await page.route('**/api/evidence/*/content', (route) => { asked++; return json(route, 404, errorBody('NOT_FOUND', { message: 'NOT_FOUND evidence' })); });
+  await page.goto('/wbs/TASK-0007?tab=verif');
+  const link = page.locator('a[href*="/api/evidence/"]').first();
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page.locator('.errbar')).toContainText('파일을 받지 못했습니다 — 대상을 찾을 수 없음');
+  await expect(page).toHaveURL(/\/wbs\/TASK-0007/);
+  expect(asked).toBe(1);
+  await expect(page.getByRole('heading', { level: 2 }).first()).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('"error"');
+  await expectNoErrorCodes(page, 'Evidence 내려받기');
+});
+
+test('리뷰 4: 밑줄 없는 코드 낱말(INTERNAL·TIMEOUT)도 오류 막대에 나오지 않는다', async ({ page }) => {
+  const api = await fakeApi(page);
+  api.on('GET /api/tasks/TASK-0001', (route) => json(route, 200, { taskKey: 'TASK-0001', title: '원래 제목', updatedAt: '2026-11-26T01:00:00.000000Z' }));
+  api.on('PATCH /api/tasks/TASK-0001', (route) => json(route, 409, errorBody('INVALID_TRANSITION', { message: 'INTERNAL', fix: 'TIMEOUT' })));
+  await page.goto('/_states');
+  await page.getByRole('button', { name: '편집' }).click();
+  await page.getByLabel('제목').fill('새 제목');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(page.locator('.errbar')).toContainText('지금 상태에서는 이 작업을 할 수 없습니다.');
+  await expectNoErrorCodes(page, '밑줄 없는 코드');
 });
