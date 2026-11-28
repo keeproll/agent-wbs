@@ -5,13 +5,16 @@
 #
 # 바꾸는 것(이것 말고는 칸의 글자를 바꾸지 않는다):
 #   awbs-prod → <RT_NAME>, /home/keeproll/awbs-migrate → 임시 폴더, /home/keeproll/.agentwbs/prod → 옛 판 prod-init으로 만든 임시 폴더,
-#   /home/keeproll/awbs-release-<판> → 이 작업 트리, /home/keeproll/projects/agent-wbs → 이 작업 트리(읽기만: git status·cat-file),
+#   /home/keeproll/projects/agent-wbs → 「옛 체크아웃」(OLD_CHECKOUT_REF, 기본 e14b8a8로 만든 임시 git worktree. 옛 http 판을 여기의 compose로 띄운다 — 운영과 같음),
+#   /home/keeproll/awbs-release-<판> → 임시 폴더(1칸이 그 옛 체크아웃에서 git worktree add로 진짜로 만든다),
 #   /home/keeproll/awbs-tls → 시험 인증서, 127.0.0.1:5173 → 127.0.0.1:<OLD_PORT>, clip.exe → 가짜(받은 내용을 0600 파일로),
 #   「sudo 」 → 없음(systemctl은 가짜 fixtures/fake-bin/systemctl, 시스템 유닛·실제 sudo를 쓰지 않는다).
 # 바꾼 뒤 awbs-prod·/home/keeproll/·/opt/·/mnt/c·sudo가 하나라도 남으면 실행하지 않고 멈춘다.
 # 칸은 HOME=<작업 폴더>/home 으로 실행한다. 칸 안의 기본 경로(${HOME}/.agentwbs/prod 등)가 실제 홈의 비밀을 가리키지 않게 하려는 것이다.
 # 쓰지 않는 것: awbs-prod, ~/.agentwbs, /home/keeproll/awbs-tls, 실제 /opt·/etc·시스템 유닛, sudo, docker volume prune, 유료 CLI.
-# 끝나면 그 구성만 compose down -v 로 지운다.
+# 1칸의 이미지 빌드는 가짜 docker build(아무 이미지도 만들지 않음)로 대신한다. 운영이 쓸 꼬리표(awbs-app:<판>)를 시험이 만들지 않게 하려는 것이다.
+# 1칸의 git fetch origin main은 실제로 원격을 받는다(공유 저장소의 원격 추적 정보만 바뀜).
+# 끝나면 그 구성만 compose down -v 로 지우고, 만든 git worktree 두 개를 지운다.
 set -euo pipefail
 umask 077
 export LC_ALL=C AWBS_CALL_LIMIT=0
@@ -20,7 +23,7 @@ runbook="${1:?사용법: owner-runbook-blocks-check.sh <owner-migrate.md>}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 src_repo="$(cd "$here/../../.." && pwd)"
 OLD_REF="${OLD_REF:-827b06c}" OLD_IMAGE_TAG="${OLD_IMAGE_TAG:-827b06c}"
-RT_NAME="${RT_NAME:-awbs-int-rb}" OLD_PORT="${OLD_PORT:-25472}"
+RT_NAME="${RT_NAME:-awbs-int-rb}" OLD_PORT="${OLD_PORT:-25472}" OLD_CHECKOUT_REF="${OLD_CHECKOUT_REF:-e14b8a8}"
 stack="$RT_NAME"
 S="${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/$RT_NAME-XXXXXX")}"
 result="$S/result.txt"; : > "$result"
@@ -32,11 +35,21 @@ check() { local what="$1"; shift; if "$@"; then pass "$what"; else bad "$what"; 
 
 for i in "awbs-app:$OLD_IMAGE_TAG" "awbs-web:$OLD_IMAGE_TAG"; do docker image inspect "$i" >/dev/null 2>&1 || { echo "이미지 없음: $i" >&2; exit 2; }; done
 for v in "$stack-pgdata" "$stack-data"; do docker volume inspect "$v" >/dev/null 2>&1 && { echo "이전 시험 볼륨이 남아 있습니다: $v" >&2; exit 2; }; done
-[[ -z "$(git -C "$src_repo" status --porcelain)" ]] || { echo "작업 트리에 커밋하지 않은 변경이 있습니다(0칸이 깨끗한 저장소를 기대)" >&2; exit 2; }
 
 # ---------- 준비: 옛 판 폴더·가짜 명령·시험 인증서 ----------
 oldprod="$S/oldprod" mig="$S/awbs-migrate" certs="$S/awbs-tls"
 mkdir -p "$S/bin" "$S/state/systemd" "$S/old"
+# 옛 체크아웃(운영의 /home/keeproll/projects/agent-wbs 역할)과 1칸이 만들 새 판 폴더
+orig="$S/origrepo" release="$S/awbs-release"
+git -C "$src_repo" worktree add --detach "$orig" "$OLD_CHECKOUT_REF" >/dev/null 2>&1
+real_docker="$(command -v docker)"
+cat > "$S/bin/docker" <<DOCKER
+#!/usr/bin/env bash
+# 시험용: build만 가짜(이미지를 만들지 않음), 나머지는 진짜 docker.
+if [[ "\$1" == build ]]; then echo "가짜 docker build(시험): 이미지를 만들지 않음" >&2; exit 0; fi
+exec "$real_docker" "\$@"
+DOCKER
+chmod 0755 "$S/bin/docker"
 cp "$src_repo/agent-wbs/scripts/test/fixtures/fake-bin/systemctl" "$S/bin/systemctl"
 cat > "$S/bin/clip.exe" <<'CLIP'
 #!/usr/bin/env bash
@@ -49,8 +62,6 @@ git -C "$src_repo" show "$OLD_REF:agent-wbs/deploy/prod-init.sh" > "$S/old/prod-
 git -C "$src_repo" show "$OLD_REF:agent-wbs/deploy/set-image.sh" > "$S/old/set-image.sh"
 AWBS_PROD_HOME="$oldprod" bash "$S/old/prod-init.sh" >/dev/null
 AWBS_PROD_HOME="$oldprod" bash "$S/old/set-image.sh" "$OLD_IMAGE_TAG" >/dev/null
-# 명령서 1칸이 만드는 옛 compose 사본(1칸 자체는 빌드라 여기서는 결과만 같게 둔다)
-mkdir -p "$mig/old" && cp "$S/old/compose.prod.yaml" "$mig/old/compose.prod.yaml" && cp "$oldprod/deploy.env" "$mig/old/deploy.env"
 # 칸 안의 compose는 -p만 주므로 컨테이너 이름·포트는 compose 파일의 환경 변수로 정해진다. 시험 이름·포트로 고정한다.
 export AWBS_STACK="$stack" AWBS_WEB_PORT="$OLD_PORT"
 # 칸은 HOME을 시험 폴더로 두고 실행한다. 옛 compose는 AWBS_PROD_HOME이 없으면 ${HOME}/.agentwbs/prod 의 비밀을 붙이므로,
@@ -59,7 +70,8 @@ real_home="$HOME"
 mkdir -p "$S/home/.agentwbs" && ln -sfn "$oldprod" "$S/home/.agentwbs/prod"
 unset AWBS_PROD_HOME
 export PATH="$S/bin:$PATH" FAKE_STATE="$S/state" AWBS_TEST_SYSTEMD_DIR="$S/state/systemd"
-old_dc() { AWBS_PROD_HOME="$oldprod" docker compose -p "$stack" -f "$S/old/compose.prod.yaml" --env-file "$oldprod/deploy.env" "$@"; }
+# 옛 http 판은 운영처럼 「옛 체크아웃」의 compose 파일로 띄운다(0칸·1칸이 그 경로를 확인한다).
+old_dc() { AWBS_PROD_HOME="$oldprod" docker compose -p "$stack" -f "$orig/agent-wbs/deploy/compose.prod.yaml" --env-file "$oldprod/deploy.env" "$@"; }
 psql_owner() { docker exec "$stack-postgres" psql -X -tA -U awbs_owner -d awbs -c "$1" 2>/dev/null; }
 
 cleanup() {
@@ -68,6 +80,8 @@ cleanup() {
   docker ps -aq --filter "label=com.docker.compose.project=$stack" | xargs -r docker rm -f -v >/dev/null 2>&1
   docker volume rm "$stack-pgdata" "$stack-data" >/dev/null 2>&1
   rm -f "$S/state/clipboard"
+  for w in "$release" "$orig"; do [[ -e "$w" ]] && git -C "$src_repo" worktree remove --force "$w" >/dev/null 2>&1; done
+  git -C "$src_repo" worktree prune >/dev/null 2>&1
   log "정리: $stack 구성·볼륨 지움. 남은 컨테이너 $(docker ps -aq --filter "label=com.docker.compose.project=$stack" | wc -l)개, 남은 볼륨 $(docker volume ls -q --filter "name=^$stack-" | wc -l)개"
   log "합계: PASS $passes, FAIL $fails (기록 $result)"
 }
@@ -79,7 +93,7 @@ block() { # $1 칸 머리(줄 맨 앞) → 그 뒤 첫 ```bash 블록
 }
 xlate() {
   sed -E -e "s#/home/keeproll/awbs-migrate#$mig#g" -e "s#/home/keeproll/\\.agentwbs/prod#$oldprod#g" \
-    -e "s#/home/keeproll/awbs-release-[^/ ]+#$src_repo#g" -e "s#/home/keeproll/projects/agent-wbs#$src_repo#g" \
+    -e "s#/home/keeproll/awbs-release-[^/ ]+#$release#g" -e "s#/home/keeproll/projects/agent-wbs#$orig#g" \
     -e "s#/home/keeproll/awbs-tls#$certs#g" -e "s#awbs-prod#$stack#g" -e "s#127\\.0\\.0\\.1:5173#127.0.0.1:$OLD_PORT#g" \
     -e "s#/mnt/c/WINDOWS/system32/clip\\.exe#$S/bin/clip.exe#g" -e "s#sudo ##g"
 }
@@ -119,6 +133,20 @@ line="$(run_block '## 0칸' 0-fail)"; log "   실패 주입(worker 멈춤): $lin
 check "0칸 실패 주입: 컨테이너 3개 → exit≠0" fail_line "$line"
 check "0칸 실패 주입: 「기대와 다름: 운영 컨테이너 3개」" grep -q '기대와 다름: 운영 컨테이너 3개' "$S/0-fail.out"
 old_dc up -d --wait >&2
+
+log "== 1칸(옛 compose 꺼내기·새 판 폴더·빌드)"
+[[ "$(cmp -s <(git -C "$src_repo" show "$OLD_REF:agent-wbs/deploy/compose.prod.yaml") "$orig/agent-wbs/deploy/compose.prod.yaml" && echo same)" == same ]] || { log "옛 체크아웃 $OLD_CHECKOUT_REF 의 compose가 $OLD_REF 와 다름(시험 전제)"; exit 2; }
+printf '\n# 시험: 운영 compose가 바뀐 상황\n' >> "$orig/agent-wbs/deploy/compose.prod.yaml"
+line="$(run_block '## 1칸' 1-fail)"; log "   실패 주입(운영 compose가 827b06c 판과 다름): $line"
+check "1칸 실패 주입: compose 다름 → exit≠0·「기대와 다름」" bash -c '[[ "$1" =~ ^exit=[1-9] ]] && grep -q "기대와 다름: 운영을 띄운 compose" "$2"' _ "$line" "$S/1-fail.out"
+check "1칸 실패 주입: 새 판 폴더를 만들지 않음" test ! -e "$release"
+git -C "$orig" checkout -- agent-wbs/deploy/compose.prod.yaml
+line="$(run_block '## 1칸' 1)"; log "   $line"
+check "1칸: exit=0 tee=0" ok_line "$line"
+check "1칸: 옛 compose 사본 = $OLD_REF 판" cmp -s <(git -C "$src_repo" show "$OLD_REF:agent-wbs/deploy/compose.prod.yaml") "$mig/old/compose.prod.yaml"
+check "1칸: 새 판 폴더 = 설치할 커밋" bash -c '[[ "$(git -C "$1" rev-parse HEAD)" == "$(grep -oE "worktree add --detach [^ ]+ [0-9a-f]{40}" "$2" | awk "{print \$NF}")" ]]' _ "$release" "$runbook"
+check "1칸: 옛 체크아웃은 그대로(HEAD·파일)" bash -c '[[ "$(git -C "$1" rev-parse --short HEAD)" == "$2" && -z "$(git -C "$1" status --porcelain)" ]]' _ "$orig" "$OLD_CHECKOUT_REF"
+check "1칸: 출력에 「원래 저장소: $OLD_CHECKOUT_REF (그대로)」" grep -qx "원래 저장소: $OLD_CHECKOUT_REF (그대로)" "$S/1.out"
 
 log "== 2칸(이행 전 백업): 미래 시각의 옛 백업 폴더가 있어도 이번 백업을 고른다"
 mkdir -p "$oldprod/backups/20990101T000000Z" && printf 'image_tag=%s\n' "$OLD_IMAGE_TAG" > "$oldprod/backups/20990101T000000Z/manifest.txt"
