@@ -98,13 +98,16 @@ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$cred/runner-token"; chmo
 # 시험 CA와 127.0.0.1 서버 인증서(임시). 가짜 서버는 이 인증서로만 https를 듣는다.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=$tag test CA" \
   -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$cred/ca.key" -out "$tmp/ca.crt" >/dev/null 2>&1
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$tag server" -keyout "$cred/srv.key" -out "$cred/srv.csr" >/dev/null 2>&1
+# 가짜 서버는 Runner 계정으로 돌린다(root가 사용자 저장소의 코드를 실행하지 않게). 그래서 그 키(버리는 시험 키)는 Runner 계정 폴더에 둔다.
+srv="$tmp/srv"; install -d -o "$user" -g "$group" -m 0700 "$srv"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$tag server" -keyout "$srv/srv.key" -out "$cred/srv.csr" >/dev/null 2>&1
 printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' > "$cred/srv.ext"
-openssl x509 -req -in "$cred/srv.csr" -CA "$tmp/ca.crt" -CAkey "$cred/ca.key" -CAcreateserial -days 1 -extfile "$cred/srv.ext" -out "$cred/srv.crt" >/dev/null 2>&1
-chmod 0644 "$tmp/ca.crt"
-"$node" scripts/t1-fake-server.ts "$cred/srv.key" "$cred/srv.crt" "$cred/port" "$tmp/heartbeat" & fake_pid=$!
-for _ in $(seq 50); do [[ -s "$cred/port" ]] && break; sleep 0.1; done
-port="$(cat "$cred/port" 2>/dev/null || echo 9)"
+openssl x509 -req -in "$cred/srv.csr" -CA "$tmp/ca.crt" -CAkey "$cred/ca.key" -CAcreateserial -days 1 -extfile "$cred/srv.ext" -out "$srv/srv.crt" >/dev/null 2>&1
+chmod 0644 "$tmp/ca.crt"; ((rehearsal)) || chown "$user:$group" "$srv/srv.key" "$srv/srv.crt"
+as_user() { if ((rehearsal)); then "$@"; else runuser -u "$user" -- "$@"; fi; }
+as_user "$node" scripts/t1-fake-server.ts "$srv/srv.key" "$srv/srv.crt" "$srv/port" "$tmp/heartbeat" & fake_pid=$!
+for _ in $(seq 50); do [[ -s "$srv/port" ]] && break; sleep 0.1; done
+port="$(cat "$srv/port" 2>/dev/null || echo 9)"
 data="$tmp/home"; install -d -o "$user" -g "$group" -m 0700 "$data"
 printf 'AWBS_URL=https://127.0.0.1:%s\nAWBS_CA_FILE=%s\nAWBS_HOME=%s\nAWBS_CLI_UPDATE=0\nAWBS_CALL_LIMIT=0\n' "$port" "$tmp/ca.crt" "$data" > "$tmp/runner.env"; chmod 0644 "$tmp/runner.env"
 cat > "$tmp/c.sh" <<'EOS'
