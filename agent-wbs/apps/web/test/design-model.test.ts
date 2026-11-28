@@ -138,7 +138,7 @@ describe('구성도·계약 파일', () => {
     ]);
   });
   it('읽기 실패 배너 문구', () => {
-    expect(parseErrors(files)).toEqual(['contracts/db/neo4j/model.cypher — 42행 문법 오류 · 마지막 성공 버전(3be19d0)으로 표시합니다.']);
+    expect(parseErrors(files)).toEqual([{ key: 'contracts/db/neo4j/model.cypher', text: 'contracts/db/neo4j/model.cypher — 파일을 읽지 못했습니다. 마지막 성공 버전(3be19d0)으로 표시합니다.', raw: '42행 문법 오류' }]);
   });
 });
 

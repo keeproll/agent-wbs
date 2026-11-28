@@ -108,7 +108,7 @@ test('이견 선택 409 VERSION_CONFLICT는 충돌 창, 최신 불러오기는 �
   await card.getByLabel('「TASK-0010 우선순위」 조정 메모').fill('메모');
   await card.getByRole('button', { name: 'Codex 안 채택' }).click();
   const dialog = page.getByRole('alertdialog');
-  await expect(dialog).toContainText('VERSION_CONFLICT');
+  await expect(dialog).toContainText('다른 변경이 먼저 저장되었습니다');
   await dialog.getByRole('button', { name: /최신 내용 불러오기/ }).click();
   await expect(card.getByLabel('「TASK-0010 우선순위」 조정 메모')).toHaveValue('');
 });

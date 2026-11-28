@@ -1,11 +1,11 @@
 /**
  * 저장 오류 막대(SYS-02) — 원본 `.errbar` 모양 그대로.
- * 제목·코드·원인/조치·대상 동작·시각을 보이고, 다시 보내도 되는 오류(500·네트워크·응답 없음·503)에만 「다시 시도」를 둔다.
+ * 제목·원인/조치·대상 동작·시각을 보이고(코드·상태 숫자는 화면에 쓰지 않고 콘솔에만 남긴다), 다시 보내도 되는 오류(500·네트워크·응답 없음·503)에만 「다시 시도」를 둔다.
  * 400은 「다시 시도」 없이 고칠 항목을 보인다(UAT-STATE-07).
  */
 import type { ApiError } from '../api/client.ts';
 import { formatDateTime } from '../format.ts';
-import { causeMessage, causeTitle, codeLabel } from './errors.ts';
+import { causeMessage, causeTitle, fieldLabel, reportError } from './errors.ts';
 import { ICON, Icon } from './Icon.tsx';
 
 export interface ErrorBarState {
@@ -29,15 +29,16 @@ export interface ErrorBarState {
 export function ErrorBar({ state, onClose }: { state: ErrorBarState; onClose: () => void }) {
   const { error, target, at, retry, retrying = false } = state;
   const fields = error.kind === 'validation' ? error.fieldErrors : [];
+  reportError(error, target);
   return (
     <div className="errbar" role="alert">
       <Icon d={ICON.warning} />
       <div className="errbar-b">
-        <b>{state.failTitle ?? '저장하지 못했습니다'} — {causeTitle(error)}</b> <span className="mono">{codeLabel(error)}</span>
+        <b>{state.failTitle ?? '저장하지 못했습니다'} — {causeTitle(error)}</b>
         <div>{causeMessage(error)}</div>
         {fields.length > 0 && (
           <ul className="errbar-fields" aria-label="고칠 항목">
-            {fields.map((field) => <li key={`${field.path}:${field.rule}`}><span className="mono">{field.path}</span> — {field.message}</li>)}
+            {fields.map((field) => <li key={`${field.path}:${field.rule}`}>{fieldLabel(field.path)} — {field.message}</li>)}
           </ul>
         )}
         {error.kind === 'rateLimited' && error.retryAfterSec !== null && <div>{error.retryAfterSec}초 뒤에 다시 시도할 수 있습니다.</div>}

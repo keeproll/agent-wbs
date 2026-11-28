@@ -5,7 +5,7 @@
  */
 import { evidenceName } from '../verify/model.ts';
 import { Link } from 'react-router';
-import { apiUrl } from '../../shared/api/client.ts';
+import { FileLink } from '../../shared/ui/FileLink.tsx';
 import { useApiQuery } from '../../shared/api/queries.ts';
 import { formatDateTime } from '../../shared/format.ts';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
@@ -19,6 +19,7 @@ import { ReworkEditor } from './ReworkEditor.tsx';
 import type { ExecData } from './useExecData.ts';
 import { useTaskCommand } from './useTaskCommand.tsx';
 import { SubagentTags } from '../../shared/ui/SubagentTags.tsx';
+import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 
 type TaskRow = NonNullable<ExecData['task']>;
 
@@ -185,7 +186,7 @@ function AttemptCard({ attempt: a, verification: v, evidence, now }: { attempt: 
       </div>
       {a.summary && <p style={{ margin: '4px 0', color: '#3E4651' }}>{a.summary}</p>}
       {a.resumedFrom && <p className="fhint" style={{ margin: '4px 0' }}>중단된 시도를 이어서 재개한 새 시도입니다(같은 단계 · 같은 등급). 중단은 재시도 · 재작업 횟수에 넣지 않습니다.</p>}
-      {a.failure && <div className="banner danger"><div className="banner-b"><b>{a.status === 'interrupted' ? '중단 사유' : '실패 사유'}</b> — {a.failure}</div></div>}
+      {a.failure && <div className="banner danger"><div className="banner-b"><b>{a.status === 'interrupted' ? '중단 사유' : '실패 사유'}</b> — <ExternalRaw inline text={a.failure} /></div></div>}
       {a.changedFiles.length > 0 && (
         <div className="ev"><span className="ev-l">변경 파일</span><ul className="lst mono-list" style={{ margin: 0 }}>{a.changedFiles.map((f) => <li key={f}>{f}</li>)}</ul></div>
       )}
@@ -205,7 +206,7 @@ function AttemptCard({ attempt: a, verification: v, evidence, now }: { attempt: 
               ? <AreaError what="Evidence를" error={evidence.error} retrying={evidence.isFetching} onRetry={() => { void evidence.refetch(); }} />
               : evidence.data === undefined ? <span className="muted">불러오는 중…</span>
               : files.length > 0
-              ? <ul className="lst mono-list" style={{ margin: 0 }}>{files.map((e) => <li key={e.id}>{e.sha256 ? <a href={apiUrl('getEvidenceContent', { params: { id: e.id } })} download>{evidenceName(e)}</a> : evidenceName(e)}</li>)}</ul>
+              ? <ul className="lst mono-list" style={{ margin: 0 }}>{files.map((e) => <li key={e.id}>{e.sha256 ? <FileLink id="getEvidenceContent" args={{ params: { id: e.id } }} fileName={evidenceName(e)} target={`Evidence 원본 내려받기 (${evidenceName(e)})`}>{evidenceName(e)}</FileLink> : evidenceName(e)}</li>)}</ul>
               : <span className="muted">연결된 Evidence 없음</span>}
             {v.defects.length > 0 && (
               <>

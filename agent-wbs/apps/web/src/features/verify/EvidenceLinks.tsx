@@ -18,7 +18,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
-import { apiUrl } from '../../shared/api/client.ts';
+import { FileLink } from '../../shared/ui/FileLink.tsx';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { apiKey } from '../../shared/api/queries.ts';
 import { useEditGuard } from '../../shared/state/useEditGuard.ts';
@@ -26,6 +26,9 @@ import { useSave } from '../../shared/state/useSave.tsx';
 import { useSessionDraft } from '../../shared/state/useSessionDraft.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
 import { evidenceKind, evidenceName, type EvidenceItem } from './model.ts';
+
+/** Evidence 경로 거부(400) 안내 — 이 폼이 받는 값의 규칙(apps/api verify evidence 경로 검사와 같은 뜻) */
+const EVIDENCE_PATH_RULE = '저장소 상대 경로나 HTTP(S) 링크를 입력하세요.';
 import { ApiError } from '../../shared/api/client.ts';
 
 type TaskDetail = ResponseOf<'getTask'>;
@@ -96,9 +99,8 @@ export function EvidenceLinks({ task, verificationId, evidence }: { task: TaskDe
       try {
         return await client.call('addVerificationEvidence', { params: { id: verificationId }, body: payload, idempotencyKey });
       } catch (error) {
-        // 서버 거부 사유(빈 경로·형식·중복)는 입력 칸 아래에 그대로 보인다.
-        const reasons = error instanceof ApiError ? (error.body?.error.details as { reasons?: unknown } | undefined)?.reasons : undefined;
-        if (error instanceof ApiError && error.kind === 'validation') setAddProblem(Array.isArray(reasons) && reasons.length ? reasons.map(String).join(' ') : error.message);
+        // 서버 거부(400)는 이 폼의 클라이언트 문구로 보인다. details.reasons(서버 자유 글)는 쓰지 않는다(error-copy).
+        if (error instanceof ApiError && error.kind === 'validation') setAddProblem(EVIDENCE_PATH_RULE);
         throw error;
       }
     },
@@ -158,7 +160,7 @@ export function EvidenceLinks({ task, verificationId, evidence }: { task: TaskDe
         <div key={e.id} className="evrow">
           <span className="tag">{evidenceKind(e)}</span>
           <span className="mono evp">{evidenceName(e)}</span>
-          {e.sha256 && <a className="btn ghost sm" href={apiUrl('getEvidenceContent', { params: { id: e.id } })} download>원본 내려받기</a>}
+          {e.sha256 && <FileLink className="btn ghost sm" id="getEvidenceContent" args={{ params: { id: e.id } }} fileName={evidenceName(e)} target={`Evidence 원본 내려받기 (${evidenceName(e)})`}>원본 내려받기</FileLink>}
           <span className="sp" />
           {items.length > 0 && <span className="muted">체크리스트</span>}
           {items.length > 0 && (

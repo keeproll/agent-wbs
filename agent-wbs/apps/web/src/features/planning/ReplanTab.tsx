@@ -16,7 +16,7 @@ import { useRefreshError } from '../../shared/layout/MenuScreen.tsx';
 import { useSave } from '../../shared/state/useSave.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
 import { AreaLoading } from '../../shared/ui/loading.tsx';
-import { causeMessage, codeLabel } from '../../shared/ui/errors.ts';
+import { loadFailMessage, reportError } from '../../shared/ui/errors.ts';
 import type { TaskInfo } from '../change/model.ts';
 import { PAGE_LIMIT } from '../change/find.ts';
 import { replanRows } from './model.ts';
@@ -45,11 +45,13 @@ export function ReplanTab({ tasks }: { tasks: ReadonlyMap<string, TaskInfo> | nu
   });
 
   const rows = replanRows(replans.data?.items ?? []);
+  if (schedule.isError) reportError(schedule.error, '현재 일정 불러오기');
+  if (replans.isError) reportError(replans.error, '재조정 이력 불러오기');
   const sp = schedule.data?.project;
   const auto = policy.data ? Boolean((policy.data as { autoReplan?: boolean }).autoReplan) : null;
   const summary = sp
     ? `현재 기준 v${String(sp.baselineVersion)} · 완료 예상 ${md(sp.end)} (범위 ${md(sp.lo)} ~ ${md(sp.hi)}) · 기준 대비 ${sp.slipDays > 0 ? '+' : ''}${String(sp.slipDays)}일 · 최초 기준 v1 ${md(sp.firstBaselineEnd)} · 재조정 ${String(rows.length)}회`
-    : schedule.isError ? `현재 일정을 불러오지 못했습니다 (${codeLabel(schedule.error)}).` : '현재 일정 불러오는 중…';
+    : schedule.isError ? `현재 일정을 불러오지 못했습니다. ${loadFailMessage(schedule.error)}` : '현재 일정 불러오는 중…';
 
   return (
     <>
@@ -68,7 +70,7 @@ export function ReplanTab({ tasks }: { tasks: ReadonlyMap<string, TaskInfo> | nu
         // 첫 조회 실패: 로딩으로 남기지 않고 원인과 「다시 시도」를 보인다(독립 리뷰 ca3902d #5). 모양은 공통 오류 카드(.load-err).
         <section className="card load-err rpc" aria-labelledby="rp-err-t">
           <h2 id="rp-err-t" className="load-err-t">재조정 이력을 불러오지 못했습니다</h2>
-          <p>{causeMessage(replans.error, false)} ({codeLabel(replans.error)})</p>
+          <p>{loadFailMessage(replans.error)}</p>
           <div className="form-acts" style={{ justifyContent: 'flex-start' }}>
             <BusyButton busy={replans.isFetching} busyLabel="다시 불러오는 중…" onClick={() => { void replans.refetch(); }}>다시 시도</BusyButton>
           </div>

@@ -50,7 +50,7 @@ test('UAT-AUTH-01 실제 날짜 PIN: 보호 주소 → 로그인 → 같은 주�
   const pin = todayPin();
   await fillPin(page, `${pin.slice(0, 5)}${String((Number(pin[5]) + 4) % 10)}`);
   await page.getByRole('button', { name: '로그인' }).click();
-  await expect(page.getByRole('alert')).toContainText('401 LOGIN_FAILED');
+  await expect(page.getByRole('alert')).toContainText('로그인하지 못했습니다');
   await expect(page.getByRole('textbox', { name: 'PIN 1번째 숫자', exact: true })).toBeFocused();
   await page.keyboard.type(pin);
   await page.getByRole('button', { name: '로그인' }).click();
@@ -64,7 +64,7 @@ test('UAT-AUTH-01 실제 날짜 PIN: 보호 주소 → 로그인 → 같은 주�
   expect(await page.evaluate(() => fetch('/api/session').then((r) => r.status))).toBe(401);
 });
 
-test('UAT-AUTH-03 실제 틀린 PIN 반복: LOGIN_FAILED 안내 뒤 429 횟수 제한, 보호 데이터 없음', async ({ page }) => {
+test('UAT-AUTH-03 실제 틀린 PIN 반복: 로그인 실패 안내 뒤 횟수 제한, 보호 데이터 없음', async ({ page }) => {
   const protectedCalls: string[] = [];
   page.on('request', (r) => { if (/\/api\/(project|runner-state|dashboard)/.test(r.url())) protectedCalls.push(r.url()); });
   await page.goto('/dashboard');
@@ -76,8 +76,8 @@ test('UAT-AUTH-03 실제 틀린 PIN 반복: LOGIN_FAILED 안내 뒤 429 횟수 �
       page.waitForResponse((r) => r.url().endsWith('/api/auth/session') && r.request().method() === 'POST'),
       page.getByRole('button', { name: '로그인', exact: true }).click(),
     ]);
-    await expect(alert).toContainText(/LOGIN_FAILED|RATE_LIMITED/);
-    limited = (await alert.textContent())?.includes('429 RATE_LIMITED') ?? false;
+    await expect(alert).toContainText(/로그인하지 못했습니다|로그인 시도가 너무 많습니다/);
+    limited = (await alert.textContent())?.includes('로그인 시도가 너무 많습니다') ?? false;
     if (!limited) await expect(alert).toContainText('로그인하지 못했습니다. 서버 시간대의 오늘 날짜 PIN을 확인한 뒤 다시 입력하세요.');
   }
   expect(limited).toBe(true);

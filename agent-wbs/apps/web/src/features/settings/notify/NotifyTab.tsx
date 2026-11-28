@@ -8,7 +8,8 @@ import { formatDateTime } from '../../../shared/format.ts';
 import { TableScroll } from '../../../shared/ui/TableScroll.tsx';
 import { CardHead, QueryGate, Row, useSettingQuery } from '../ui.tsx';
 import { useSettingForm } from '../useSettingForm.tsx';
-import { Connection } from './Connection.tsx';
+import { Connection, ERRORS } from './Connection.tsx';
+import { lookup } from '../../../shared/ui/errors.ts';
 import './notify.css';
 
 const EVENTS = {
@@ -23,6 +24,18 @@ type Event = keyof typeof EVENTS;
 const keys = Object.keys(EVENTS) as Event[];
 /** 전송 이력의 이벤트 이름. serviceDown은 규칙이 없고(늘 보냄) 이력에만 보인다(M7-03 결정 11, M6·M7 통합). */
 const LOG_EVENTS: Record<Event | 'serviceDown', string> = { ...Object.fromEntries(keys.map(key => [key, EVENTS[key][0]])) as Record<Event, string>, serviceDown: '서비스 없음' };
+/**
+ * 전송 이력의 오류 문구. 서버는 `<코드>:<문구>`로 저장한다(apps/api notify/worker.ts). 화면 문구는 **코드만** 보고
+ * 클라이언트 표(Connection ERRORS)에서 만든다 — 서버 문구는 쓰지 않는다(error-copy, Codex 재리뷰 2).
+ * 「중복 도착 가능」은 서버가 정해진 표시로 붙이는 값이라 같은 뜻의 우리 문구로 바꾼다. 모르는 코드는 「전송 실패」.
+ */
+export function deliveryError(text: string): string {
+  const code = /^([a-z_]+):/.exec(text)?.[1];
+  const base = (code ? lookup(ERRORS, code) : undefined) ?? (text === '중복 도착 가능' ? '' : '전송 실패');
+  const dup = text.includes('중복 도착 가능') ? '중복 도착 가능 — 같은 메시지가 두 번 도착했을 수 있습니다' : '';
+  return [base, dup].filter(Boolean).join(' · ');
+}
+
 const STATES = { queued: '대기', sending: '대기', accepted: '전송 요청 수락', retry_wait: '재시도 대기', failed: '실패', unknown: '실패 — 수락 여부 불명' };
 
 export function NotifyTab({ projectId, projectName }: { projectId: string | null; projectName: string }) {
@@ -89,7 +102,7 @@ function History({ projectId }: { projectId: string }) {
   const row = (log: ResponseOf<'listNotifyLog'>['items'][number]) => <tr key={log.id}>
     <td className="mono">{formatDateTime(log.at)}</td><td>{log.projectName}</td><td><button type="button" className="btn ghost sm" onClick={() => { setSelected(log.id); }}>{log.target}</button></td>
     <td>{log.event ? LOG_EVENTS[log.event] : '테스트'}</td><td>{log.targetName} ({log.chatId})</td>
-    <td><span className={log.state === 'accepted' ? 'vf v-pass' : ['failed', 'unknown'].includes(log.state) ? 'vf v-fail' : 'vf v-blk'}>{STATES[log.state]}</span>{log.duplicates > 0 && <div className="tid">중복 생략 {log.duplicates}회</div>}</td><td>{log.attempts}</td><td>{log.error ?? '—'}</td><td>{log.kind === 'biz' ? '업무' : '테스트'}</td>
+    <td><span className={log.state === 'accepted' ? 'vf v-pass' : ['failed', 'unknown'].includes(log.state) ? 'vf v-fail' : 'vf v-blk'}>{STATES[log.state]}</span>{log.duplicates > 0 && <div className="tid">중복 생략 {log.duplicates}회</div>}</td><td>{log.attempts}</td><td>{log.error ? deliveryError(log.error) : '—'}</td><td>{log.kind === 'biz' ? '업무' : '테스트'}</td>
   </tr>;
   return <section className="card" aria-labelledby="tg-history"><CardHead id="tg-history" title="전송 이력"><div className="seg" role="group" aria-label="이력 구분">{([undefined, 'biz', 'test'] as const).map((value, index) => <button key={index} type="button" aria-pressed={kind === value} onClick={() => { setKind(value); setCursor(undefined); setSelected(null); }}>{['전체', '업무', '테스트'][index]}</button>)}</div></CardHead>
     <QueryGate query={query} label="전송 이력" />

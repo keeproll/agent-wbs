@@ -23,6 +23,7 @@ import { deliveryView, type ExecAttempt, type ExecMessage } from './model.ts';
 import { AreaError } from './AreaError.tsx';
 import { latestMessage, sendMessage, type CreatedMessage } from './sendMessage.ts';
 import type { ExecData } from './useExecData.ts';
+import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 
 export interface MessagesProps {
   taskKey: string;
@@ -123,7 +124,7 @@ function MessageItem({ m, from, to, attemptKey }: { m: ExecMessage; from: string
       </div>
       <p className="msg-sm">{m.body.split('\n').slice(0, 3).join(' ')}</p>
       {m.delivery === 'Failed' && (
-        <div className="banner danger"><div className="banner-b"><b>전달 실패</b> — {m.failReason ?? '원인 미보고'}</div>
+        <div className="banner danger"><div className="banner-b"><b>전달 실패</b> — {m.failReason ? <ExternalRaw inline text={m.failReason} /> : '원인 미보고'}</div>
           <BusyButton small variant="default" busy={busy && action === 'resend'} busyLabel="재전송 중…" onClick={() => { doIt('resend'); }}>재전송</BusyButton>
         </div>
       )}

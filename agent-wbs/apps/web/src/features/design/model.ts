@@ -201,9 +201,16 @@ export function fileRows(files: readonly FileItem[], drifts: readonly DriftItem[
     return { path: f.path, kind: f.kind, format: f.format, commit, stL, stC, unchecked };
   });
 }
-export function parseErrors(files: readonly FileItem[]) {
-  return files.filter((f) => f.status === 'error').map((f) =>
-    `${f.path} — ${f.error ?? '읽기 실패'} · ${f.sourceCommit ? `마지막 성공 버전(${short(f.sourceCommit)})으로 표시합니다.` : '성공한 버전이 없어 항목을 표시하지 않습니다.'}`);
+/**
+ * 계약 파일 읽기 실패(원본 P L1488). text는 우리 문구, raw는 Runner가 보고한 원문(화면에서는 ExternalRaw로 따로·비밀 가림 뒤).
+ * 원문을 우리 문장에 섞지 않는다(error-copy, Codex 재리뷰 2).
+ */
+export function parseErrors(files: readonly FileItem[]): { key: string; text: string; raw: string | null }[] {
+  return files.filter((f) => f.status === 'error').map((f) => ({
+    key: f.path,
+    text: `${f.path} — 파일을 읽지 못했습니다. ${f.sourceCommit ? `마지막 성공 버전(${short(f.sourceCommit)})으로 표시합니다.` : '성공한 버전이 없어 항목을 표시하지 않습니다.'}`,
+    raw: f.error ?? null,
+  }));
 }
 
 /* ---- 인터페이스·데이터 목록 ---- */

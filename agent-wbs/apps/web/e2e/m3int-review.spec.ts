@@ -90,7 +90,7 @@ test('지적 4: CP 제외 충돌의 「다시 적용」에서 그 항목이 이�
   api.on(`POST /api/proposals/${CP2.id}/exclude`, (route) => json(route, 409, errorBody('VERSION_CONFLICT', { message: '다른 곳에서 먼저 바뀌었습니다.', details: { changes: [] } })));
   await page.getByRole('region', { name: '변경 전 / 후 비교' }).getByRole('button', { name: /제외/ }).nth(1).click();
   const modal = page.getByRole('alertdialog');
-  await expect(modal).toContainText('VERSION_CONFLICT');
+  await expect(modal).toContainText('다른 변경이 먼저 저장되었습니다');
   await modal.getByRole('button', { name: /다시 적용/ }).click();
   await expect(modal).toContainText('제외하려던 항목이 최신 변경 제안에 없습니다');
   expect(api.requests(`POST /api/proposals/${CP2.id}/exclude`)).toHaveLength(1);

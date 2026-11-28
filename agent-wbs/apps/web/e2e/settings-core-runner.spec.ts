@@ -29,8 +29,9 @@ test('UAT-RUNNER-UI a: 헤더·설정 연결 상태와 준비 상태 결과·조
   await expect(conn.getByText('60초 — 3회 미수신 시 오프라인 처리')).toBeVisible();
   const ready = page.getByRole('region', { name: 'Runner 준비 상태' });
   await expect(ready.getByText('문제 1건 — 해당 Agent의 실행이 멈춰 있습니다')).toBeVisible();
-  await expect(ready.getByText('PostgreSQL이 실행 중인지 확인하세요.')).toBeVisible();
-  await expect(ready.getByText('만료 전에 `codex login`을 다시 실행하세요.')).toBeVisible();
+  // warn·fail은 Runner 원문 대신 key별 문구 표(error-copy, Codex 3차 리뷰 2)
+  await expect(ready.getByText('DB 컨테이너가 떠 있는지 확인하세요.')).toBeVisible();
+  await expect(ready.getByText('Runner PC에서 `codex login status`로 확인하세요.')).toBeVisible();
   // 배지 = 정상이 아닌 준비 항목 2(warn 1 + fail 1) + GitHub 문제 0
   await expect(page.locator('a.tab.on .tab-c')).toHaveText('2');
   await expect(page.locator('a.tab.on .tab-c')).toHaveClass(/alert/);
@@ -147,7 +148,8 @@ test('UAT-GITHUB-UI b: 연결 확인 요청과 미확인 권한 경고', async (
   await page.goto('/settings/runner');
   const card = page.getByRole('region', { name: 'GitHub 연결' });
   await expect(card.locator('.gtr').filter({ hasText: 'Pull requests' }).getByText('미확인')).toBeVisible();
-  await expect(card.getByText('Pull requests 쓰기 권한은 첫 PR 생성 때 확인됩니다.')).toBeVisible();
+  await expect(card.getByText('GitHub 연결 상태를 다시 확인해야 합니다. 「연결 확인」을 누르세요.')).toBeVisible();
+  await expect(card).not.toContainText('첫 PR 생성 때');
   await card.getByRole('button', { name: '연결 확인' }).click();
   await expect(page.getByText('연결 확인을 요청했습니다 — Runner가 확인해 보고하면 결과가 바뀝니다.')).toBeVisible();
   expect(checks).toBe(1);

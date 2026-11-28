@@ -96,7 +96,7 @@ test('UAT-VERIFY-01 a: 필터 밖 선택은 「목록 밖」이고 이전·다�
   await expect(detail.getByRole('button', { name: '↑ 이전' })).toBeDisabled();
   await expect(detail.getByRole('button', { name: '↓ 다음' })).toBeDisabled();
   await page.goto('/verify?sel=nope');
-  await expect(page.getByRole('alert')).toContainText('검증 결과를 찾을 수 없습니다 (404)');
+  await expect(page.getByRole('alert')).toContainText('검증 결과를 찾을 수 없습니다');
   await page.getByRole('button', { name: '목록으로' }).click();
   await expect(page).toHaveURL('/verify');
 });

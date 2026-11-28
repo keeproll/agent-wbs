@@ -129,11 +129,40 @@ scripts/                   원본 CSS 옮기기·Playwright 실행·실제 API E
   - 2%까지 허용하는 이유: 원본 skeleton은 반짝임 애니메이션 도중 찍혀 회색 농도가 조금 다를 수 있다.
 - **예외(기록만 하고 실패시키지 않음)**: 제품 결정으로 글자가 달라진 영역이다.
   - 헤더 오른쪽: 「Prototype · Mock 데이터」·MOCK 표시 없음, 로그아웃 버튼 추가.
-  - 불러오기 실패 카드: 원본 「503 SERVICE_UNAVAILABLE · 10초 초과」 대신 계약 코드 「503 UNAVAILABLE」.
-  - 오류 막대: 원본 「500 INTERNAL_ERROR」 대신 계약 코드 「500 INTERNAL」.
+  - 불러오기 실패 카드: 원본 「(503 SERVICE_UNAVAILABLE · 10초 초과)」 코드 표시를 뺐다(owner 2026-11-28, §6).
+  - 오류 막대: 원본 「500 INTERNAL_ERROR」 코드 표시를 뺐다(§6). 제목·원인·조치 문장은 원본과 같다.
+  - 충돌 창: 머리글 오른쪽 「409 VERSION_CONFLICT」 표시를 뺐다(§6).
   - 충돌 창: 원본은 마지막 이력 한 줄, 제품은 서버가 준 같은 대상의 변경 목록(MM-20). 폭 620px은 검사한다.
   - 안내(toast): 문구 길이가 달라 폭이 다르다. 오른쪽·아래 24px 위치는 검사한다.
 - 휴대폰(390px) 원본 사진은 viewport meta가 없어 980px로 그려진 것이라 비교하지 않는다(design-tokens.md 「좁은 폭」).
+
+## 6. 오류 문구 — 코드값은 화면에 쓰지 않는다
+
+owner 지시(2026-11-28): 「완성된 화면에서 404 PROJECT_NOT_FOUND 같은 코드값을 그대로 보여주지 않기」.
+
+- 오류 문구는 `src/shared/ui/errors.ts`의 표(`ERROR_COPY`) 한 곳에서 온다. 코드마다 「무엇이 안 됐는지 + 할 수 있는 일」이다. 표에 없는 코드는 오류 갈래(kind)별 일반 문구.
+- HTTP 상태 숫자·내부 코드는 화면에 없다. 개발자용으로 브라우저 콘솔에 `[Agent WBS] <대상> 실패 {status, code, requestId}`로 남는다(`reportError`).
+- **서버가 보낸 자유 글(message·fix·errors[].message·details.reasons·결과의 error 원문)은 화면에 쓰지 않는다.** 화면 문장은 클라이언트 표에서만 나온다(Codex 재리뷰 2: 글자 패턴 거르기는 소문자·숫자·문장부호로 우회돼 구조로 바꿨다).
+  - 400·409의 이유는 구조화 값으로 만든다: 입력 칸은 path·rule(`fieldText`), 그 밖은 details의 키 목록(예: `DECISIONS_PENDING`의 `pending: ['TD-06']` → 「정하지 않은 결정이 있습니다: TD-06」, `reasonOf`). 구조화 값이 없으면 코드별 일반 문구.
+  - 화면 코드가 직접 만든 이유(`staleTargetError` → `ApiError.localReason`)는 서버 글이 아니라 보인다.
+  - 200 응답 안의 실패 결과(저장소 확인·파이프라인 해석 등)도 `RESULT_COPY` 문구만. 저장소 확인은 구조 값(structure)으로 「필수 구조 없음」과 「접근 실패」를 가른다.
+  - 외부 시스템 결과 문구는 원본에 자리가 있는 화면에서만 `shared/ui/ExternalRaw.tsx`로 따로 보인다(「외부 응답 원문」 줄, 비밀 가림 뒤): SMTP 연결 오류·발송 기록 오류·초기 분석/차이 분석 실패·계약 파일 읽기 실패·실행 실패 사유·메시지 전달 실패. 원본에 자리가 없는 파이프라인 해석 오류·저장소 확인 원문·GitHub warning은 보이지 않고 콘솔에만.
+  - Telegram 전송 이력 오류는 저장된 코드 머리(`rate_limited:`)만 보고 연결 화면의 문구 표로 바꾼다.
+  - 서버 파일 링크(Evidence 원본·데이터 내보내기)는 `shared/ui/FileLink.tsx`로만 만든다. 실패하면 오류 JSON 화면 대신 오류 막대.
+  - 모르는 원인은 단정하지 않는다(예: PDF 실패를 시간 초과라고 쓰지 않는다).
+  - 서버 문자열로 표를 찾을 때는 `lookup()`(자기 키만)을 쓴다. `__proto__`·`constructor` 같은 값이 와도 일반 안내가 나온다(Codex 3차).
+  - 오류 막대 「고칠 항목」은 서버 path 대신 알려진 칸 이름(`fieldLabel`, 나머지 「입력 항목」), 순환 경로는 `TASK-n` 모양 키만(`taskKeysOf`).
+  - `ExternalRaw`는 컴포넌트 안에서 항상 `maskSecrets`를 거친다. 규칙은 서버 `redactText`와 같고 시험이 같은 입력으로 대조한다.
+  - 상태 설명 칸 판단(Codex 3차 2): **Runner 준비 점검**은 warn·fail detail에 명령 stderr·예외 원문(ENOENT 등)이 붙으므로 key별 문구 표(`readinessText`)로 바꿨다. ok의 버전·로그인 상태와 고정 문장만 만드는 경고(disk 여유, paid_calls)는 그대로. **정합성 점검 detail·CI 다시 실행 불가/자동 재통합 사유**는 서버가 Task 키·개수·고정 문장으로만 만들고 예외 원문·HTTP 상태를 붙이는 경로가 없음을 생성 코드에서 확인(apps/api changes/integrity.ts, ci/decisions.ts, execution/gate.ts)해 그대로 둔다. 이 칸에 원문을 붙이는 서버 변경이 생기면 같은 원칙(구조화 값 → 표)으로 바꾼다.
+- 「을(를)」 대신 받침에 맞는 조사를 붙인다(`withObject`).
+- 시험: `W e2e -- error-copy`(대표 코드 주입 후 화면 글자 검사), `W --filter @awbs/web e2e:api-empty`(빈 DB 첫 화면에 오류 0개, 실제 API).
+
+### 6-1. 프로젝트 등록 전 첫 화면
+
+등록 전에는 프로젝트 · 설정 메뉴만 열린다. 이때 화면이 보내는 요청은 모두 200이어야 한다(`e2e/api-empty.spec.ts`가 메뉴 12개·설정 6탭을 돈다).
+
+- `GET /api/schedule`(설정 「가용 용량 — 관측값」): 서버가 404를 주던 것을 고쳤다. 계약(getSchedule)에 404가 없으므로 등록 전에는 Task 없는 일정과 실제 Runner 관측값(가동률·작업 불가일)을 준다.
+- GitHub 연결: 한 번도 확인하지 않은 상태(`unchecked`)는 실패가 아니므로 「확인 전」 표시와 할 일 안내(정보)로 보인다.
 
 ## 용어집
 

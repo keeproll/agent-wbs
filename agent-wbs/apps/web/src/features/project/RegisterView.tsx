@@ -7,7 +7,7 @@
  * - 등록 요청은 useSave(멱등 키·성공 비교), 입력은 편집 보호·세션 초안으로 지킨다.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
 import type { ApiError } from '../../shared/api/client.ts';
@@ -22,6 +22,7 @@ import { formatDateTime } from '../../shared/format.ts';
 import { CleanupBanner, ResetHistory } from './ResetHistory.tsx';
 import { useGithubSettings, type GithubSettingsView } from './github.ts';
 import { LEVELS, REPO_LAYOUT, SAMPLE, shortSha, type Level, type ProjectState } from './labels.ts';
+import { reportResult, RESULT_COPY } from '../../shared/ui/errors.ts';
 
 interface TechRow { key: string; name: string; level: Level; cond: string }
 export interface RegisterForm { name: string; url: string; target: string; instr: string; tech: TechRow[] }
@@ -65,7 +66,8 @@ function githubLine(gh: GithubSettingsView | undefined, failed: boolean): { ok: 
   if (!connected) return { ok: false, text: 'GitHub 인증 없음 — 설정에서 연결하세요', missing };
   const who = gh.mode === 'gh' ? `gh 로그인 · ${gh.account ?? ''}` : `토큰${gh.expiresAt ? ` · 만료 ${formatDateTime(gh.expiresAt).slice(0, 10)}` : ''}`;
   if (missing.length) return { ok: false, text: `GitHub 인증: ${who} — 권한 부족: ${missing.join(', ')}`, missing };
-  return { ok: true, text: `GitHub 인증: ${who}${gh.warning ? ` — ${gh.warning}` : ''}`, missing };
+  // warning은 서버·Runner의 자유 글이라 화면에 쓰지 않고 있다는 사실만 표 문구로 알린다(error-copy).
+  return { ok: true, text: `GitHub 인증: ${who}${gh.warning ? ` — ${RESULT_COPY.githubWarning}` : ''}`, missing };
 }
 
 export function RegisterView({ project }: { project: ProjectState }) {
@@ -90,6 +92,10 @@ export function RegisterView({ project }: { project: ProjectState }) {
   const result = checkId !== null ? check.data : undefined;
   const finished = !!result && FINISHED.includes(result.status);
   const waiting = checkId !== null && !finished;
+  // Runner가 보고한 실패 원문(GitHub 응답 등)은 화면에 쓰지 않는다. 구조화 값(structure)으로 구조 문제인지만 가른다(error-copy).
+  const structureMissing = !!result?.structure && Object.entries(result.structure).some(([k, v]) => (k === 'uiuxFiles' ? v === 0 : k === 'docs' ? Array.isArray(v) && v.length === 0 : v === false));
+  const repoProblem = structureMissing ? RESULT_COPY.repoStructure : RESULT_COPY.repoCheck;
+  useEffect(() => { if (result && finished && result.status !== 'done') reportResult('저장소 접근 확인', result.error); }, [result, finished]);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(EMPTY);
   useEditGuard(dirty);
@@ -159,7 +165,7 @@ export function RegisterView({ project }: { project: ProjectState }) {
     const e = !name ? '프로젝트 이름을 입력하세요.'
       : checkId === null ? '먼저 「저장소 접근 확인」을 실행하세요.'
         : !finished ? '저장소 접근 확인이 아직 끝나지 않았습니다. Runner 결과를 기다리세요.'
-          : result.status !== 'done' ? `저장소 확인에 실패했습니다 — ${result.error ?? ''}`
+          : result.status !== 'done' ? `저장소 확인에 실패했습니다 — ${repoProblem}`
             : gh.missing.length ? `필수 GitHub 권한이 없어 등록할 수 없습니다 — ${gh.missing.join(', ')}`
               : form.target && !/^\d{4}-\d{2}-\d{2}$/.test(form.target) ? '목표일은 YYYY-MM-DD 형식입니다.'
                 : condMissing ? '조건부 선호에는 조건 문장을 함께 적어야 합니다.' : '';
@@ -187,7 +193,7 @@ export function RegisterView({ project }: { project: ProjectState }) {
               {checkId !== null && (
                 <span className="ckl" data-testid="check-line">
                   {result && finished
-                    ? <><span className={result.status === 'done' ? 'sc sc-ok' : 'sc sc-bad'}>{result.status === 'done' ? '접근 확인' : '실패'}</span> {result.status === 'done' ? `${result.private ? 'private' : 'public'} · main @ ${shortSha(result.commit)}` : result.error}</>
+                    ? <><span className={result.status === 'done' ? 'sc sc-ok' : 'sc sc-bad'}>{result.status === 'done' ? '접근 확인' : '실패'}</span> {result.status === 'done' ? `${result.private ? 'private' : 'public'} · main @ ${shortSha(result.commit)}` : repoProblem}</>
                     : <><span className="sc sc-warn">확인 중</span> {online === false ? 'Runner 연결 대기 — Runner가 연결되면 확인합니다' : 'Runner가 저장소를 확인하고 있습니다'}</>}
                 </span>
               )}

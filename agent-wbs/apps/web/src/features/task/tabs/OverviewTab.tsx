@@ -336,7 +336,7 @@ function GradeSection({ task: t, attempts }: { task: TaskDetailData; attempts: A
               <div className="form" style={{ marginTop: 8 }}>
                 <div className="frow"><span className="flabel">모델</span><div className="fctl"><div className="seg" role="group" aria-label={`${ROLE_LABEL[role]} 모델`}>{mOpts.map((o) => <button type="button" key={o.id} aria-pressed={ed.model === o.id} onClick={() => { setEdit({ ...ed, model: o.id }); }}>{o.l}</button>)}</div></div></div>
                 <div className="frow"><span className="flabel">Effort</span><div className="fctl"><div className="seg" role="group" aria-label={`${ROLE_LABEL[role]} Effort`}>{eOpts.map((k) => <button type="button" key={k} aria-pressed={ed.effort === k} onClick={() => { setEdit({ ...ed, effort: k }); }}>{EFF[k]?.l ?? k}</button>)}</div></div></div>
-                {serverMissing && <div className="banner info" role="note"><div className="banner-b">등급 변경 · 고정은 서버 기능이 준비되면 사용할 수 있습니다(404 — 서버 후속 작업). 지금 등급은 바뀌지 않았습니다.</div></div>}
+                {serverMissing && <div className="banner info" role="note"><div className="banner-b">등급 변경 · 고정은 서버 기능이 준비되면 사용할 수 있습니다. 지금 등급은 바뀌지 않았습니다.</div></div>}
                 {why.length > 0 && <div className="banner warn" role="note"><div className="banner-b">최저선 미달 ({why.join(' · ')}) — 저장하면 팀장 예외로 고정되고 이력에 남습니다.</div></div>}
                 <div className="form-acts">
                   <span className="muted" style={{ marginRight: 'auto' }}>저장하면 팀장 고정 — Planning Agent가 바꾸지 않습니다. Effort가 바뀌면 작업량을 재추정합니다.</span>

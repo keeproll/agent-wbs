@@ -86,7 +86,7 @@ test('UAT-VERIFY-02: 저장 실패(500)면 연결 변경을 남기고 이동 전
   const { api } = await open(page, '/verify?sel=v-0007-1');
   api.on('PATCH /api/tasks/TASK-0007/checklist/CL-0007-2', (route) => json(route, 500, errorBody('INTERNAL')));
   await page.locator('.evrow').filter({ hasText: '로그' }).getByRole('button', { name: 'CL-0007-2' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: '500' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: '서버 오류' })).toBeVisible();
   await expect(page.getByText('저장하지 않은 연결 변경')).toBeVisible();
   await page.getByRole('link', { name: '이력' }).first().click();
   await expect(page.getByRole('alertdialog', { name: '편집 내용 버리기' })).toBeVisible();

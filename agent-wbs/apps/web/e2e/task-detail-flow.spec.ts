@@ -22,12 +22,12 @@ test('UAT-APPROVE-01 명세 미완료면 요청 거부(고칠 항목), 채우면
   await expect(bar).toContainText('계획 중');
   await bar.getByRole('button', { name: '착수 승인 요청' }).click();
   const err = page.getByRole('alert');
-  await expect(err).toContainText('400 VALIDATION_FAILED');
+  await expect(err).toContainText('서버 검증 실패');
   const fix = err.getByRole('list', { name: '고칠 항목' });
-  await expect(fix).toContainText('overview.doneCond — 완료 조건이 필요합니다.');
-  await expect(fix).toContainText('ac — Acceptance Criteria가 1개 이상 필요합니다.');
-  await expect(fix).toContainText('checklist — 체크리스트가 1개 이상 필요합니다.');
-  await expect(fix).toContainText('outputs — 필수 산출물이 1개 이상 필요합니다.');
+  await expect(fix).toContainText('완료 조건 — 완료 조건이 필요합니다.');
+  await expect(fix).toContainText('Acceptance Criteria — Acceptance Criteria가 1개 이상 필요합니다.');
+  await expect(fix).toContainText('체크리스트 — 체크리스트가 1개 이상 필요합니다.');
+  await expect(fix).toContainText('산출물 — 필수 산출물이 1개 이상 필요합니다.');
   await expect(page.locator('.summary .st')).toHaveText('계획 중');
 
   Object.assign(s.tasks.get('TASK-0009'), {
@@ -59,7 +59,7 @@ test('UAT-APPROVE-01 반려는 사유와 함께 planning으로, 권한 없는 �
   // 권한 없음
   api.on('POST /api/tasks/TASK-0010/approve', (route) => json(route, 403, errorBody('FORBIDDEN_PRINCIPAL', { message: '이 요청을 보낼 권한이 없습니다.', fix: '팀장 세션으로 다시 로그인하세요.' })));
   await page.locator('.appr-bar').getByRole('button', { name: '승인', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('403 FORBIDDEN_PRINCIPAL');
+  await expect(page.getByRole('alert')).toContainText('권한 없음');
   await expect(page.locator('.summary .st')).toHaveText('승인 대기');
 
   await page.locator('.appr-bar').getByRole('button', { name: '반려' }).click();

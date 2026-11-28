@@ -131,7 +131,7 @@ test('UAT-WIZ-02 Work Package는 서버의 실제 목록만 고르고, 그 사�
   const before = api.calls().filter((c) => c.startsWith(`GET /api/projects/${PROJECT_ID}/tasks`)).length;
   await w.getByRole('button', { name: 'Task 생성', exact: true }).click();
   const bar = page.getByRole('alert').filter({ hasText: 'Task를 생성하지 못했습니다' });
-  await expect(bar).toContainText('WBS_NODE_NOT_FOUND');
+  await expect(bar).toContainText('WBS 항목을 찾을 수 없음');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   // 입력은 남고, 화면 전체 오류 없이 목록을 다시 읽는다. 부분 생성(선행 추가 등)도 없다.
   await expect(wiz(page)).toBeVisible();

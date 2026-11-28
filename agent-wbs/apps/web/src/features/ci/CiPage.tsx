@@ -29,6 +29,7 @@ import { LoadError } from '../../shared/ui/LoadError.tsx';
 import { AreaLoading, PageSkeleton, useDelayedFlag } from '../../shared/ui/loading.tsx';
 import { TableScroll } from '../../shared/ui/TableScroll.tsx';
 import { useTopBar } from '../../shared/ui/feedback.tsx';
+import { loadFailMessage, RESULT_COPY } from '../../shared/ui/errors.ts';
 import {
   autoReintegrateNote, causeRows, detailSteps, formatDuration, mergeLine, retryState, githubLabel, lastDeploy, mainStatus, position, prLabel, queueRows, resultLabel, runDurationMs, runRows, short,
   stageCounts, stageLabel, STAGE_LABEL, STAGES, summaryLine, tabBadges,
@@ -272,13 +273,13 @@ function DetailError({ error, retrying, onRetry, onClose }: { error: ApiError | 
   if (error?.status === 404) {
     return (
       <div className="banner danger" role="alert">
-        <div className="banner-b"><b>실행 기록을 찾을 수 없습니다 (404)</b> — 다른 프로젝트의 기록이거나 잘못된 주소입니다. <button type="button" className="btn sm" onClick={onClose}>목록으로</button></div>
+        <div className="banner-b"><b>실행 기록을 찾을 수 없습니다</b> — 다른 프로젝트의 기록이거나 잘못된 주소입니다. <button type="button" className="btn sm" onClick={onClose}>목록으로</button></div>
       </div>
     );
   }
   return (
     <div className="banner danger" role="alert">
-      <div className="banner-b"><b>실행 상세를 불러오지 못했습니다</b> — {error?.message ?? ''} <BusyButton busy={retrying} busyLabel="다시 시도 중…" variant="default" small onClick={onRetry}>다시 시도</BusyButton></div>
+      <div className="banner-b"><b>실행 상세를 불러오지 못했습니다</b> — {error ? loadFailMessage(error) : '잠시 후 다시 시도하세요.'} <BusyButton busy={retrying} busyLabel="다시 시도 중…" variant="default" small onClick={onRetry}>다시 시도</BusyButton></div>
     </div>
   );
 }
@@ -459,7 +460,7 @@ function PipeTab({ projectId }: { projectId: string }) {
             <ul className="ds-ul">{RULES.map((x) => <li key={x}>{x}</li>)}</ul>
             {pipe.data.status === 'missing' && <p className="empty">저장소 main에 정의 파일이 없습니다. 첫 커밋에서 만들어지며, 그 전에는 단계를 표시할 수 없습니다.</p>}
             {pipe.data.status === 'error' && (
-              <div className="banner danger" role="alert"><div className="banner-b"><b>정의 파일을 해석하지 못했습니다</b> — {pipe.data.error ?? '원인 미보고'}</div></div>
+              <div className="banner danger" role="alert"><div className="banner-b"><b>정의 파일을 해석하지 못했습니다</b> — {RESULT_COPY.pipelineParse}</div></div>
             )}
             {(pipe.data.stages ?? []).map((g) => (
               <div key={g.stage} className="dec-row">
@@ -495,7 +496,8 @@ function PipeTab({ projectId }: { projectId: string }) {
 function serviceLabel(cfg: { path: string; commit: string; status: string; error: string | null } | null): string {
   if (!cfg) return '아직 관측되지 않음 — Runner가 main에서 구성 파일을 읽으면 표시됩니다';
   if (cfg.status === 'missing') return `${cfg.path} 없음 (main @ ${short(cfg.commit)})`;
-  if (cfg.status === 'error') return `${cfg.path} 해석 실패 — ${cfg.error ?? '원인 미보고'}`;
+  // 원본에 해석 오류 원문 자리가 없어 원문은 보이지 않는다(error-copy).
+  if (cfg.status === 'error') return `${cfg.path} 해석 실패 — 파일 형식을 확인하세요`;
   return `docker compose — ${cfg.path}`;
 }
 

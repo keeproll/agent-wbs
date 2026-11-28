@@ -70,7 +70,7 @@ for (const failure of ['500', 'network'] as const) {
     await page.locator('#ov-title').fill('새 제목');
     await page.getByRole('button', { name: '저장', exact: true }).click();
     const bar = page.getByRole('alert');
-    await expect(bar).toContainText(failure === '500' ? '500 INTERNAL' : 'NETWORK_ERROR');
+    await expect(bar).toContainText(failure === '500' ? '서버에서 요청을 처리하지 못했습니다' : 'Agent WBS 서버에 연결할 수 없습니다');
     await expect(bar).toContainText('입력한 내용은 화면에 그대로 남아 있습니다.');
     await expect(bar).toContainText('대상: TASK-0004 개요 저장 · 2026-11-05 20:00');
     await expect(page.locator('#ov-title')).toHaveValue('새 제목');
@@ -93,7 +93,7 @@ test('UAT-STATE-08 같은 Task 두 세션: 낡은 버전 저장은 409, 이 Task
   s.hist.push({ id: 'H-OTHER', at: '2026-11-05 19:59', actor: '팀장(다른 창)', task: 'TASK-0004', kind: '개요 수정', text: '제목 변경', before: 'Drizzle Schema 설계', after: '다른 세션 제목' });
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const modal = page.getByRole('alertdialog');
-  await expect(modal).toContainText('409 VERSION_CONFLICT');
+  await expect(modal).toContainText('다른 변경이 먼저 저장되었습니다');
   await expect(modal).toContainText('다른 세션 제목');
   await expect(modal).toContainText('TASK-0004 제목: 내 제목');
   await expect(modal).not.toContainText('TASK-0007');

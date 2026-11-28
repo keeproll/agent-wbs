@@ -10,7 +10,7 @@ test('UAT-SHELL-05 모르는 주소는 404 화면이고 정상 12개 메뉴에 �
     const topLevel = path.split('/').length === 2;
     await page.goto(path);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('페이지를 찾을 수 없습니다');
-    await expect(page.getByText('(404)')).toBeVisible();
+    await expect(page.getByText('주소를 확인하거나 왼쪽 메뉴에서 화면을 선택하세요.')).toBeVisible();
     await expect(page.getByText(/제작 예정/)).toHaveCount(0);
     await expect(nav(page).getByRole('link')).toHaveCount(12);
     // 메뉴 밖 주소는 어떤 메뉴도 선택 표시하지 않는다(메뉴 아래 주소는 그 메뉴가 선택된 채 404).

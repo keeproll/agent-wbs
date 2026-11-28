@@ -12,7 +12,7 @@ const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),select:no
 
 export interface ModalProps {
   title: ReactNode;
-  /** 제목 오른쪽 작은 글씨(예: `409 VERSION_CONFLICT`) */
+  /** 제목 오른쪽 작은 글씨. 오류 코드·상태 숫자는 넣지 않는다(shared/ui/errors.ts) */
   meta?: ReactNode;
   children: ReactNode;
   footer: ReactNode;

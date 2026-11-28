@@ -23,7 +23,7 @@ export function NotFoundPage() {
   return (
     <Page title="페이지를 찾을 수 없습니다">
       <div className="card">
-        <p style={{ margin: 0 }}>주소를 확인하거나 왼쪽 메뉴에서 화면을 선택하세요. (404)</p>
+        <p style={{ margin: 0 }}>주소를 확인하거나 왼쪽 메뉴에서 화면을 선택하세요.</p>
       </div>
     </Page>
   );

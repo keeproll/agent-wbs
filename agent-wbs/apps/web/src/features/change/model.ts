@@ -6,6 +6,7 @@
  * (shared/README §8). 그래서 읽을 때만 느슨한 모양(LooseOp)으로 본다.
  */
 import type { HoldReason, Impact, Proposal, ProposalOp, DiffEntry } from './types.ts';
+import { lookup } from '../../shared/ui/errors.ts';
 
 export interface TaskInfo { title: string; status: string }
 
@@ -162,15 +163,34 @@ const RULE: Record<string, string> = {
   revert: '규칙 5 revert', contract: '규칙 7 contract', refactor: '규칙 9 refactor',
   ac_meaning: 'AC 의미 ac_meaning', layer_order: '계층 순서 layer_order', test_included: '테스트 포함 test_included',
 };
-const ruleLabel = (rule: string | number) => RULE[String(rule)] ?? String(rule);
+// 모르는 규칙 값은 원문 대신 일반 이름(서버 문자열을 그대로 쓰지 않기, Codex 3차 리뷰 1·4)
+const ruleLabel = (rule: string | number) => lookup(RULE, String(rule)) ?? '판단 규칙';
 
-/** 보류 사유 한 줄. 코드(JUDGEMENT_NOT_MET 등)는 지우지 않고 뜻을 앞에 붙인다. */
+/** 보류 코드별 할 일. 서버 message(자유 글)는 쓰지 않는다(error-copy, Codex 재리뷰 2). */
+const HOLD_TODO: Record<string, string> = {
+  JUDGEMENT_MISSING: 'Planning이 판단을 기록하면 다시 판정합니다.', JUDGEMENT_NOT_MET: '판단이 충족되도록 변경 내용을 고치세요.',
+  ORDER_NOT_PRESERVED: '실행 순서를 지키도록 변경 내용을 고치세요.', ACTIVE_TASK_BLOCKED: '진행 중인 Task를 막지 않도록 변경 내용을 고치세요.',
+};
+/** 보류 사유 한 줄: 코드 → 뜻·할 일(표), 구조화 값(taskKey·rule)만 덧붙인다. 코드와 서버 문장은 화면에 쓰지 않는다. 모르는 코드는 「보류」. */
 export function holdReasonText(reason: Pick<HoldReason, 'message'> & { code: string | number; taskKey?: string; rule?: string | number }): string {
   const code = String(reason.code);
-  const parts = [`${HOLD[code] ?? code}(${code})`];
+  const parts = [lookup(HOLD, code) ?? '보류'];
   if (reason.taskKey) parts.push(reason.taskKey);
   if (reason.rule !== undefined) parts.push(ruleLabel(reason.rule));
-  return `${parts.join(' · ')} — ${reason.message}`;
+  return `${parts.join(' · ')} — ${lookup(HOLD_TODO, code) ?? '변경 제안을 다시 판정하세요.'}`;
+}
+
+/** 미리보기 문제 코드(ProposalIssueCode, packages/shared proposal/types.ts)별 문구 */
+const ISSUE: Record<string, string> = {
+  EMPTY_PROPOSAL: '변경 항목이 없습니다.', VALIDATION_FAILED: '변경 값이 올바르지 않습니다.', TASK_NOT_FOUND: '대상 Task를 찾을 수 없습니다.',
+  WBS_NODE_NOT_FOUND: '대상 WBS 항목을 찾을 수 없습니다.', COMPLETED_TASK: '완료된 Task는 바꿀 수 없습니다.', CANCELLED_TASK: '취소된 Task는 바꿀 수 없습니다.',
+  EXECUTION_HISTORY: '실행 기록이 있는 Task는 이 방식으로 바꿀 수 없습니다.', ACTIVE_TASK_BLOCKED: '진행 중인 Task를 새로 막습니다.',
+  ALREADY_APPLIED: '이미 적용된 변경입니다.', DEPENDENCY_SELF: '자기 자신을 선행으로 둘 수 없습니다.', DEPENDENCY_DUPLICATE: '이미 있는 선행 관계입니다.',
+  DEPENDENCY_CYCLE: '순환 의존성이 생깁니다.', DEPENDENCY_NOT_FOUND: '없는 선행 관계입니다.',
+};
+/** 미리보기 문제 한 줄: 코드 → 표 문구 + 구조화 값(taskKey). 서버 message는 쓰지 않는다. */
+export function issueText(issue: { taskKey?: string | null; code: string | number }): string {
+  return `${issue.taskKey ? `${issue.taskKey} · ` : ''}${lookup(ISSUE, String(issue.code)) ?? '이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.'}`;
 }
 
 export interface JudgementRow { target: string; rule: string; result: string; met: boolean; agreedBy: string; basis: string; judgedAt: string }

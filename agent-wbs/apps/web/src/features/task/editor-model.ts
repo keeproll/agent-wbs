@@ -8,6 +8,7 @@
  * 빈 객체 `{}`는 「섹션 없음」으로 본다(설계 섹션 삭제 API가 없어 제거를 `{}` 저장으로 한다).
  */
 import { COLSETS, DESIGN, SPEC_TBL, toLines, type Block, type DesignKind } from './labels.ts';
+import { withObject } from '../../shared/ui/errors.ts';
 
 export type Row = Record<string, string | boolean>;
 export type BlockValue = Row[] | string[] | string;
@@ -181,7 +182,7 @@ export function validateDraft(d: EditorDraft, ctx: { known: Known; ownApi: { met
 
   if (d.kind === 'ent' && d.sec) {
     for (const fd of DESIGN[d.sec].ent?.fields ?? []) {
-      if (fd.req && !str(d.f[fd.k])) { fieldErr[fd.k] = true; errs.push(`${fd.l}을(를) 입력하세요.`); }
+      if (fd.req && !str(d.f[fd.k])) { fieldErr[fd.k] = true; errs.push(`${withObject(fd.l)} 입력하세요.`); }
     }
   }
   for (const bk of draftBlocks(d)) {
