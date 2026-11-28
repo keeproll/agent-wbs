@@ -8,6 +8,7 @@
 #                                       새 토큰을 먼저 발급·저장하고, 옛 토큰은 그 뒤에 폐기한다
 #   agent-wbs-runner status             서비스 상태·판·runtime 버전·토큰 파일 유무(값은 보지 않음)
 #   sudo agent-wbs-runner verify        releases/<판>·runtime 내용 지문 대조
+#   sudo agent-wbs-runner heartbeat-check [--wait=<초>]   서비스가 켜져 있고 서버 DB에 이 Runner의 최근 heartbeat가 있는지(기본 90초까지 기다림)
 #   sudo agent-wbs-runner legacy-rollback   이행 되돌리기(6.1 「되돌리기」): 옛 사용자 서비스와 옛 http 서버로 돌아간다
 #
 # 비밀 값(Runner 토큰)은 어떤 명령도 화면에 출력하지 않는다. 파일 사이로만 옮긴다.
@@ -211,6 +212,27 @@ cmd_verify() {
   say "지문 대조 통과: $cur, runtime"
 }
 
+# ---------- heartbeat-check(첫 heartbeat 확인, 6.1 10단계) ----------
+# Runner ID는 Runner 데이터 폴더의 상태 파일에서 읽지 않고(잠금), 서버 DB에서 「끝나지 않은 세션 중 최근 heartbeat」를 본다.
+cmd_heartbeat_check() {
+  need_root heartbeat-check
+  local wait=90 arg
+  for arg in "$@"; do case "$arg" in --wait=*) wait="${arg#*=}" ;; *) die "알 수 없는 옵션: $arg" 2 ;; esac; done
+  [[ "$wait" =~ ^[0-9]{1,4}$ ]] || die "--wait 형식: $wait" 2
+  systemctl is-active --quiet "$UNIT" || die "$UNIT 가 켜져 있지 않습니다(sudo systemctl start $UNIT)."
+  [[ -x "$SERVER_BIN" ]] || die "서버 관리 명령이 없습니다: $SERVER_BIN" 2
+  local deadline=$((SECONDS + wait)) n=""
+  while :; do
+    n="$("$SERVER_BIN" compose exec -T postgres psql -X -q -At -U awbs_owner -d awbs -c \
+      "select count(*) from runner_sessions where ended_at is null and last_heartbeat_at > now() - interval '2 minutes'" 2>/dev/null | tail -n1 || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] && { say "heartbeat 확인: 최근 2분 안 heartbeat가 있는 열린 Runner 세션 $n 개"; return 0; }
+    ((SECONDS < deadline)) || break
+    sleep 5
+  done
+  journalctl -u "$UNIT" -n 20 --no-pager 2>/dev/null | sed 's/^/  /' >&2 || true
+  die "최근 heartbeat가 없습니다(${wait}초 기다림). 위 로그(journalctl -u $UNIT)를 보세요."
+}
+
 # ---------- legacy-rollback(6.1 「되돌리기」, T-13) ----------
 # 순서: 새 Runner 멈춤 → 새 서버 멈춤 → 옛 compose up → 복구본 유닛 놓기 → 옛 .env 주소 확인 → 옛 Runner용 새 토큰 → 새 토큰 폐기 → 옛 Runner 시작
 cmd_legacy_rollback() {
@@ -286,9 +308,10 @@ main() {
     enroll) cmd_enroll "$@" ;;
     status) cmd_status ;;
     verify) cmd_verify ;;
+    heartbeat-check) cmd_heartbeat_check "$@" ;;
     legacy-rollback) cmd_legacy_rollback "$@" ;;
     check-runner-env) check_runner_env "${1:?파일}" >/dev/null ;;
-    ''|-h|--help|help) sed -n '2,16p' "$self" | sed 's/^# \{0,1\}//' ;;
+    ''|-h|--help|help) sed -n '2,17p' "$self" | sed 's/^# \{0,1\}//' ;;
     *) die "알 수 없는 명령: $cmd ('agent-wbs-runner help')" 2 ;;
   esac
 }

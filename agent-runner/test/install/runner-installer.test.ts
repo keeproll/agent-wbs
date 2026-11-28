@@ -27,7 +27,7 @@ let port = 0;
 const health: string[] = [];
 
 interface Run { code: number; out: string }
-function sh(cmd: string, args: string[], env: Record<string, string>, opts: { cwd?: string; input?: string } = {}): Promise<Run> {
+function sh(cmd: string, args: string[], env: Record<string, string>, opts: { cwd?: string; input?: string | undefined } = {}): Promise<Run> {
   return new Promise((resolve) => {
     const child = execFile(cmd, args, { env, cwd: opts.cwd, maxBuffer: 32 * 1024 * 1024, timeout: 280_000 }, (error, stdout, stderr) => {
       resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, out: `${stdout}${stderr}` });
@@ -112,6 +112,7 @@ beforeAll(async () => {
     'case "$1" in',
     '  runner-token) [[ -e "$s/issue-fail" ]] && exit 1; [[ -r "$3" ]] || exit 1; cat "$s/token-out" ;;',
     '  revoke-runner) cp "$RUNNER_TOKEN_FILE" "$s/token-at-revoke"; { cat; echo; } >> "$s/revoked"; [[ -e "$s/revoke-fail" ]] && exit 1; exit 0 ;;',
+    '  compose) [[ " $* " == *" psql "* ]] || exit 2; [[ -e "$s/heartbeat" ]] && echo 1 || echo 0 ;;',
     '  *) exit 2 ;;', 'esac', ''].join('\n'));
   await chmod(join(root, 'fake-server/agent-wbs'), 0o755);
   // 가짜 서버의 /health(시험 인증서 web.crt). curl --cacert <시험 CA>로만 붙는다.
@@ -358,6 +359,21 @@ describe('토큰 등록(4.5): 화면 출력 없음, 이미 있으면 유지, 다
     expect(r.code, r.out).toBe(0);
     expect(r.out).not.toContain('OLD-ENV-TOKEN');
     expect((await readFile(join(c.state, 'revoked'), 'utf8')).trim()).toBe('OLD-ENV-TOKEN-0123456789abcdefghijklmn');
+  }, 60_000);
+
+  test('heartbeat-check: 서비스가 켜져 있고 서버 DB에 최근 heartbeat가 있어야 통과', async () => {
+    await mkdir(join(c.state, 'active'), { recursive: true });
+    await rm(join(c.state, 'active/agent-wbs-runner.service'), { force: true });
+    expect((await runnerCmd(c, ['heartbeat-check', '--wait=0'])).code).not.toBe(0);
+    await writeFile(join(c.state, 'active/agent-wbs-runner.service'), '');
+    const none = await runnerCmd(c, ['heartbeat-check', '--wait=0']);
+    expect(none.code, none.out).not.toBe(0);
+    expect(none.out).toContain('최근 heartbeat가 없습니다');
+    await writeFile(join(c.state, 'heartbeat'), '');
+    const ok = await runnerCmd(c, ['heartbeat-check', '--wait=0']);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toContain('heartbeat 확인');
+    await rm(join(c.state, 'active/agent-wbs-runner.service'));
   }, 60_000);
 
   test('Runner 서비스가 켜져 있으면 멈추고 등록한 뒤 다시 켠다', async () => {

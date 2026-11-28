@@ -388,7 +388,7 @@ if ((legacy)); then
     lsrc="$work/legacy-src"; install -d -o "$runner_user" -g "$runner_group" -m 0700 "$lsrc"
     source_of "$legacy_repo" "$legacy_commit" "$lsrc"
     old_node_dir="$(dirname "$(dirname "$legacy_node")")"
-    say "  옛 운영 의존성 설치(옛 node $("$legacy_node" --version), --prod --frozen-lockfile)"
+    say "  옛 운영 의존성 설치(옛 node $(as_runner "$legacy_node" --version), --prod --frozen-lockfile)"
     (cd "$lsrc/agent-runner" && as_runner env "PATH=$old_node_dir/bin:$RUN_PATH" "$RT/pnpm" install --prod --frozen-lockfile --prefer-offline --config.engine-strict=false --reporter=silent) || die "옛 Runner 의존성 설치 실패"
     rm -rf "$L.tmp"; install -d -m 0755 "$L.tmp" "$L.tmp/server"
     cp -a "$lsrc/agent-runner" "$L.tmp/agent-runner"
@@ -400,7 +400,7 @@ if ((legacy)); then
     as_runner git -C "$legacy_repo" show "$legacy_commit:agent-wbs/deploy/compose.prod.yaml" > "$L.tmp/server/compose.prod.yaml" 2>/dev/null || say "  참고: 옛 커밋에 compose.prod.yaml이 없습니다(서버 되돌리기는 손으로)"
     old_deploy_env="$runner_home/.agentwbs/prod/deploy.env"
     printf 'old_commit=%s\nold_repo=%s\nold_node=%s\nold_node_version=%s\nold_env=%s\nold_deploy_env=%s\nold_image_tag=%s\nold_stack=awbs-prod\nold_compose=%s\n' \
-      "$(as_runner git -C "$legacy_repo" rev-parse "$legacy_commit")" "$legacy_repo" "$legacy_node" "$("$legacy_node" --version)" "$legacy_env" \
+      "$(as_runner git -C "$legacy_repo" rev-parse "$legacy_commit")" "$legacy_repo" "$legacy_node" "$(as_runner "$legacy_node" --version)" "$legacy_env" \
       "$old_deploy_env" "$(env_value "$old_deploy_env" AWBS_IMAGE_TAG)" "$legacy_repo/agent-wbs/deploy/compose.prod.yaml" > "$L.tmp/MANIFEST"
     fingerprint "$L.tmp" > "$work/legacy.sha256"; mv "$work/legacy.sha256" "$L.tmp/MANIFEST.sha256"
     chown -R "$OWNER:$OWNER_GROUP" "$L.tmp"; chmod -R go-w,a+rX "$L.tmp"

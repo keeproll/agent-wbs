@@ -1,0 +1,103 @@
+# Runner 시스템 서비스(agent-wbs-runner.service) 설치·운영
+
+- 설계: [설치·TLS 설계](../../docs/ops/install-and-tls-design.md) 2.3·4장·6.1(W3)
+- 이 문서는 W3 구현의 사용법이다. owner 명령서 전체(서버 포함)는 W6에서 새로 쓴다.
+
+## 1. 명령 한눈에
+
+```bash
+# 설치·업그레이드(같은 명령). 저장소 맨 위 폴더에서. 기본은 서버 다음 Runner까지 한 번에 한다.
+sudo bash install.sh --prefix=/opt
+sudo bash install.sh --prefix=/opt --only=runner      # Runner만
+
+# 기동·종료
+sudo systemctl start   agent-wbs-runner.service
+sudo systemctl restart agent-wbs-runner.service
+sudo systemctl stop    agent-wbs-runner.service
+systemctl status agent-wbs-runner.service
+journalctl -u agent-wbs-runner.service -f
+
+# 관리
+sudo /opt/agent-wbs/bin/agent-wbs runner-enroll          # 토큰 등록(이미 있으면 그대로 둠)
+sudo /opt/agent-runner/bin/agent-wbs-runner status       # 상태(토큰 값은 보지 않음)
+sudo /opt/agent-runner/bin/agent-wbs-runner verify       # 설치 파일 지문 대조
+sudo /opt/agent-runner/bin/agent-wbs-runner heartbeat-check   # 서버 DB에 최근 heartbeat가 있는지
+
+# 제거(설정·토큰·옛 Runner 복구본은 남긴다)
+sudo /opt/agent-runner/bin/uninstall.sh
+```
+
+## 2. install.sh가 Runner에 하는 일(순서)
+
+1. 점검(아무것도 바꾸지 않음). 하나라도 실패하면 멈춘다.
+   - prefix(Windows 드라이브 거부), systemd, linger 켜짐
+   - Agent 전용 계정 `awbs-agent`, root 소유 래퍼, 래퍼 `check` = ok. **계정은 만들지 않고 확인만 한다(O-5).** 자세한 확인은 `bash agent-runner/scripts/isolation/check-agent-user.sh`(owner sudo 비밀번호 필요).
+   - 저장소에 커밋하지 않은 변경이 없음(판 이름 = 커밋)
+   - node 공식 배포본: `SHASUMS256.txt`의 값과 설치기에 고정한 sha256이 **둘 다** 맞아야 한다. 인터넷이 없으면 `--node-tarball=… --node-shasums=…`로 같은 공식 파일을 준다.
+   - pnpm 12.16.1: 인터넷이면 npm 공식 저장소에서, 없으면 `--pnpm-tarball=…`(고정 sha512와 대조)
+   - 서버 CA(`/opt/agent-wbs/share/ca.crt` 또는 `--ca-file`)가 CA 인증서인지
+   - 옛 사용자 서비스 `awbs-runner.service`가 있으면 그 저장소·커밋·node·`.env`
+   - 이미 있는 `etc/runner.env`에 둘 수 없는 줄(`NODE_EXTRA_CA_CERTS`·`NODE_TLS_REJECT_UNAUTHORIZED`·`NODE_OPTIONS`·`AWBS_RUNNER_TOKEN`)이 없는지
+2. `runtime/node-v26.13.0-linux-x64/`(root 소유) + `runtime/current` 링크
+3. `releases/<커밋>/`: agent-runner 소스 + 운영 의존성(Runner 계정으로 `pnpm install --prod --frozen-lockfile` 뒤 root 소유로 복사)
+4. `etc/`(없을 때만): `ca.crt`, `install.env`(Runner 계정 이름 등), `runner.env`
+   - `runner.env`의 `AWBS_URL`은 `https://127.0.0.1:<포트>`, `AWBS_CA_FILE`은 `etc/ca.crt`
+   - 옛 `.env`에서는 **비밀이 아닌 줄만** 옮긴다. 옮긴 키와 옮기지 않은 키의 **이름만** 화면에 보인다(값은 안 보임).
+5. 서비스와 같은 계정·같은 PATH로 점검: `node`·`npm`·`npx`·`pnpm`이 runtime 안에서 찾아지는지, Runner 설정 엄격 판정(`scripts/service-check.ts`, W4 `loadConfig`)
+6. 옛 사용자 서비스가 있으면 복구본 `var/legacy/<옛 커밋>/`(옛 코드·의존성·옛 node·서비스 파일·MANIFEST)을 만든다.
+7. 서비스 파일 `/etc/systemd/system/agent-wbs-runner.service` 설치 → `daemon-reload` → `enable`. **시작은 하지 않는다.** 옛 사용자 서비스는 `disable --now`(파일은 지우지 않음).
+8. 토큰 등록(아래 3장). 서버가 꺼져 있으면 건너뛰고 다시 할 명령을 보여 준다.
+
+두 번 실행해도 두 번째는 「바뀐 것 0 개」다. `--dry-run`은 점검과 할 일만 보여 준다.
+이행 때는 `--prepare`(복구본까지 만들고 서비스·옛 서비스·토큰은 그대로) → `--activate`(복구본 점검이 통과해야 전환)를 쓴다.
+
+## 3. Runner 토큰
+
+- 토큰 파일: `/opt/agent-runner/etc/secrets/runner-token`(root 0600). keeproll도 직접 못 읽는다.
+- 서비스가 시작할 때 systemd가 `$CREDENTIALS_DIRECTORY/runner-token`으로 서비스에만 건넨다(`LoadCredential`). 환경 변수로 두지 않는다.
+- `agent-wbs runner-enroll`이 하는 일(같은 PC에 서버가 있을 때)
+  1. Runner 서비스가 켜져 있으면 멈춘다(데이터 폴더 잠금). 끝나면 다시 켠다.
+  2. Runner 계정으로 `runner:public-key` → Runner ID
+  3. 서버에서 발급한 토큰을 **화면이 아닌 임시 파일**로 받아 형식만 확인하고 토큰 파일로 바꾼다.
+  4. 토큰 파일이 이미 있으면 아무것도 하지 않는다.
+- 다시 발급: `runner-enroll --reissue`. **새 토큰 저장이 먼저, 옛 토큰 폐기가 나중**이다. 폐기가 실패해도 새 토큰은 남는다(종료 코드 5, 다시 실행).
+- 이행 때 옛 `.env` 토큰 폐기: `runner-enroll --reissue --revoke-from-env <옛 .env>`
+- 서버가 다른 PC면 자동 등록은 하지 않는다. 서버 쪽에서 발급한 토큰을 위 파일(root 0600)에 둔다.
+
+## 4. 서비스가 시작하기 전에 보는 것(preflight)
+
+`ExecStartPre=/opt/agent-runner/bin/agent-wbs-runner preflight`(Runner 계정으로). 하나라도 틀리면 시작하지 않는다.
+
+- 옛 사용자 서비스 `awbs-runner.service`가 켜져 있으면 거부(두 Runner 동시 실행 금지)
+- 환경에 `NODE_EXTRA_CA_CERTS`·`NODE_TLS_REJECT_UNAUTHORIZED`·`NODE_OPTIONS`·`AWBS_RUNNER_TOKEN`이 있으면 거부. 서비스 파일의 `UnsetEnvironment`가 node보다 먼저 지우고, 여기서 한 번 더 본다.
+- `runner.env`에 위 줄이 있으면 거부
+- `node`·`npm`·`npx`·`pnpm`이 runtime 안의 파일로 찾아지는지, node 26.13 이상, pnpm 12.16.1
+- Runner와 같은 엄격 판정(`scripts/service-check.ts`): https 주소, CA 파일, 토큰 파일. `--development`는 받지 않는다.
+
+## 5. 이행 되돌리기
+
+`sudo /opt/agent-wbs/bin/agent-wbs legacy-rollback`(= `agent-wbs-runner legacy-rollback`). 순서는 설계 6.1 「되돌리기」 그대로다.
+
+1. 새 Runner 서비스 stop·disable(먼저) → 2. 새 서버 서비스 stop·disable → 3. 옛 compose(`var/legacy/<옛 커밋>/server/compose.prod.yaml`)로 up
+4. 복구본 서비스 파일을 사용자 서비스 자리에 놓고 `systemctl --user daemon-reload`
+5. 옛 `.env`의 `AWBS_URL`이 `http://127.0.0.1:5173`인지 확인(바꾸지 않음) → 6. 옛 Runner용 새 토큰을 `.env`에 넣은 뒤 시스템 서비스 토큰 폐기 → 7. 옛 Runner 시작
+
+복구본 지문(MANIFEST.sha256)이 맞지 않거나 옛 이미지가 없으면 **아무것도 멈추지 않고** 거부한다.
+
+## 6. 격리 확인(T-1)과 대안 설계
+
+시스템 서비스(`system.slice`) 안에서 `systemd-run --user --scope`로 Agent를 Runner 계정의 사용자 scope에 넣을 수 있어야 한다. 이것은 sudo가 있어야 확인할 수 있어 owner가 한 번 실행한다.
+
+```bash
+cd /home/keeproll/orca/workspaces/agent-wbs/clam   # 이 판의 저장소(작업 영역) 폴더
+sudo bash agent-runner/deploy/install/t1-system-scope-check.sh --node=/home/keeproll/.nvm/versions/node/v26.13.0/bin/node
+```
+
+마지막 줄이 `T-1 결과: PASS <n> / FAIL 0`이면 통과다. 실패하면 Runner는 Agent 실행을 **거부**한다(설정이 아니라 매번 실제로 시험하기 때문). 그때는 아래 대안으로 바꾼다.
+
+**대안(T-1이 실패할 때): Runner는 사용자 서비스로 두고, 시스템 서비스는 그것을 켜고 끄는 껍데기만 한다**
+
+- Runner 본체: 지금처럼 keeproll의 사용자 서비스(`~/.config/systemd/user/agent-wbs-runner.service`, `user@1000.service` 안). Agent scope를 만드는 쪽과 같은 곳이라 격리 구조는 지금과 똑같다.
+- owner 명령은 그대로: `/etc/systemd/system/agent-wbs-runner.service`가 `Type=oneshot`·`RemainAfterExit=yes`로 `ExecStart=/usr/bin/systemctl --user -M keeproll@ start agent-wbs-runner.service`, `ExecStop=… stop …`만 한다. `sudo systemctl start|restart|stop agent-wbs-runner.service`가 그대로 동작한다.
+- 잃는 것: 토큰을 root 0600 + `LoadCredential`로 줄 수 없다. 사용자 서비스는 keeproll이 읽을 수 있는 파일만 받으므로 토큰 파일은 keeproll 0600이 된다(지금 `.env`와 같은 수준). 상태는 `systemctl status`가 껍데기만 보여 주므로 `journalctl --user -u agent-wbs-runner.service`를 함께 본다.
+- 바꿀 곳: 서비스 파일 두 개와 install.sh의 9단계(설치 위치)·토큰 파일 주인. runtime·releases·preflight·enroll은 그대로 쓴다.
