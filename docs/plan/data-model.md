@@ -93,7 +93,7 @@
   - epoch, path, reason, attempts, last_error
   - 근거: §9.5-1
 - `lead_sessions`: token_hash unique·만료·csrf·pin_hash(이름은 유지하되 서버 비밀 키의 HMAC만 저장, PIN 해시는 저장하지 않음). PIN 변경 시 이전 세션을 거부·삭제한다.
-- `login_guards`: key(전역 또는 주소 지문), failures, blocked_until, seen_at. 재시작 뒤에도 잠금을 유지한다. 앱은 SELECT/INSERT/UPDATE/DELETE만 가능하며 프로젝트 초기화로 지우지 않는다.
+- `login_guards`: key(전역·주소 지문·기기 HMAC·교체된 옛 기기 HMAC), failures, blocked_until, seen_at. 기억된 기기는 기기 카운터만 적용한다. 교체된 옛 HMAC은 15초 동안 동시 이중 요청 거부에만 쓴다. 재시작 뒤에도 잠금을 유지한다. 앱은 SELECT/INSERT/UPDATE/DELETE만 가능하며 프로젝트 초기화로 지우지 않는다.
 - `remembered_devices`: 관리용 id·등록/갱신 시각, token_hmac(쿠키 난수의 HMAC), pin_tag(PIN/서버 키 변경 감지), last_used_at(마지막 PIN 성공), expires_at. 최대 10개·마지막 PIN 성공 후 90일. 쿠키 원문·IP·User-Agent는 저장하지 않는다. 프로젝트 초기화로 지우지 않으며 PIN 변경·관리 명령·만료/오래된 기기 정리로 삭제한다. 앱의 CRUD는 허용하고 TRUNCATE는 금지한다.
 - 0049 전환에서 사용하지 않는 이전 로그인 표 둘을 제거하고 기존 세션을 폐기한다. PIN 평문은 DB에 넣지 않는다.
   - 근거: owner Q-01

@@ -103,4 +103,4 @@ SHA-256은 바이트의 지문을 계산하는 함수다. `JudgedContent`는 판
 
 주소별 제한과 DB에 저장하는 전체 점증 잠금으로 공개 접속의 PIN 추측을 제한한다. 신뢰 프록시 설정 `AWBS_TRUST_PROXY`는 기본 미설정이며 실제 프록시 IP/CIDR만 지정한다.
 
-HTTPS PIN 로그인에 성공한 브라우저는 90일 동안 기억한다(최대 10개). 공격 중 전체 잠금을 면제할 뿐 PIN은 여전히 필요하다. `auth devices list`, `auth devices revoke <기기 ID|all>`로 관리하며 `auth unlock-login --forget-devices`는 잠금 해제와 전체 폐기를 함께 한다. PIN 변경 후 재시작도 세션과 기기를 모두 폐기한다.
+HTTPS PIN 로그인에 성공한 브라우저는 90일 동안 기억한다(최대 10개). 공격 중 전체·주소 잠금을 면제할 뿐 PIN은 여전히 필요하고 기기별 실패 제한을 받는다. `auth devices list`, `auth devices revoke <기기 ID|all>`로 관리하며 `auth unlock-login --forget-devices`는 잠금 해제와 전체 폐기를 함께 한다. PIN 변경 후 재시작도 세션과 기기를 모두 폐기한다.

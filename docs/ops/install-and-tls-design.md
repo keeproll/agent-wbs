@@ -661,7 +661,7 @@ host    all all ::/0         reject
   - `localhost`로 접속하면 Origin이 달라 변경 요청이 거부된다. 주소는 `https://127.0.0.1:8443` 하나로 안내한다(지금과 같은 규칙).
   - LAN 여부와 관계없이 설정한 Origin 하나만 허용한다. 같은 PC 주소 예외나 로그인 링크는 없다.
 - **CSRF**: 지금 규칙(세션별 `x-csrf-token` + Origin + `SameSite=Strict`) 그대로. TLS로 바뀌어도 달라지지 않는다.
-- **기억된 브라우저**: PIN 성공 시 `__Host-awbs_device` 쿠키도 같은 보안 속성으로 발급한다. 90일·최대 10개이며 전체 잠금만 면제하고 매번 PIN이 필요하다. 기존 서버 비밀 키로 만든 HMAC만 DB에 저장하므로 설치기에 새 비밀 파일은 필요 없다. 관리 명령은 인수를 그대로 API `auth` CLI에 넘긴다. 자세한 폐기·복원 절차는 [운영 안내](operations.md#기억된-브라우저-관리)를 따른다.
+- **기억된 브라우저**: PIN 성공 시 `__Host-awbs_device` 쿠키도 같은 보안 속성으로 발급한다. 90일·최대 10개이며 전체·주소 잠금을 면제하고 기기별 제한과 매번 PIN이 필요하다. 기존 서버 비밀 키로 만든 HMAC만 DB에 저장하므로 설치기에 새 비밀 파일은 필요 없다. 관리 명령은 인수를 그대로 API `auth` CLI에 넘긴다. 자세한 폐기·복원 절차는 [운영 안내](operations.md#기억된-브라우저-관리)를 따른다.
 - **보안 헤더**(5.2의 nginx 설정): `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, CSP.
   - CSP(화면이 불러올 수 있는 자원을 정하는 헤더)는 화면 전체 e2e 시험으로 깨지는 곳이 없는지 확인한 뒤 켠다. 깨지면 먼저 `Content-Security-Policy-Report-Only`로 시작한다.
 - **「접속 주소」 설정**: 화면 설정 → 알림 → 「Agent WBS 접속 주소」를 `https://127.0.0.1:8443`으로 owner가 바꾼다. 메일·Telegram 링크가 이 값으로 만들어진다. DB 구조는 바뀌지 않는다(migration 없음).

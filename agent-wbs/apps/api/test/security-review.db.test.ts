@@ -48,9 +48,10 @@ test('분산·동시 실패도 전체 기준으로 잠그고 재시작·시계 �
   let now = Date.now();
   const options = { origin: localOrigin, lan: false, now: () => now };
   const local = buildApp(pool, false, options);
+  const servers = [local, ...Array.from({ length: 9 }, () => buildApp(pool, false, options))];
   const login = (server = local, address = '192.0.2.1', pin = '000000') => server.inject({ method: 'POST', url: '/api/auth/session', remoteAddress: address, headers: { origin: localOrigin }, payload: { method: 'pin', pin } });
   try {
-    const responses = await Promise.all(Array.from({ length: 20 }, (_, index) => login(local, `192.0.2.${String(index + 1)}`)));
+    const responses = await Promise.all(Array.from({ length: 20 }, (_, index) => login(servers[index % servers.length], `192.0.2.${String(index + 1)}`)));
     expect(responses.filter(result => result.statusCode === 401)).toHaveLength(5);
     expect(responses.filter(result => result.statusCode === 429)).toHaveLength(15);
     const restarted = buildApp(pool, false, options);
@@ -75,7 +76,7 @@ test('분산·동시 실패도 전체 기준으로 잠그고 재시작·시계 �
       expect((await login(restarted, '203.0.113.1', TEST_PIN)).statusCode).toBe(204);
       expect((await pool.query("select failures from login_guards where key='*'")).rows[0]?.failures).toBe(0);
     } finally { await restarted.close(); }
-  } finally { await local.close(); }
+  } finally { await Promise.all(servers.map(server => server.close())); }
 });
 
 test('기본 로그인 시계는 실행 중 벽시계가 역행해도 단조 증가한다', async () => {
@@ -112,7 +113,10 @@ test('해제 명령과 동시에 대기 중인 로그인도 전역 행을 잃지
   try {
     const requests = Array.from({ length: 20 }, () => local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: localOrigin }, payload: { method: 'pin', pin: TEST_PIN } }));
     const results = await Promise.all([...requests, unlockLogin(pool)]);
-    for (const result of results) if (result) expect(result.statusCode).toBe(204);
+    const responses = results.filter(result => result !== undefined);
+    expect(responses.some(result => result.statusCode === 204)).toBe(true);
+    for (const result of responses) expect([204, 429]).toContain(result.statusCode);
+    expect((await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: localOrigin }, payload: { method: 'pin', pin: TEST_PIN } })).statusCode).toBe(204);
   } finally { await local.close(); }
 });
 

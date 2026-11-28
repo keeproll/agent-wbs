@@ -40,7 +40,7 @@ test('UAT-AUTH-01 실제 비밀 PIN: 보호 주소 → 로그인 → 같은 주�
   expect(await page.evaluate(() => fetch('/api/session').then((r) => r.status))).toBe(401);
 });
 
-test('기억된 브라우저는 공격 중에도 PIN 로그인하고 새 브라우저는 전체 잠금을 받는다', async ({ page, browser }) => {
+test('공유 주소의 공격 중에도 기억된 브라우저는 PIN 로그인하고 새 브라우저는 잠긴다', async ({ page, browser }) => {
   await page.goto('/login');
   await fillPin(page, testPin());
   await page.getByRole('button', { name: '로그인', exact: true }).click();
@@ -59,7 +59,7 @@ test('기억된 브라우저는 공격 중에도 PIN 로그인하고 새 브라�
     const failed = await attacker.evaluate(async () => {
       const statuses: number[] = [];
       for (let i = 1; i <= 5; i++) statuses.push((await fetch('/api/auth/session', { method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `192.0.2.${String(i)}` },
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '127.0.0.1' },
         body: JSON.stringify({ method: 'pin', pin: '000000' }),
       })).status);
       return statuses;
@@ -105,4 +105,20 @@ test('UAT-AUTH-03 실제 틀린 PIN 반복: LOGIN_FAILED 안내 뒤 429 횟수 �
   await expect(page.getByRole('button', { name: /초 뒤 다시 시도/ })).toBeDisabled();
   await expect(page.getByRole('navigation', { name: '주 메뉴' })).toHaveCount(0);
   expect(protectedCalls).toEqual([]);
+});
+
+test('로그인 요청 홍수는 짧은 429로 막고 생존·준비 점검은 계속 응답한다', async ({ page }) => {
+  await page.goto('/login');
+  const result = await page.evaluate(async () => {
+    const responses = await Promise.all(Array.from({ length: 100 }, async () => {
+      const response = await fetch('/api/auth/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      return { status: response.status, retry: response.headers.get('Retry-After') };
+    }));
+    return { responses, health: (await fetch('/health')).status, ready: (await fetch('/health/db')).status };
+  });
+  expect(result.responses.every(response => [400, 429].includes(response.status))).toBe(true);
+  expect(result.responses.filter(response => response.status === 429).length).toBeGreaterThan(0);
+  expect(result.responses.filter(response => response.status === 429).every(response => response.retry === '5')).toBe(true);
+  expect(result.health).toBe(200);
+  expect(result.ready).toBe(200);
 });

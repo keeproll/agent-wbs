@@ -17,6 +17,6 @@ export const systemOperations = [
     path: '/health/db',
     principal: 'none',
     summary: 'DB 연결',
-    responses: { 200: Type.Object({ db: AnyOf('ok'), latencyMs: Type.Number({ minimum: 0 }) }) },
+    responses: { 200: Type.Object({ db: AnyOf('ok'), latencyMs: Type.Number({ minimum: 0 }), warnings: Type.Optional(Type.Array(Type.String())) }) },
   }),
 ];

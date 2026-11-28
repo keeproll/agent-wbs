@@ -95,7 +95,7 @@ test('다른 브라우저로 복사한 표식은 PIN이 있어야 쓰며 한 번
   expect((await pool.query('select count(*)::int n from remembered_devices')).rows[0]?.n).toBe(1);
 });
 
-test('기억된 기기도 주소 제한을 지키고 주소를 바꿔도 기기별 5회 제한을 피하지 못한다', async () => {
+test('기억된 기기는 주소를 바꿔도 기기별 5회 제한을 피하지 못한다', async () => {
   const cookie = marker(await login());
   await attack();
   for (let i = 1; i <= 5; i++) expect((await login(cookie, '000000', `203.0.113.${String(i)}`)).statusCode).toBe(401);
@@ -104,11 +104,29 @@ test('기억된 기기도 주소 제한을 지키고 주소를 바꿔도 기기�
   expect(limited.headers['retry-after']).toBe('905');
 });
 
-test('같은 주소가 잠겼으면 기억된 기기라도 면제하지 않는다', async () => {
+test('프록시 뒤 같은 주소가 잠겨도 기억된 기기는 기기 카운터만 적용하고 주소 잠금을 풀지 않는다', async () => {
   const cookie = marker(await login());
   for (let i = 1; i <= 5; i++) expect((await login('', '000000')).statusCode).toBe(401);
-  expect((await login(cookie)).statusCode).toBe(429);
-  expect((await login(cookie, TEST_PIN, '203.0.113.2')).statusCode).toBe(204);
+  const before = (await pool.query("select * from login_guards where key like 'ip:%'")).rows;
+  expect((await login(cookie)).statusCode).toBe(204);
+  expect((await pool.query("select * from login_guards where key like 'ip:%'")).rows).toEqual(before);
+  expect((await login('', TEST_PIN)).statusCode).toBe(429);
+});
+
+test('두 API 인스턴스의 동시 이중 로그인은 기기 하나만 유지하고 이전 표식은 면제하지 않는다', async () => {
+  const cookie = marker(await login());
+  await pool.query("update login_guards set failures=2 where key='*'");
+  const other = buildApp(pool, false, { origin, lan: false, now: () => now });
+  try {
+    const results = await Promise.all([login(cookie), login(cookie, TEST_PIN, '192.0.2.1', other)]);
+    expect(results.map(result => result.statusCode).sort()).toEqual([204, 429]);
+    expect(results.find(result => result.statusCode === 429)?.headers['set-cookie']).toBeUndefined();
+    expect((await pool.query('select count(*)::int n from remembered_devices')).rows[0]?.n).toBe(1);
+    expect((await pool.query("select failures from login_guards where key='*'")).rows[0]?.failures).toBe(2);
+    now += 20_000;
+    await pool.query("update login_guards set blocked_until=$1 where key='*'", [now + 10_000]);
+    expect((await login(cookie)).statusCode).toBe(429);
+  } finally { await other.close(); }
 });
 
 test('만료 전후 5초와 PIN 변경에서 서버가 표식의 유효성을 다시 확인한다', async () => {
@@ -161,10 +179,15 @@ test('CLI에서 개별·전체 폐기하고 잠금 해제는 기본 보존, --fo
 });
 
 test('개발 HTTP에서는 장기 표식을 발급하지 않는다', async () => {
+  const httpsCookie = marker(await login());
+  await attack();
   const local = buildApp(pool);
   try {
-    const response = await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: 'http://127.0.0.1:3100' }, payload: { method: 'pin', pin: TEST_PIN } });
-    expect(response.statusCode).toBe(204);
-    expect(marker(response)).toBe('');
+    const response = await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: 'http://127.0.0.1:3100', cookie: httpsCookie }, payload: { method: 'pin', pin: TEST_PIN } });
+    expect(response.statusCode).toBe(429);
+    await pool.query('delete from login_guards');
+    const fresh = await local.inject({ method: 'POST', url: '/api/auth/session', headers: { origin: 'http://127.0.0.1:3100' }, payload: { method: 'pin', pin: TEST_PIN } });
+    expect(fresh.statusCode).toBe(204);
+    expect(marker(fresh)).toBe('');
   } finally { await local.close(); }
 });

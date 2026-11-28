@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { deviceTokenHash, verifyLoginPin } from './login-pin.ts';
 import { randomToken, tokenHash } from './credentials.ts';
 import { installErrors, PlatformError } from './errors.ts';
+import { loginAdmission } from './login-admission.ts';
 import { dropChanges, flushChanges } from '../changes/events.ts';
 import { changedRunnerReference, redactRunnerInput, redactText } from './redact.ts';
 
@@ -70,6 +71,18 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   const secure = originUrl.protocol === 'https:';
   const cookieName = secure ? '__Host-awbs_session' : 'awbs_session';
   const clock = options.now ?? (() => performance.timeOrigin + performance.now());
+  const admission = loginAdmission(Math.max(1, Math.min(2, (pool.options.max ?? 10) - 1)));
+  const admitted = new WeakSet<FastifyRequest>();
+  const releaseAdmission = (request: FastifyRequest) => { if (admitted.delete(request)) admission.leave(); };
+  app.addHook('preValidation', async (request, reply) => {
+    if (request.method !== 'POST' || request.routeOptions.url !== '/api/auth/session') return;
+    if (!admission.enter()) {
+      reply.header('Retry-After', '5');
+      throw new PlatformError('RATE_LIMITED');
+    }
+    admitted.add(request);
+  });
+  app.addHook('onResponse', async request => { releaseAdmission(request); });
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method];
     for (const method of methods) {
@@ -228,13 +241,13 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   });
   // onError는 onSend보다 먼저 실행된다. 보류 기록을 커밋하기로 한 요청은 onSend에서 커밋 여부를 정한다.
   app.addHook('onError', async (request) => { if (!request.platform?.commitOnError) await finish(request, false); });
-  app.addHook('onRequestAbort', async (request) => { await finish(request, false); });
-  app.addHook('onTimeout', async (request) => { await finish(request, false); });
+  app.addHook('onRequestAbort', async (request) => { try { await finish(request, false); } finally { releaseAdmission(request); } });
+  app.addHook('onTimeout', async (request) => { try { await finish(request, false); } finally { releaseAdmission(request); } });
 
   const cookie = (token: string, maxAge: number) => `${cookieName}=${token}; Path=/; Max-Age=${String(maxAge)}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
   const login = OPERATIONS.find((op) => op.id === 'login');
   assert(login?.body);
-  app.post('/api/auth/session', { schema: { body: login.body } }, async (request, reply) => {
+  app.post('/api/auth/session', { bodyLimit: 256, schema: { body: login.body } }, async (request, reply) => {
     const client = request.platform?.client;
     assert(client);
     const input = request.body as { method: 'pin'; pin: string };
@@ -246,12 +259,17 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
     const deviceToken = cookieToken(request, '__Host-awbs_device');
     const deviceHash = secure && options.loginDeviceKey && /^[A-Za-z0-9_-]{43}$/.test(deviceToken)
       ? deviceTokenHash(deviceToken, options.loginDeviceKey) : undefined;
+    // 교체된 옛 표식은 면제하지 않으며 동시 이중 로그인만 짧게 거부한다.
+    if (deviceHash && (await client.query('select key from login_guards where key=$1 and blocked_until>$2', [`rotated-device:${deviceHash}`, now])).rowCount) {
+      reply.header('Retry-After', '5');
+      throw new PlatformError('RATE_LIMITED');
+    }
     const remembered = deviceHash ? (await client.query<{ id: string }>(
       'select id from remembered_devices where token_hmac=$1 and pin_tag=$2 and expires_at>$3',
       [deviceHash, options.loginPinTag, now],
     )).rows[0] : undefined;
     const address = `ip:${tokenHash(request.ip.replace(/^::ffff:/, ''))}`;
-    const guardKeys = [address, ...(remembered && deviceHash ? [`device:${deviceHash}`] : [])];
+    const guardKeys = remembered && deviceHash ? [`device:${deviceHash}`] : [address];
     await client.query('insert into login_guards(key) select unnest($1::text[]) on conflict do nothing', [guardKeys]);
     const guards = (await client.query<{ key: string; failures: number; blocked_until: string }>(
       'select key,failures,blocked_until from login_guards where key=any($1::text[]) order by key for update', [guardKeys],
@@ -294,6 +312,8 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
       const nextHash = deviceTokenHash(nextDeviceToken, options.loginDeviceKey);
       const expires = now + 90 * 86_400_000;
       if (remembered) {
+        assert(deviceHash);
+        await client.query('insert into login_guards(key,blocked_until,seen_at) values($1,$2,$3) on conflict(key) do update set blocked_until=$2,seen_at=$3', [`rotated-device:${deviceHash}`, now + 15_000, now]);
         await client.query('update remembered_devices set token_hmac=$1,last_used_at=$2,expires_at=$3 where id=$4', [nextHash, now, expires, remembered.id]);
       } else {
         // 이번 기기는 남기고 마지막 PIN 인증이 오래된 기기부터 지운다.

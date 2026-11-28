@@ -81,6 +81,12 @@
                     "latencyMs": {
                       "type": "number",
                       "minimum": 0
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
