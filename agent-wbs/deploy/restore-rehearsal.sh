@@ -92,12 +92,23 @@ done
 mkdir -p "$work" && chmod 0700 "$work"
 : > "$result"
 cleanup() {
+  local rc=$? left=0 stack n
   if [[ "${KEEP:-}" == 1 ]]; then log "KEEP=1: 임시 구성을 남김($src, $dst)"; return; fi
-  dc "$src" "$src_port" down -v --remove-orphans >/dev/null 2>&1 || true
-  dc "$dst" "$dst_port" down -v --remove-orphans >/dev/null 2>&1 || true
-  AWBS_STACK="$neg" docker compose -p "$neg" -f "$compose_file" down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -rf "$work/secrets" "$work/tls" "$work/cookies" "$work/runner"
+  # 정리 실패를 숨기지 않는다. down이 실패하거나 컨테이너·볼륨이 남으면 「남았을 수 있음」을 남기고 0이 아닌 코드로 끝낸다.
+  dc "$src" "$src_port" down -v --remove-orphans >/dev/null 2>"$work/cleanup.err" || { left=1; log "정리 실패: $src down($(tail -n1 "$work/cleanup.err"))"; }
+  dc "$dst" "$dst_port" down -v --remove-orphans >/dev/null 2>"$work/cleanup.err" || { left=1; log "정리 실패: $dst down($(tail -n1 "$work/cleanup.err"))"; }
+  AWBS_STACK="$neg" docker compose -p "$neg" -f "$compose_file" down -v --remove-orphans >/dev/null 2>"$work/cleanup.err" || { left=1; log "정리 실패: $neg down($(tail -n1 "$work/cleanup.err"))"; }
+  for stack in "$src" "$dst" "$neg"; do
+    n="$(( $(docker ps -aq --filter "label=com.docker.compose.project=$stack" 2>/dev/null | wc -l) + $(docker volume ls -q --filter "name=^$stack-" 2>/dev/null | wc -l) ))"
+    ((n == 0)) || { left=1; log "정리 실패: $stack 의 컨테이너·볼륨 $n 개가 남았습니다. 확인: docker ps -a --filter label=com.docker.compose.project=$stack"; }
+  done
+  rm -rf "$work/secrets" "$work/tls" "$work/cookies" "$work/runner" "$work/cleanup.err"
+  if ((left)); then
+    echo "[rehearsal] 정리 실패: 임시 구성이 남았을 수 있습니다(위 줄). 기록: $result" >&2
+    exit 1
+  fi
   echo "[rehearsal] 임시 구성과 리허설 비밀 파일을 지웠습니다. 기록: $result" >&2
+  exit "$rc"
 }
 trap cleanup EXIT
 

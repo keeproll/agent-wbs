@@ -41,6 +41,8 @@ git -C "$src_repo" archive "$W1_REF" | tar -x -C "$repo"
 for f in install.sh agent-wbs/deploy/install agent-wbs/deploy/backup.sh agent-wbs/deploy/restore.sh agent-wbs/deploy/restore-rehearsal.sh; do
   rm -rf "${repo:?}/$f"; cp -a "$src_repo/$f" "$repo/$f"
 done
+# sudo 없이는 root 소유 키를 만들 수 없어, 시험 저장소의 compose 사본에서만 postgres 키를 999 소유 임시 사본으로 읽게 한다(fixtures/patch-compose-nonroot.py 머리말).
+python3 "$src_repo/agent-wbs/scripts/test/fixtures/patch-compose-nonroot.py" "$repo/agent-wbs/deploy/compose.prod.yaml" >&2
 gitc() { git -C "$repo" -c user.name=w2 -c user.email=w2@test "$@"; }
 gitc init -q && gitc add -A && gitc commit -qm "W1 $W1_REF + W2 installer"
 mkdir -p "$S/bin" "$S/state/systemd"
@@ -115,7 +117,7 @@ run_unit() { # $1 이름 끝, 나머지: 추가 -p. 서비스 파일과 같은 [
     --setenv=PATH="/usr/local/bin:/usr/bin:/bin" --setenv=AWBS_TEST_OWNER="$AWBS_TEST_OWNER" --setenv=AWBS_TEST_SECRET_GROUP="$AWBS_TEST_SECRET_GROUP" \
     $unit_start >/dev/null 2>&1
 }
-ustate() { /usr/bin/systemctl --user show -p ActiveState -p Result --value "awbs-w2-t2-$1" | tr '\n' ' ' | sed 's/ $//'; }
+ustate() { echo "$(/usr/bin/systemctl --user show -p ActiveState --value "awbs-w2-t2-$1") $(/usr/bin/systemctl --user show -p Result --value "awbs-w2-t2-$1")"; }
 ufinish() { /usr/bin/systemctl --user stop "awbs-w2-t2-$1" >/dev/null 2>&1 || true; /usr/bin/systemctl --user reset-failed "awbs-w2-t2-$1" >/dev/null 2>&1 || true; }
 wait_until() { # $1 초, 나머지 조건 명령
   local limit="$1" deadline; shift; deadline=$((SECONDS + limit))
