@@ -32,7 +32,7 @@
 #   REHEARSAL_CA_FILE   (tls) curl·Runner가 믿을 CA(기본: REHEARSAL_TLS_FROM/ca.crt). 설치판은 <prefix>/agent-wbs/share/ca.crt
 #   AWBS_SECRET_GID     (tls) 비밀·키 파일 그룹 번호(기본: awbs-secret 그룹). 컨테이너는 이 그룹으로만 파일을 읽는다
 #   REHEARSAL_SKIP_RUNNER_PROGRAM=1   실제 Runner 프로그램 실행(9단계 뒷부분)을 건너뛴다. heartbeat 대조는 그대로 한다
-#                       (TLS판 Runner는 CA 고정 어댑터(W4)가 있어야 붙는다. 그 전에는 건너뛰고 결과에 그렇게 적는다)
+#                       (W4 뒤 TLS판 Runner는 CA 고정·토큰 파일로 실제로 붙는다. 건너뛰면 결과에 그렇게 적는다)
 #   REHEARSAL_RUNNER_DIR Runner 코드 폴더(scripts/runner-public-key.ts·src/main.ts·의존성). 기본: 저장소의 agent-runner
 #                       설치판(agent-wbs rehearsal)은 <prefix>/agent-runner/current 를 넘긴다
 #   REHEARSAL_NODE      node 실행 파일(기본: PATH의 node). 설치판은 <prefix>/agent-runner/runtime/current/bin/node
@@ -300,13 +300,17 @@ log "   heartbeat: 이 Runner의 ID로 발급한 토큰 → $new_code, 옛 안�
 # 실제 Runner 프로그램도 잠깐 띄워 세션 시작 보고가 서버에 들어가는지 본다(자동 실행·CLI 갱신은 끈 상태).
 # TLS판: Runner는 우리 CA만 믿는다(AWBS_CA_FILE, production 설정이라 https 필수). NODE_EXTRA_CA_CERTS는 쓰지 않는다(설계 5.5).
 runner_env=(AWBS_URL="$scheme://127.0.0.1:$dst_port")
-[[ "$mode" == tls ]] && runner_env+=(AWBS_CA_FILE="$ca_file" NODE_ENV=production)
+# TLS판은 운영 Runner와 같은 엄격 판정이다: 토큰은 환경 변수가 아니라 실행 사용자 소유 0600 파일로만 받는다(W4 config.ts).
+# http판(PIN 지원 HTTP 시험 구성)은 개발 판정이라 환경 변수 토큰을 쓴다. 토큰 파일은 리허설 폴더 안에만 두고 끝나면 함께 지운다.
+(umask 077; printf '%s\n' "$token" > "$work/runner/token")
+if [[ "$mode" == tls ]]; then runner_env+=(AWBS_CA_FILE="$ca_file" NODE_ENV=production AWBS_RUNNER_TOKEN_FILE="$work/runner/token")
+else runner_env+=(AWBS_RUNNER_TOKEN="$token"); fi
 skip_runner="${REHEARSAL_SKIP_RUNNER_PROGRAM:-0}"
 if [[ "$skip_runner" == 1 ]]; then
   log "   실제 Runner 프로그램 실행은 건너뜀(REHEARSAL_SKIP_RUNNER_PROGRAM=1). heartbeat 대조만 함"
 else
 set +e
-env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
+env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_CLI_UPDATE=0 \
   timeout -s TERM 20 "$node_bin" "$runner_dir/src/main.ts" > "$work/runner/runner.log" 2>&1
 set -e
 sessions="$(psql_on "$dst" -tAc "select count(*) from public.runner_sessions where runner_id='$runner_id'")"
@@ -324,7 +328,8 @@ log "   잘못된 공개키로 토큰 발급 시도 → 종료 코드 $bad_code 
 
 # 봉인 키 등록(token 방식): 시험용 GitHub 토큰을 화면 API로 저장하고, Runner를 token 방식으로 잠깐 띄운다.
 # GitHub API 주소는 닫힌 로컬 포트로 둔다. 바깥 GitHub에는 아무 요청도 나가지 않는다.
-# AWBS_GITHUB_API_URL=http://127.0.0.1:9 는 「시험 전용」 fake 경계다. 운영 설정에서는 https만 허용한다(W4). 리허설에서만 이 값을 쓴다.
+# AWBS_GITHUB_API_URL=<http|https>://127.0.0.1:9 는 「시험 전용」 닫힌 포트다. 운영 판정(TLS판)은 https만 허용하므로(W4·W5) TLS판은 https로 둔다.
+# 이 주소로는 연결이 되지 않을 뿐, 봉인 키 등록·조회는 Agent WBS 서버와만 한다.
 origin="$scheme://127.0.0.1:$dst_port"; jar="$work/cookies/dst"
 csrf="$(ccurl -fsS -b "$jar" "$origin/api/session" | "$node_bin" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).csrfToken))')"
 gh_version="$(ccurl -fsS -b "$jar" "$origin/api/settings/github" | "$node_bin" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).updatedAt ?? ""))')"
@@ -338,8 +343,8 @@ else
 # 시계가 몇 초씩 뒤로 갈 수 있어 로그 시작 시각을 10초 앞당긴다(같은 요청을 다시 세지 않게 경로·코드만 본다).
 since="$(date -u -d '-10 seconds' +%Y-%m-%dT%H:%M:%SZ)"
 set +e
-env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
-  AWBS_GITHUB_REPO=https://github.com/keeproll/agent-wbs-sandbox AWBS_GITHUB_MODE=token AWBS_GITHUB_API_URL=http://127.0.0.1:9 \
+env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_CLI_UPDATE=0 \
+  AWBS_GITHUB_REPO=https://github.com/keeproll/agent-wbs-sandbox AWBS_GITHUB_MODE=token AWBS_GITHUB_API_URL="$([[ $mode == tls ]] && echo https || echo http)://127.0.0.1:9" \
   AWBS_ATTEMPT_AUTO=0 AWBS_CI_AUTO=0 timeout -s TERM 25 "$node_bin" "$runner_dir/src/main.ts" > "$work/runner/runner-token.log" 2>&1
 set -e
 # api 접근 기록(요청 경로와 응답 코드)에서 봉인 키 등록·봉인 조회의 결과를 읽는다.
@@ -353,6 +358,7 @@ log "   token 방식 Runner 25초 실행: $codes"
 [[ "$codes" =~ key=20[01] && "$codes" =~ credential=200 ]] || { log "   실패: 봉인 키 등록·조회가 정상이 아닙니다(로그 $work/runner/runner-token.log)"; exit 1; }
 fi
 unset token old_token csrf
+rm -f "$work/runner/token"
 
 if ((differ)); then log "결과: 표 지문·데이터 파일·새 변경은 통과, API 본문 $differ 개 다름(위 diff 확인)"; exit 1; fi
 if [[ "$skip_runner" == 1 ]]; then log "결과: 통과($mode, 표 지문·데이터 파일·API 응답·새 변경·앱 DB 권한·이미지 고정·heartbeat 정상. 실제 Runner 프로그램 실행은 건너뜀)"
