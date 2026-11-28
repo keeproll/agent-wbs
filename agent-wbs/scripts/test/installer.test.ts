@@ -517,7 +517,7 @@ describe('T-19 만료 경고 · 갱신 거부(T-11 일부) · CA 교체 거부(T
     const oldT = thumb(join(dir, 'ca.crt'));
     const newT = thumb(join(next, 'ca.crt'));
     const before = await readFile(join(P, 'share/ca.crt'));
-    expect((await awbs(state, prefix, ['replace-ca', next, '--new-thumbprint', newT, '--old-thumbprint', newT])).out).toContain('--old-thumbprint');
+    expect((await awbs(state, prefix, ['replace-ca', next, '--new-thumbprint', newT, '--old-thumbprint', 'AB'.repeat(20)])).out).toContain('--old-thumbprint도 --new-thumbprint도 아닙니다');
     expect((await awbs(state, prefix, ['replace-ca', next, '--new-thumbprint', oldT, '--old-thumbprint', oldT])).out).toContain('--new-thumbprint');
     // 새 CA 폴더에 옛 CA로 서명한 leaf가 섞임
     const mixed = join(root, 'replace-mixed');
@@ -794,6 +794,12 @@ describe('2차 리뷰 P1 인증서 교체가 어느 지점에서 끊겨도 다�
       await rm(join(state, 'count-mv-kill'), { force: true });
       const cut = await awbs(state, prefix, ['renew-cert', fresh], env);
       expect(cut.code, `${label}: 끊겨야 함 ${cut.out}`).not.toBe(0);
+      // preflight는 고치지 않고 실제 파일로 「끝나지 않음」을 알린다 → recover-tls가 맞춘다 → preflight 통과
+      const diag = await awbs(state, prefix, ['preflight']);
+      expect(diag.code, `${label}: ${diag.out}`).toBe(3);
+      expect(diag.out).toContain('끝나지 않은 흔적');
+      const rec = await awbs(state, prefix, ['recover-tls']);
+      expect(rec.code, `${label}: ${rec.out}`).toBe(0);
       const pre = await awbs(state, prefix, ['preflight']);
       expect(pre.code, `${label}: ${pre.out}`).toBe(0);
       expect(await leftovers(P, prefix), label).toEqual([]);
@@ -834,6 +840,9 @@ describe('2차 리뷰 P1 인증서 교체가 어느 지점에서 끊겨도 다�
       await rm(join(state, 'count-mv-kill'), { force: true });
       const cut = await awbs(state, prefix, args, env);
       expect(cut.code, `${label}: ${cut.out}`).not.toBe(0);
+      expect((await awbs(state, prefix, ['preflight'])).code, label).toBe(3);
+      const rec = await awbs(state, prefix, ['recover-tls']);
+      expect(rec.code, `${label}: ${rec.out}`).toBe(0);
       const pre = await awbs(state, prefix, ['preflight']);
       expect(pre.code, `${label}: ${pre.out}`).toBe(0);
       expect(await leftovers(P, prefix), label).toEqual([]);
@@ -944,5 +953,95 @@ describe('PIN 잠금 해제 명령(PIN 브랜치 w2-unlock-login.patch 적용)',
     expect(c).toMatch(/docker compose -p awbs-prod -f \S+\/current\/deploy\/compose\.prod\.yaml --env-file \S+\/etc\/agent-wbs\.env exec -T api awbs-entrypoint auth unlock-login\n/);
     expect(c.match(/docker compose/g)?.length).toBe(1);
     expect((await awbs(state, prefix, ['help'])).out).toContain('agent-wbs unlock-login');
+  }, 60_000);
+});
+
+// ---------- Codex 3차 리뷰(W2-review-codex-3.md): 진행 기록을 믿지 않고 실제 파일로 판정·복구, 목표 상태 기준 멱등 ----------
+describe('3차 리뷰: 실제 파일 기준 판정·복구와 멱등 재시도', () => {
+  const thumb = (f: string) => execFileSync('openssl', ['x509', '-in', f, '-noout', '-fingerprint', '-sha1']).toString().split('=')[1]?.replace(/[:\s]/g, '') ?? '';
+  const setup = async (name: string) => {
+    const state = await newState(name);
+    const prefix = join(root, `p-${name}`);
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    await mkdir(join(prefix, 'agent-runner/etc'), { recursive: true });
+    await cp(join(certs, 'ca.crt'), join(prefix, 'agent-runner/etc/ca.crt'));
+    const next = join(root, `${name}-next`);
+    makeCerts(next);
+    const P = join(prefix, 'agent-wbs');
+    const args = ['replace-ca', next, '--new-thumbprint', thumb(join(next, 'ca.crt')), '--old-thumbprint', thumb(join(certs, 'ca.crt'))];
+    const three = async () => Promise.all([join(P, 'etc/tls/ca.crt'), join(P, 'share/ca.crt'), join(prefix, 'agent-runner/etc/ca.crt')].map((f) => readFile(f)));
+    return { state, prefix, P, next, args, three };
+  };
+  const allEqual = (bufs: Buffer[], want: Buffer) => bufs.every((b) => b.equals(want));
+
+  test('기록 삭제(share까지 바뀐 뒤): preflight가 CA 불일치를 알리고, recover-tls가 한 CA로 맞춘다', async () => {
+    const t = await setup('rv3-nojournal');
+    const oldCa = await readFile(join(certs, 'ca.crt'));
+    const cut = await awbs(t.state, t.prefix, t.args, { FAKE_KILL_MV_MATCH: 'share/ca.crt' });
+    expect(cut.code).not.toBe(0);
+    await rm(join(t.P, 'etc/.tls.swap'));
+    const diag = await awbs(t.state, t.prefix, ['preflight']);
+    expect(diag.code).toBe(3);
+    expect(diag.out).toMatch(/CA 사본이 다름: .*agent-runner\/etc\/ca\.crt/);
+    const rec = await awbs(t.state, t.prefix, ['recover-tls']);
+    expect(rec.code, rec.out).toBe(0);
+    expect(rec.out).toContain('진행 기록=none');
+    expect(allEqual(await t.three(), oldCa)).toBe(true);
+    expect((await awbs(t.state, t.prefix, ['preflight'])).code).toBe(0);
+    expect((await awbs(t.state, t.prefix, t.args)).code).toBe(0);
+    expect(allEqual(await t.three(), await readFile(join(t.next, 'ca.crt')))).toBe(true);
+  }, 60_000);
+
+  test('기록의 runner 줄 유실·알 수 없는 기록: 기록을 믿지 않고 실제 파일로 맞춘다', async () => {
+    for (const body of ['state=swapping\n', 'state=damaged\nrunner=x\n', 'state=committed\nstate=swapping\nrunner=\n']) {
+      const t = await setup(`rv3-trunc-${String(body.length)}`);
+      const oldCa = await readFile(join(certs, 'ca.crt'));
+      await rm(join(t.state, 'count-mv-kill'), { force: true });
+      const cut = await awbs(t.state, t.prefix, t.args, { FAKE_KILL_MV_MATCH: 'agent-runner/etc/ca.crt' });
+      expect(cut.code).not.toBe(0);
+      await writeFile(join(t.P, 'etc/.tls.swap'), body);
+      expect((await awbs(t.state, t.prefix, ['preflight'])).code).toBe(3);
+      const rec = await awbs(t.state, t.prefix, ['recover-tls']);
+      expect(rec.code, rec.out).toBe(0);
+      expect(rec.out).toContain('진행 기록=broken');
+      expect(allEqual(await t.three(), oldCa), body).toBe(true);
+      expect((await awbs(t.state, t.prefix, ['preflight'])).code).toBe(0);
+    }
+  }, 120_000);
+
+  test('흔적이 없어도 CA 사본만 다르면(손으로 바뀜) preflight 실패, recover-tls가 etc/tls 기준으로 맞춘다', async () => {
+    const t = await setup('rv3-handedit');
+    await cp(join(t.next, 'ca.crt'), join(t.prefix, 'agent-runner/etc/ca.crt'));
+    const diag = await awbs(t.state, t.prefix, ['preflight']);
+    expect(diag.code).toBe(3);
+    expect(diag.out).toContain('CA 사본이 다름');
+    expect((await awbs(t.state, t.prefix, ['certcheck'])).code).toBe(3);
+    expect((await awbs(t.state, t.prefix, ['recover-tls'])).code).toBe(0);
+    expect(allEqual(await t.three(), await readFile(join(certs, 'ca.crt')))).toBe(true);
+    expect((await awbs(t.state, t.prefix, ['preflight'])).code).toBe(0);
+  }, 60_000);
+
+  test('replace-ca·renew-cert는 목표 상태 기준 멱등: committed 직후 끊긴 뒤 같은 명령은 「이미 새 CA」로 이어서 끝낸다', async () => {
+    const t = await setup('rv3-idem');
+    await rm(join(t.state, 'count-mv-kill'), { force: true });
+    const cut = await awbs(t.state, t.prefix, t.args, { FAKE_KILL_MV_MATCH: '.tls.swap', FAKE_KILL_MV_NTH: '2' });
+    expect(cut.code).not.toBe(0);
+    expect(existsSync(join(t.P, 'var/tls-apply-pending'))).toBe(true);
+    const again = await awbs(t.state, t.prefix, t.args);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain('이미 새 CA');
+    expect(existsSync(join(t.P, 'var/tls-apply-pending'))).toBe(false);
+    expect(allEqual(await t.three(), await readFile(join(t.next, 'ca.crt')))).toBe(true);
+    // 다시 해도 같은 결과(멱등)
+    expect((await awbs(t.state, t.prefix, t.args)).code).toBe(0);
+    // renew-cert: 같은 폴더로 두 번째 실행은 파일을 다시 바꾸지 않는다
+    const fresh = join(root, 'rv3-idem-renew');
+    makeCerts(fresh, { CA_DIR: t.next });
+    expect((await awbs(t.state, t.prefix, ['renew-cert', fresh])).code).toBe(0);
+    const before = await readFile(join(t.P, 'etc/tls/web.crt'));
+    const twice = await awbs(t.state, t.prefix, ['renew-cert', fresh]);
+    expect(twice.code, twice.out).toBe(0);
+    expect(twice.out).toContain('이미 이 새 인증서');
+    expect(await readFile(join(t.P, 'etc/tls/web.crt'))).toEqual(before);
   }, 60_000);
 });

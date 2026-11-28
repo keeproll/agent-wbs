@@ -183,8 +183,10 @@ earliest_expiry() {
 }
 
 cmd_certcheck() {
-  [[ -d "$ETC" ]] && { tls_recover || warn "인증서 교체 흔적을 맞추지 못했습니다"; }
-  local dir="$ETC/tls" days name end n
+  local dir="$ETC/tls" days name end n consistent=1
+  [[ -n "${AWBS_STACK:-}" || ! -r "$ENV_FILE" ]] || load_env
+  say "인증서 일관성(실제 파일·실행 중 서버):"
+  if tls_consistency served; then say "  일관됨"; else consistent=0; fi
   [[ -d "$dir" ]] || die "인증서 폴더가 없습니다: $dir"
   for n in ca "${LEAFS[@]}"; do
     [[ -r "$dir/$n.crt" ]] && say "$n.crt 만료 $(date -u -d "@$(cert_end_epoch "$dir/$n.crt")" +%Y-%m-%d) ($(cert_days_left "$dir/$n.crt")일 남음)"
@@ -198,6 +200,7 @@ cmd_certcheck() {
     else say "경고: 서버 인증서가 ${days}일 뒤 끝납니다. 갱신(renew-cert, 설계 5.9)을 준비하세요."; fi
     return 1
   fi
+  ((consistent)) || { say "경고: 인증서 파일·사본·서버가 한 CA로 맞지 않습니다(위 줄)."; return 3; }
   say "정상: ${WARN_DAYS}일 넘게 남음"
 }
 
@@ -221,7 +224,6 @@ port_owner_is_stack() { # 포트를 쓰는 것이 우리 web 컨테이너인가
 
 cmd_preflight() {
   load_env
-  tls_recover || die "인증서 교체 흔적을 자동으로 맞추지 못했습니다. 위 줄을 보세요." 3
   local bad=0 kind days name end
   say "preflight: $AWBS_STACK (포트 $AWBS_WEB_PORT)"
   if ! tag_ok "${AWBS_IMAGE_TAG:-}"; then say "  AWBS_IMAGE_TAG가 없거나 형식이 잘못됨($ENV_FILE)"; bad=1
@@ -233,6 +235,8 @@ cmd_preflight() {
   [[ -r "$(compose_file)" ]] || { say "  compose 파일 없음: $(compose_file)"; bad=1; }
   [[ "${AWBS_SECRET_GID:-}" =~ ^[0-9]+$ ]] || { say "  AWBS_SECRET_GID가 없음"; bad=1; }
   check_etc_perms || bad=1
+  # 인증서: 진행 기록이 아니라 실제 파일(과 떠 있는 서버)로 본다. preflight는 고치지 않고 무엇이 다른지만 알린다.
+  tls_consistency served || bad=1
   if [[ -r "$ETC/tls/ca.crt" ]]; then
     check_leaf_set "$ETC/tls" "$ETC/tls/ca.crt" 0 || bad=1
     if ! "$OPENSSL" x509 -in "$ETC/tls/ca.crt" -noout -checkend 0 >/dev/null; then say "  CA 만료됨"; bad=1; fi
@@ -294,7 +298,6 @@ cmd_stop() {
 # ---------- 상태·로그·운영 명령 ----------
 cmd_status() {
   load_env
-  tls_recover || true
   say "== 서비스"
   systemctl is-active "$UNIT" 2>/dev/null | sed "s/^/$UNIT: /" || true
   say "== 이미지 꼬리표: ${AWBS_IMAGE_TAG:-없음}, 지금 판: $(readlink "$ROOT/current" 2>/dev/null || echo 없음)"
@@ -433,128 +436,181 @@ probe_serials() { # $1 검증에 쓸 CA 파일
 
 expected_serials() { local dir="$1" n out=(); for n in "${LEAFS[@]}"; do out+=("$n=$(cert_serial "$dir/$n.crt")"); done; echo "${out[*]}"; }
 
-# 인증서 묶음 교체. 파일을 하나씩 덮어쓰지 않는다(중간에 실패하면 crt와 key가 서로 다른 판으로 섞인다).
-# 폴더 이름 바꾸기는 두 번(옛 것 → 보관 이름, 새 것 → 제자리)이라 한 번에 끝나는 동작이 아니다. 그래서 진행 기록(journal)을 남긴다.
-#   준비: etc/.tls.next 에 지금 묶음 복사 + 새 파일 쓰기 → 점검(CA 검증·키 짝·SAN) → share/Runner CA는 .new(새 것)·.prev(지금 것 사본)
-#   기록 etc/.tls.swap = state=swapping  ← 여기부터 끊기면 다음 실행이 「되돌린다」
-#   etc/tls → etc/.tls.prev, etc/.tls.next → etc/tls, share.new → share, runner.new → runner
-#   기록 state=committed  ← 여기부터 끊기면 다음 실행이 「마저 정리한다」(새 묶음 유지)
-#   보관 이름·.prev 정리 → 기록 지움
-# 프로세스가 어느 지점에서 죽어도(SIGTERM·전원) 다음 agent-wbs 실행(preflight·renew-cert·replace-ca·certcheck·status)이 tls_recover로 맞춘다.
-# 돌려주는 값: 0 바뀜 / 1 실패, 바꾸기 전 그대로 / 2 실패했고 되돌리기도 실패(보관본으로 손 복구 필요)
-# $1 원본 폴더, $2 CA도 바꿀지(1/0), $3 share/ca.crt로 쓸 파일(없으면 그대로), $4 Runner CA로 쓸 파일(없으면 그대로)
+# ---------- 인증서 일관성(실제 파일 기준) ----------
+# 원칙: 「지금 어떤 상태인가」는 진행 기록이 아니라 실제 파일(과 실행 중 서버)로 판정한다. 진행 기록은 되돌릴지·마저 할지의 힌트일 뿐이다.
+#   - 기준은 etc/tls(서버가 쓰는 묶음). share/ca.crt·Runner CA는 그 ca.crt의 「사본」이라 따로 되돌리지 않고 기준에서 다시 만든다.
+#   - 일관: etc/tls 7개가 온전하고 서버 인증서 3개가 그 CA로 검증됨, 사본들의 지문이 모두 같음, 교체 흔적 없음,
+#           (서버가 떠 있으면) 서버가 내미는 인증서 일련번호가 파일과 같음.
 TLS_NEXT() { echo "$ETC/.tls.next"; }
 TLS_PREV() { echo "$ETC/.tls.prev"; }
 TLS_JOURNAL() { echo "$ETC/.tls.swap"; }
+APPLY_MARK() { echo "$ROOT/var/tls-apply-pending"; }
+
+ca_copies() { echo "$ROOT/share/ca.crt"; local r; r="$(runner_ca_file)"; [[ -n "$r" ]] && echo "$r"; return 0; }
+
+tls_set_valid() { # $1 폴더 → 0이면 7개 파일이 있고 서버 인증서 3개가 그 폴더의 ca.crt로 검증·키 짝·SAN 통과
+  local d="$1" f
+  [[ -d "$d" ]] || return 1
+  for f in ca.crt web.crt web.key api.crt api.key db.crt db.key; do [[ -r "$d/$f" ]] || return 1; done
+  check_leaf_set "$d" "$d/ca.crt" 0 >/dev/null
+}
+
+tls_leftovers() { # 교체가 끝나지 않았다는 실제 흔적. 한 줄에 하나
+  local p c
+  for p in "$ETC/.tls.next" "$ETC/.tls.prev" "$ETC/.tls.swap" "$ETC/.tls.swap.tmp" "$ETC"/.tls.prev.* "$ETC"/.tls.stage.* "$ETC"/.tls.discard.*; do
+    [[ -e "$p" ]] && echo "$p"
+  done
+  while IFS= read -r c; do for p in "$c.new" "$c.prev"; do [[ -e "$p" ]] && echo "$p"; done; done < <(ca_copies)
+  return 0
+}
+
+stack_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$AWBS_STACK-web" 2>/dev/null)" == true ]]; }
+
+# 0 일관 / 1 다름(무엇이 다른지 한 줄씩). $1=served 이면 서버가 떠 있을 때 실제로 내미는 인증서도 본다.
+tls_consistency() {
+  local bad=0 want c t left got exp
+  if ! tls_set_valid "$ETC/tls"; then say "  etc/tls 묶음이 온전하지 않음(파일 없음 또는 CA 검증·키 짝·SAN 실패)"; bad=1; fi
+  if [[ -r "$ETC/tls/ca.crt" ]]; then
+    want="$(cert_thumb "$ETC/tls/ca.crt")"
+    while IFS= read -r c; do
+      if [[ ! -r "$c" ]]; then say "  CA 사본 없음: $c"; bad=1
+      else
+        t="$(cert_thumb "$c" 2>/dev/null || echo 읽을수없음)"
+        [[ "$t" == "$want" ]] || { say "  CA 사본이 다름: $c (지문 $t, etc/tls/ca.crt는 $want)"; bad=1; }
+      fi
+    done < <(ca_copies)
+  fi
+  left="$(tls_leftovers | tr '\n' ' ')"
+  [[ -z "$left" ]] || { say "  인증서 교체가 끝나지 않은 흔적: $left"; bad=1; }
+  if [[ "${1:-}" == served && -n "${AWBS_STACK:-}" ]] && ((bad == 0)) && stack_running; then
+    exp="$(expected_serials "$ETC/tls")"; got="$(probe_serials "$ETC/tls/ca.crt")"
+    if [[ "$got" != "$exp" ]]; then
+      say "  실행 중 서버가 내미는 인증서가 파일과 다름(내미는 $got / 파일 $exp). 서버 restart가 필요합니다"; bad=1
+    fi
+  fi
+  if ((bad)); then
+    say "  고치기: sudo $ROOT/bin/agent-wbs recover-tls(파일을 한 묶음으로 맞춤) → 그다음 같은 renew-cert/replace-ca를 다시 실행하면 서버 적용까지 이어서 한다"
+    [[ -e "$(APPLY_MARK)" ]] && say "  참고: 서버 적용 대기 표식이 있음($(APPLY_MARK))"
+  fi
+  return "$bad"
+}
+
+# 진행 기록 읽기. 필수 줄(state, runner)이 정확히 한 번씩, 다른 줄 없음일 때만 믿는다.
+# 출력: committed | swapping | none | broken
+journal_hint() {
+  local j; j="$(TLS_JOURNAL)"
+  [[ -e "$j" ]] || { echo none; return 0; }
+  if [[ "$(grep -c '' "$j")" == 2 && "$(grep -cE '^state=(swapping|committed)$' "$j")" == 1 && "$(grep -cE '^runner=' "$j")" == 1 ]]; then
+    sed -n 's/^state=//p' "$j"
+  else echo broken; fi
+}
 
 journal_write() { # $1 state, $2 runner CA 경로(없으면 빈 값). 임시 파일 → mv 로 한 번에 바꾼다.
   local j; j="$(TLS_JOURNAL)"
   printf 'state=%s\nrunner=%s\n' "$1" "$2" > "$j.tmp" && mv -f "$j.tmp" "$j"
 }
 
-# 남은 교체 흔적을 보고 일관된 상태로 맞춘다. 0 정상(할 일 없음 또는 맞춤) / 1 맞추지 못함(손 복구 필요)
+# 남은 흔적을 실제 파일로 판단해 한 묶음으로 맞춘다. 0 맞음 / 1 맞추지 못함(아무것도 지우지 않음)
+#   1) 쓸 묶음 고르기: 기록이 committed면 새 것(etc/tls, .tls.next) 우선, 그 밖(swapping·기록 없음·망가짐)은 옛 것(.tls.prev) 우선.
+#      후보 중 「온전하고 스스로 검증되는」 첫 묶음을 etc/tls로 둔다.
+#   2) CA 사본(share·Runner)을 etc/tls/ca.crt에서 다시 만든다.
+#   3) 한 묶음으로 맞은 것을 확인한 「뒤에만」 흔적(보관 이름·.new·.prev·기록)을 지운다.
 tls_recover() {
-  local j next prev share="$ROOT/share/ca.crt" state runner bad=0
-  j="$(TLS_JOURNAL)"; next="$(TLS_NEXT)"; prev="$(TLS_PREV)"
-  rm -f "$j.tmp"
-  if [[ ! -e "$j" ]]; then
-    # 기록 전에 끊겼다: 운영 파일은 하나도 바뀌지 않았다. 준비물만 지운다.
-    [[ -e "$next" || -e "$share.new" || -e "$share.prev" ]] && say "  지난 인증서 교체가 시작 전에 멈춤: 준비물만 지웁니다"
-    rm -rf "$next"; rm -f "$share.new" "$share.prev"
-    local r; r="$(runner_ca_file)"; [[ -n "$r" ]] && rm -f "$r.new" "$r.prev"
-    if [[ -d "$prev" && ! -e "$ETC/tls" ]]; then mv -T "$prev" "$ETC/tls" || return 1; fi
-    # 이전 판(ce0aac6)의 이름(.tls.prev.<pid>·.tls.stage.<pid>)이 남은 경우: etc/tls가 없으면 가장 최근 보관 이름을 되돌린다.
-    local old_prev; old_prev="$(ls -1dt "$ETC"/.tls.prev.* 2>/dev/null | head -n1 || true)"
-    if [[ ! -e "$ETC/tls" && -n "$old_prev" ]]; then say "  옛 이름의 보관 폴더를 되돌립니다: $old_prev"; mv -T "$old_prev" "$ETC/tls" || return 1; fi
-    [[ -e "$ETC/tls" ]] && rm -rf "$ETC"/.tls.stage.* "$ETC"/.tls.prev.*
-    return 0
+  local hint next prev picked="" cand c p
+  next="$(TLS_NEXT)"; prev="$(TLS_PREV)"
+  if [[ -z "$(tls_leftovers)" ]] && tls_consistency >/dev/null; then return 0; fi
+  hint="$(journal_hint)"
+  say "  인증서 상태 맞추기(실제 파일로 판단, 진행 기록=$hint는 힌트로만 씀)"
+  local cands=()
+  if [[ "$hint" == committed ]]; then cands=("$ETC/tls" "$next" "$prev")
+  else
+    cands=("$prev")
+    while IFS= read -r p; do cands+=("$p"); done < <(ls -1dt "$ETC"/.tls.prev.* 2>/dev/null || true)
+    cands+=("$ETC/tls" "$next")
   fi
-  state="$(sed -n 's/^state=//p' "$j")"; runner="$(sed -n 's/^runner=//p' "$j")"
-  case "$state" in
-    committed)
-      say "  지난 인증서 교체는 끝났지만 정리 전에 멈춤: 새 묶음을 유지하고 정리합니다"
-      [[ -d "$ETC/tls" ]] || { say "  복구 실패: etc/tls가 없습니다(보관 이름 $prev)"; return 1; }
-      rm -rf "$prev" "$next"; rm -f "$share.new" "$share.prev"
-      [[ -n "$runner" ]] && rm -f "$runner.new" "$runner.prev"
-      ;;
-    swapping)
-      say "  지난 인증서 교체가 중간에 멈춤: 교체 전 묶음으로 되돌립니다"
-      if [[ -d "$prev" ]]; then
-        if [[ -e "$ETC/tls" ]]; then rm -rf "$next" && mv -T "$ETC/tls" "$next" || bad=1; fi
-        ((bad)) || mv -T "$prev" "$ETC/tls" || bad=1
-      fi
-      [[ -d "$ETC/tls" ]] || bad=1
-      if [[ -e "$share.prev" ]]; then mv -f "$share.prev" "$share" || bad=1; fi
-      if [[ -n "$runner" && -e "$runner.prev" ]]; then mv -f "$runner.prev" "$runner" || bad=1; fi
-      if ((bad)); then say "  복구 실패: 옛 묶음 $prev, 옛 share $share.prev 를 확인하세요(기록 $j 는 남겨 둠)"; return 1; fi
-      rm -rf "$next"; rm -f "$share.new"; [[ -n "$runner" ]] && rm -f "$runner.new"
-      ;;
-    *) say "  알 수 없는 교체 기록: $j"; return 1 ;;
-  esac
-  rm -f "$j"
+  for cand in "${cands[@]}"; do if tls_set_valid "$cand"; then picked="$cand"; break; fi; done
+  if [[ -z "$picked" ]]; then
+    say "  맞추기 실패: 온전한 인증서 묶음을 찾지 못했습니다. 아무것도 지우지 않았습니다(보관본: $ROOT/var/tls-old)."
+    return 1
+  fi
+  if [[ "$picked" != "$ETC/tls" ]]; then
+    local discard="$ETC/.tls.discard.$$"
+    if [[ -e "$ETC/tls" ]]; then mv -T "$ETC/tls" "$discard" || { say "  맞추기 실패(etc/tls 옮기기)"; return 1; }; fi
+    if ! mv -T "$picked" "$ETC/tls"; then
+      [[ -e "$discard" ]] && mv -T "$discard" "$ETC/tls"
+      say "  맞추기 실패($picked 넣기)"; return 1
+    fi
+    say "  etc/tls ← ${picked##*/}"
+  fi
+  while IFS= read -r c; do
+    cmp -s "$ETC/tls/ca.crt" "$c" 2>/dev/null && continue
+    if install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$ETC/tls/ca.crt" "$c.new" && mv -f "$c.new" "$c"; then
+      say "  CA 사본을 etc/tls/ca.crt와 같게: $c"
+    else say "  맞추기 실패: $c"; return 1; fi
+  done < <(ca_copies)
+  tls_set_valid "$ETC/tls" || { say "  맞추기 실패: etc/tls 점검"; return 1; }
+  while IFS= read -r p; do [[ "$p" == "$(TLS_JOURNAL)" ]] || rm -rf "$p"; done < <(tls_leftovers)
+  rm -f "$(TLS_JOURNAL)"
+  tls_consistency >/dev/null || { say "  맞춘 뒤에도 일관되지 않음"; tls_consistency; return 1; }
+  say "  맞춤 완료: CA $(cert_thumb "$ETC/tls/ca.crt")"
   return 0
 }
-recover_or_die() { tls_recover || die "인증서 교체 흔적을 자동으로 맞추지 못했습니다. 위 줄의 경로를 확인하세요."; }
+recover_or_die() { tls_recover || die "인증서 파일을 한 묶음으로 맞추지 못했습니다. 위 줄의 경로를 확인하세요."; }
 
+# 인증서 묶음 교체(파일). 파일을 하나씩 덮어쓰지 않는다.
+#   준비: etc/.tls.next 에 지금 묶음 복사 + 새 파일 → 점검 → (CA를 바꿀 때) share/Runner CA는 .new 로 준비
+#   기록 swapping → etc/tls → .tls.prev, .tls.next → etc/tls, 사본 .new → 제자리 → 기록 committed → 흔적 정리
+#   어디서 끊겨도 다음 실행의 tls_recover가 실제 파일로 맞춘다(committed 전이면 옛 묶음, 뒤면 새 묶음).
+# 돌려주는 값: 0 바뀜 / 1 실패, 바꾸기 전 묶음 / 2 실패했고 맞추기도 실패(손 복구 필요)
+# $1 원본 폴더, $2 CA도 바꿀지(1/0)
 apply_tls_set() {
-  local src="$1" with_ca="$2" share_src="${3:-}" runner_src="${4:-}" runner_ca n f mode
-  local stage prev share="$ROOT/share/ca.crt"
+  local src="$1" with_ca="$2" n f mode c
+  local stage prev
   stage="$(TLS_NEXT)"; prev="$(TLS_PREV)"
-  runner_ca="$(runner_ca_file)"; [[ -n "$runner_src" ]] || runner_ca=""
   local files=(); for n in "${LEAFS[@]}"; do files+=("$n.crt" "$n.key"); done
   ((with_ca)) && files+=(ca.crt)
   tls_recover || return 2
-  discard() { rm -rf "$stage"; rm -f "$share.new" "$share.prev"; [[ -n "$runner_ca" ]] && rm -f "$runner_ca.new" "$runner_ca.prev"; return 0; }
-  # 준비. 여기서 실패하거나 끊기면 운영 파일은 하나도 바뀌지 않았다(기록 없음 → 다음 실행이 준비물만 지움).
+  local copies=(); while IFS= read -r c; do copies+=("$c"); done < <(ca_copies)
+  discard() { rm -rf "$stage"; for c in "${copies[@]}"; do rm -f "$c.new"; done; return 0; }
   cp -a "$ETC/tls" "$stage" || { say "  준비 실패(복사): $stage"; discard; return 1; }
   for f in "${files[@]}"; do
     mode=644; [[ "$f" == *.key ]] && mode=640
     install -o "$OWNER" -g "$SECRET_GROUP" -m "$mode" "$src/$f" "$stage/$f" || { say "  준비 실패(쓰기): $f"; discard; return 1; }
   done
-  if ! check_leaf_set "$stage" "$stage/ca.crt" 0 >/dev/null; then say "  준비한 인증서 묶음 점검 실패"; discard; return 1; fi
-  if [[ -n "$share_src" ]]; then
-    install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$share_src" "$share.new" && cp -a "$share" "$share.prev" ||
-      { say "  준비 실패(share/ca.crt)"; discard; return 1; }
+  if ! tls_set_valid "$stage"; then say "  준비한 인증서 묶음 점검 실패"; discard; return 1; fi
+  if ((with_ca)); then
+    for c in "${copies[@]}"; do
+      install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$stage/ca.crt" "$c.new" || { say "  준비 실패(CA 사본 $c)"; discard; return 1; }
+    done
   fi
-  if [[ -n "$runner_ca" ]]; then
-    install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 0644 "$runner_src" "$runner_ca.new" && cp -a "$runner_ca" "$runner_ca.prev" ||
-      { say "  준비 실패(Runner CA)"; discard; return 1; }
+  journal_write swapping "${copies[*]}" || { say "  교체 기록을 쓸 수 없음"; discard; return 1; }
+  local step="" ok=1
+  { step="옛 폴더 옮기기"; mv -T "$ETC/tls" "$prev"; } && { step="새 폴더 넣기"; mv -T "$stage" "$ETC/tls"; } || ok=0
+  if ((ok && with_ca)); then
+    for c in "${copies[@]}"; do step="CA 사본 $c"; mv -f "$c.new" "$c" || { ok=0; break; }; done
   fi
-  # 교체. 기록을 먼저 남긴다. 어디서 실패해도 tls_recover가 교체 전으로 되돌린다.
-  journal_write swapping "$runner_ca" || { say "  교체 기록을 쓸 수 없음"; discard; return 1; }
-  local step=""
-  { step="옛 폴더 옮기기"; mv -T "$ETC/tls" "$prev"; } &&
-  { step="새 폴더 넣기"; mv -T "$stage" "$ETC/tls"; } &&
-  { step="share/ca.crt"; [[ -z "$share_src" ]] || mv -f "$share.new" "$share"; } &&
-  { step="Runner CA"; [[ -z "$runner_ca" ]] || mv -f "$runner_ca.new" "$runner_ca"; } &&
-  { step="완료 기록"; journal_write committed "$runner_ca"; } || {
-    say "  교체 실패($step): 되돌립니다"
+  ((ok)) && { step="완료 기록"; journal_write committed "${copies[*]}" || ok=0; }
+  if ((ok == 0)); then
+    say "  교체 실패($step): 실제 파일로 맞춥니다"
     tls_recover && return 1
     return 2
-  }
-  # 끝: 정리(여기서 끊기면 다음 실행이 committed 기록을 보고 마저 정리한다)
+  fi
   tls_recover >/dev/null || true
   return 0
 }
 
-# apply_tls_set 결과로 끝내기. $1 결과 코드, $2 보관 폴더, $3 무엇을 하다가
-tls_set_failed() {
+tls_set_failed() { # $1 결과 코드, $2 보관 폴더, $3 무엇을 하다가
   case "$1" in
     1) die "$3 실패: 교체 전 상태 그대로입니다(보관본 $2)." ;;
-    *) die "$3 실패: 되돌리기도 실패했습니다. 보관본 $2 로 etc/tls·share/ca.crt를 손으로 되돌리세요." ;;
+    *) die "$3 실패: 파일을 한 묶음으로 맞추지도 못했습니다. 보관본 $2 로 etc/tls를 손으로 되돌린 뒤 recover-tls 하세요." ;;
   esac
 }
 
 save_tls_old() { # 지금 파일을 var/tls-old/<시각>/ 에 보관. 출력: 보관 폴더
-  local dest="$ROOT/var/tls-old/$(date -u +%Y%m%dT%H%M%SZ)-$$" f
-  for f in ca.crt web.crt web.key api.crt api.key db.crt db.key; do
-    [[ -r "$ETC/tls/$f" ]] || die "지금 인증서 묶음이 온전하지 않습니다(없음: etc/tls/$f). 보관하지 않고 멈춥니다."
-  done
+  local dest="$ROOT/var/tls-old/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  tls_set_valid "$ETC/tls" || die "지금 인증서 묶음이 온전하지 않습니다. 보관하지 않고 멈춥니다(recover-tls)."
   mkdir -p "$ROOT/var/tls-old" && chmod 0700 "$ROOT/var" "$ROOT/var/tls-old"
   cp -a "$ETC/tls" "$dest"
-  [[ -r "$ROOT/share/ca.crt" ]] && cp -a "$ROOT/share/ca.crt" "$dest/share-ca.crt"
-  local runner_ca; runner_ca="$(runner_ca_file)"
-  [[ -n "$runner_ca" && -r "$runner_ca" ]] && cp -a "$runner_ca" "$dest/runner-ca.crt"
   echo "$dest"
 }
 
@@ -571,11 +627,38 @@ restart_and_probe() { # $1 검증 CA → 0이면 내미는 인증서가 etc/tls�
   [[ "$got" == "$want" ]]
 }
 
+leafs_equal() { # $1 폴더의 서버 인증서·키가 etc/tls와 같은가
+  local n
+  for n in "${LEAFS[@]}"; do cmp -s "$1/$n.crt" "$ETC/tls/$n.crt" && cmp -s "$1/$n.key" "$ETC/tls/$n.key" || return 1; done
+}
+
+mark_apply() { # 파일은 바꾸지만 서버 적용(restart·확인)이 아직인 상태를 남긴다. 실제 판정은 내미는 인증서로 한다.
+  mkdir -p "$ROOT/var" && printf 'ca=%s\nwhy=%s\n' "$(cert_thumb "$1")" "$2" > "$(APPLY_MARK).tmp" && mv -f "$(APPLY_MARK).tmp" "$(APPLY_MARK)"
+}
+
+# 서버에 적용: 켜져 있으면 실제로 내미는 인증서가 파일과 같을 때까지 확인한다(다르면 restart). 0 적용됨 / 1 실패
+apply_to_service() { # $1 Runner도 restart할지(1/0)
+  if ! systemctl is-active --quiet "$UNIT"; then
+    say "  서버가 꺼져 있습니다. 다음 start 때 이 파일로 뜹니다."; rm -f "$(APPLY_MARK)"; return 0
+  fi
+  local got exp; exp="$(expected_serials "$ETC/tls")"; got="$(probe_serials "$ETC/tls/ca.crt")"
+  if [[ "$got" == "$exp" ]]; then say "  실행 중 서버가 이미 이 인증서를 내밉니다($got)"
+  else restart_and_probe "$ETC/tls/ca.crt" || return 1; fi
+  if (($1)) && runner_installed && systemctl is-active --quiet "$RUNNER_UNIT"; then
+    systemctl restart "$RUNNER_UNIT" || { say "  Runner restart 실패"; return 1; }
+    say "  Runner restart(새 CA를 다시 읽음)"
+  fi
+  rm -f "$(APPLY_MARK)"
+  return 0
+}
+
+# 같은 CA 갱신. 목표 상태 기준으로 멱등: 파일이 이미 새 인증서면 서버 적용만 이어서 한다.
 cmd_renew_cert() {
   load_env
-  local new="${1:?사용법: agent-wbs renew-cert <새 인증서 폴더>}" ca="$ROOT/share/ca.crt" min=$((300 * 86400))
+  local new="${1:?사용법: agent-wbs renew-cert <새 인증서 폴더>}" ca min=$((300 * 86400))
   new="$(cd "$new" && pwd)"
   recover_or_die
+  ca="$ETC/tls/ca.crt"
   say "1. 새 파일 점검(지금 CA로 검증, 키 짝, SAN, 남은 기간 300일 이상)"
   if [[ -e "$new/ca.crt" ]] && ! cmp -s "$new/ca.crt" "$ca"; then
     die "새 폴더의 ca.crt가 지금 CA와 다릅니다. renew-cert는 같은 CA 전용입니다. CA를 바꿀 때는 replace-ca를 쓰세요(설계 5.9)."
@@ -583,23 +666,29 @@ cmd_renew_cert() {
   check_leaf_set "$new" "$ca" "$min" || die "새 인증서 점검 실패. 아무것도 바꾸지 않았습니다."
   "$OPENSSL" x509 -in "$ca" -noout -checkend "$min" >/dev/null ||
     die "CA의 남은 기간이 300일보다 짧습니다($(cert_days_left "$ca")일). 갱신 대신 CA 교체(replace-ca)를 하세요(설계 5.9). 아무것도 바꾸지 않았습니다."
-  say "2. 지금 파일 보관"
-  local old; old="$(save_tls_old)"; say "  보관: $old"
-  say "3. 새 파일로 교체(etc/tls, 새 폴더에 모두 쓰고 점검한 뒤 한 번에)"
-  local rc=0; apply_tls_set "$new" 0 || rc=$?
-  ((rc == 0)) || tls_set_failed "$rc" "$old" "인증서 교체"
-  if ! systemctl is-active --quiet "$UNIT"; then
-    say "서비스가 꺼져 있어 restart·접속 확인을 하지 않았습니다. 다음 start 때 새 인증서로 뜹니다."; return 0
+  local old="" rc=0
+  if leafs_equal "$new"; then
+    say "2·3. 파일은 이미 이 새 인증서입니다(지난 실행이 파일까지 바꿈). 서버 적용만 확인합니다"
+  else
+    say "2. 지금 파일 보관"
+    old="$(save_tls_old)"; say "  보관: $old"
+    say "3. 새 파일로 교체(etc/tls, 새 폴더에 모두 쓰고 점검한 뒤 한 번에)"
+    mark_apply "$ca" renew-cert
+    apply_tls_set "$new" 0 || rc=$?
+    ((rc == 0)) || { rm -f "$(APPLY_MARK)"; tls_set_failed "$rc" "$old" "인증서 교체"; }
   fi
-  say "4. 서버 restart → 5. 내미는 인증서 일련번호 확인"
-  if restart_and_probe "$ca"; then say "완료: web·api·db가 새 인증서를 내밉니다."; return 0; fi
+  say "4. 서버 적용(실제로 내미는 인증서 확인, 다르면 restart)"
+  if apply_to_service 0; then say "완료: 파일과 실행 중 서버가 새 인증서로 같습니다."; return 0; fi
+  if [[ -z "$old" ]]; then die "서버 적용 실패(파일은 이미 새 인증서). 'agent-wbs status'를 본 뒤 같은 명령을 다시 실행하세요."; fi
   say "6. 실패: 보관본으로 되돌리고 다시 restart"
   rc=0; apply_tls_set "$old" 0 || rc=$?
   ((rc == 0)) || tls_set_failed 2 "$old" "되돌리기"
-  restart_and_probe "$ca" && say "  되돌림 확인: 옛 인증서로 접속됨" || say "  되돌린 뒤에도 접속 확인 실패. 'agent-wbs status'를 보세요."
+  apply_to_service 0 && say "  되돌림 확인: 옛 인증서로 접속됨" || say "  되돌린 뒤에도 접속 확인 실패. 'agent-wbs status'를 보세요."
   die "인증서 갱신 실패(옛 파일로 되돌림)"
 }
 
+# CA 교체. 목표 상태 기준으로 멱등:
+#   지금 CA = 옛 지문 → 교체부터 / 지금 CA = 새 지문 → 파일은 끝남, 서버 적용(restart·Runner)만 이어서 / 둘 다 아님 → 거부
 cmd_replace_ca() {
   load_env
   local new="" new_thumb="" old_thumb=""
@@ -618,39 +707,45 @@ cmd_replace_ca() {
   recover_or_die
   say "1. 새 CA 점검(자기 서명, CA:TRUE, 이름 제약, 지문, 남은 기간 5년 이상)"
   [[ -r "$ca" ]] || die "새 CA가 없습니다: $ca"
-  [[ "$(norm_thumb "$old_thumb")" == "$(cert_thumb "$ROOT/share/ca.crt")" ]] ||
-    die "--old-thumbprint가 지금 설치된 CA의 지문과 다릅니다. 아무것도 바꾸지 않았습니다."
   [[ "$(norm_thumb "$new_thumb")" == "$(cert_thumb "$ca")" ]] || die "--new-thumbprint가 새 CA의 지문과 다릅니다."
-  [[ "$(cert_thumb "$ca")" != "$(cert_thumb "$ROOT/share/ca.crt")" ]] || die "새 CA가 지금 CA와 같습니다. 같은 CA면 renew-cert를 쓰세요."
+  [[ "$(norm_thumb "$new_thumb")" != "$(norm_thumb "$old_thumb")" ]] || die "새 CA와 옛 CA 지문이 같습니다. 같은 CA면 renew-cert를 쓰세요."
   "$OPENSSL" verify -CAfile "$ca" "$ca" >/dev/null 2>&1 || die "새 CA가 자기 서명 인증서가 아닙니다."
   "$OPENSSL" x509 -in "$ca" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' || die "새 CA에 CA:TRUE가 없습니다."
   "$OPENSSL" x509 -in "$ca" -noout -ext nameConstraints 2>/dev/null | grep -q 'Permitted' || die "새 CA에 이름 제약(nameConstraints)이 없습니다."
   "$OPENSSL" x509 -in "$ca" -noout -checkend $((5 * 365 * 86400)) >/dev/null || die "새 CA의 남은 기간이 5년보다 짧습니다."
   say "2. 서버 인증서 셋을 새 CA로 검증"
   check_leaf_set "$new" "$ca" "$min" || die "새 인증서 점검 실패. 아무것도 바꾸지 않았습니다."
-  say "3. 지금 파일 보관(옛 CA 포함)"
-  local old; old="$(save_tls_old)"; say "  보관: $old"
-  local runner_ca; runner_ca="$(runner_ca_file)"
-  say "4. etc/tls·share/ca.crt$([[ -n "$runner_ca" ]] && echo "·$runner_ca") 함께 교체(모두 준비·점검한 뒤 한 번에)"
-  local rc=0; apply_tls_set "$new" 1 "$ca" "$ca" || rc=$?
-  ((rc == 0)) || tls_set_failed "$rc" "$old" "CA 교체"
-  local ok=1
-  if systemctl is-active --quiet "$UNIT"; then
-    say "5. 서버 restart → 6. 새 CA로 내미는 인증서 확인"
-    restart_and_probe "$ROOT/share/ca.crt" || ok=0
-    if ((ok)) && runner_installed && systemctl is-active --quiet "$RUNNER_UNIT"; then
-      systemctl restart "$RUNNER_UNIT" || { say "  Runner restart 실패"; ok=0; }
+  local cur; cur="$(cert_thumb "$ETC/tls/ca.crt")"
+  local old="" rc=0 need_runner=0 swapped=0
+  [[ -e "$(APPLY_MARK)" ]] && need_runner=1
+  if [[ "$cur" == "$(norm_thumb "$new_thumb")" ]]; then
+    say "3·4. 설치된 CA가 이미 새 CA입니다(지난 실행이 파일까지 바꿈)"
+    if ! leafs_equal "$new"; then
+      say "  서버 인증서는 이 폴더와 달라 새 폴더 것으로 맞춥니다"
+      old="$(save_tls_old)"; mark_apply "$ca" replace-ca; need_runner=1
+      apply_tls_set "$new" 1 || rc=$?
+      ((rc == 0)) || tls_set_failed "$rc" "$old" "CA 교체"
     fi
+  elif [[ "$cur" == "$(norm_thumb "$old_thumb")" ]]; then
+    say "3. 지금 파일 보관(옛 CA 포함)"
+    old="$(save_tls_old)"; say "  보관: $old"
+    say "4. etc/tls와 CA 사본($(ca_copies | tr '\n' ' '))을 함께 교체(모두 준비·점검한 뒤 한 번에)"
+    mark_apply "$ca" replace-ca; need_runner=1; swapped=1
+    apply_tls_set "$new" 1 || rc=$?
+    ((rc == 0)) || { rm -f "$(APPLY_MARK)"; tls_set_failed "$rc" "$old" "CA 교체"; }
   else
-    say "서버가 꺼져 있어 restart·접속 확인을 하지 않았습니다."
+    die "지금 설치된 CA($cur)가 --old-thumbprint도 --new-thumbprint도 아닙니다. 아무것도 바꾸지 않았습니다."
   fi
-  if ((ok)); then say "완료: 새 CA로 교체했습니다. 브라우저 확인 뒤 Windows에서 옛 CA를 지문으로만 지우세요(owner-cert.md 3-3)."; return 0; fi
+  say "5. 서버 적용(실제로 내미는 인증서가 새 CA 체인인지 확인, 다르면 restart) → Runner restart"
+  if apply_to_service "$need_runner"; then
+    say "완료: 파일·CA 사본·실행 중 서버가 모두 새 CA입니다. 브라우저 확인 뒤 Windows에서 옛 CA를 지문으로만 지우세요(owner-cert.md 3-3)."
+    return 0
+  fi
+  if ((swapped == 0)); then die "서버 적용 실패(파일은 이미 새 CA). 'agent-wbs status'를 본 뒤 같은 명령을 다시 실행하세요."; fi
   say "7. 실패: 보관본으로 되돌리고 restart"
-  local old_runner="$old/runner-ca.crt"; [[ -r "$old_runner" ]] || old_runner="$old/ca.crt"
-  rc=0; apply_tls_set "$old" 1 "$old/share-ca.crt" "$old_runner" || rc=$?
+  rc=0; apply_tls_set "$old" 1 || rc=$?
   ((rc == 0)) || tls_set_failed 2 "$old" "되돌리기"
-  restart_and_probe "$ROOT/share/ca.crt" && say "  되돌림 확인: 옛 CA로 접속됨" || say "  되돌린 뒤에도 접속 확인 실패. 'agent-wbs status'를 보세요."
-  if runner_installed && systemctl is-active --quiet "$RUNNER_UNIT"; then systemctl restart "$RUNNER_UNIT" || true; fi
+  apply_to_service 1 && say "  되돌림 확인: 옛 CA로 접속됨" || say "  되돌린 뒤에도 접속 확인 실패. 'agent-wbs status'를 보세요."
   die "CA 교체 실패(옛 CA로 되돌림)"
 }
 
