@@ -38,7 +38,7 @@ for v in "$stack-pgdata" "$stack-data"; do docker volume inspect "$v" >/dev/null
 # ---------- 준비: 시험 저장소(W1 판 + 이 작업 트리의 설치기·스크립트), 가짜 systemctl, 인증서 ----------
 repo="$S/repo"; mkdir -p "$repo"
 git -C "$src_repo" archive "$W1_REF" | tar -x -C "$repo"
-for f in install.sh agent-wbs/deploy/install agent-wbs/deploy/backup.sh agent-wbs/deploy/restore.sh agent-wbs/deploy/restore-rehearsal.sh; do
+for f in install.sh agent-wbs/deploy/install agent-wbs/deploy/backup.sh agent-wbs/deploy/restore.sh agent-wbs/deploy/restore-rehearsal.sh agent-wbs/deploy/json-same.mjs; do
   rm -rf "${repo:?}/$f"; cp -a "$src_repo/$f" "$repo/$f"
 done
 # sudo 없이는 root 소유 키를 만들 수 없어, 시험 저장소의 compose 사본에서만 postgres 키를 999 소유 임시 사본으로 읽게 한다(fixtures/patch-compose-nonroot.py 머리말).
@@ -231,6 +231,42 @@ check "새 CA: share/ca.crt·Runner CA 함께 바뀜" bash -c 'cmp -s "$1" "$3" 
 check "새 CA로 접속됨" curl -fsS --max-time 10 -o /dev/null --cacert "$next/ca.crt" "https://127.0.0.1:$PORT/health/db"
 check "옛 CA로는 접속 거부" bash -c '! curl -fsS --max-time 10 -o /dev/null --cacert "$1" "https://127.0.0.1:$2/health/db" 2>/dev/null' _ "$old_ca" "$PORT"
 grep -E '내미는|파일의' "$S/replace.log" | sed 's/^/   /' | tee -a "$result" >&2 || true
+
+# ---------- 7-1. 리뷰 P1-1: 설치판 restore는 manifest의 이미지(꼬리표+ID)로만 ----------
+log "7-1. 설치판 agent-wbs restore — 백업 manifest 이미지 검증을 거친다"
+bk="$(find "$P/var/backups" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+set +e
+"$P/bin/agent-wbs" restore "$bk" > "$S/restore-wrap.log" 2>&1; rc_ok=$?
+bad_bk="$S/backup-badid"; cp -a "$bk" "$bad_bk"
+sed -i "s/^image_id=.*/image_id=sha256:$(printf '0%.0s' $(seq 64))/" "$bad_bk/manifest.txt"
+"$P/bin/agent-wbs" restore "$bad_bk" > "$S/restore-badid.log" 2>&1; rc_bad=$?
+set -e
+check "restore(정상 manifest): manifest와 ID 같음으로 고른 뒤, 볼륨이 있어 멈춤(코드 3)" bash -c 'grep -q "manifest와 ID 같음" "$1" && [[ "$2" == 3 ]]' _ "$S/restore-wrap.log" "$rc_ok"
+check "restore(이미지 ID 다른 manifest): 코드 6, 직접 정함 아님" bash -c '[[ "$2" == 6 ]] && ! grep -q "직접 정함" "$1"' _ "$S/restore-badid.log" "$rc_bad"
+check "restore 시도 뒤 운영 스택 그대로(health)" curl -fsS --max-time 10 -o /dev/null --cacert "$P/share/ca.crt" "https://127.0.0.1:$PORT/health/db"
+
+# ---------- 7-2. 리뷰 P2-4: 설치판 rehearsal은 설치된 Runner 위치를 쓴다(원래 저장소 없이) ----------
+log "7-2. 설치판 agent-wbs rehearsal tls/http (Runner 설치 흉내: <prefix>/agent-runner/current, runtime node)"
+set +e
+"$P/bin/agent-wbs" rehearsal tls > "$S/rh-inst-norunner.log" 2>&1; rc=$?
+set -e
+check "Runner 없으면 DB 작업 전에 멈춤(코드 2)" bash -c '[[ "$2" == 2 ]] && grep -q "Runner 코드가 없습니다" "$1" && [[ $(docker ps -aq --filter "label=com.docker.compose.project=awbs-w2-irh-src" | wc -l) == 0 ]]' _ "$S/rh-inst-norunner.log" "$rc"
+# W3 설치 모습 흉내: 원래 저장소가 아닌 사본(소스+의존성)과 runtime node 링크
+mkdir -p "$prefix/agent-runner/releases" "$prefix/agent-runner/runtime/node-sim/bin"
+cp -a "$src_repo/agent-runner" "$prefix/agent-runner/releases/sim"
+ln -sfn releases/sim "$prefix/agent-runner/current"
+ln -sfn "$(command -v node)" "$prefix/agent-runner/runtime/node-sim/bin/node"
+ln -sfn node-sim "$prefix/agent-runner/runtime/current"
+set +e
+env REHEARSAL_PREFIX=awbs-w2-irh REHEARSAL_SRC_PORT=25483 REHEARSAL_DST_PORT=25484 REHEARSAL_SKIP_RUNNER_PROGRAM=1 \
+  "$P/bin/agent-wbs" rehearsal tls > "$S/rh-inst-tls.log" 2>&1; rc_tls=$?
+env REHEARSAL_PREFIX=awbs-w2-irhh REHEARSAL_SRC_PORT=25485 REHEARSAL_DST_PORT=25486 \
+  "$P/bin/agent-wbs" rehearsal http --compose "$oldcompose" --image-tag "$OLD_IMAGE_TAG" > "$S/rh-inst-http.log" 2>&1; rc_http=$?
+set -e
+grep -E '결과:|API 응답 본문|heartbeat|세션 기록|key=' "$S/rh-inst-tls.log" "$S/rh-inst-http.log" | sed 's/^/   /' | tee -a "$result" >&2 || true
+check "설치판 rehearsal tls 통과" bash -c '[[ "$2" == 0 ]] && grep -q "결과: 통과(tls" "$1"' _ "$S/rh-inst-tls.log" "$rc_tls"
+check "설치판 rehearsal http 통과(옛 꼬리표 $OLD_IMAGE_TAG·옛 compose, 실제 Runner 실행 포함)" bash -c '[[ "$2" == 0 ]] && grep -q "결과: 통과(http" "$1" && grep -q "이미지 꼬리표 $3" "$1"' _ "$S/rh-inst-http.log" "$rc_http" "$OLD_IMAGE_TAG"
+check "리허설 뒤 임시 구성 0" bash -c '[[ $(docker ps -aq --filter "label=com.docker.compose.project=awbs-w2-irh-src" --filter "label=com.docker.compose.project=awbs-w2-irh-dst" | wc -l) == 0 && $(docker volume ls -q --filter name=^awbs-w2-irh | wc -l) == 0 ]]'
 
 # ---------- 8. T-17 제거: 프로그램만 내리고 etc/·var/·볼륨은 남긴다 ----------
 log "8. uninstall.sh"

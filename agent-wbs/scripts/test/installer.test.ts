@@ -278,7 +278,7 @@ describe('T-16 설치기 안전장치', () => {
     await writeFile(badPin, '12ab56\n', { mode: 0o600 });
     const bad = await install(state, prefix, [`--login-pin-file=${badPin}`]);
     expect(bad.code).toBe(3);
-    expect(bad.out).toContain('숫자 6자리가 아닙니다');
+    expect(bad.out).toContain('숫자 6자리가 아니거나');
     expect(bad.out).not.toContain('12ab56');
     expect(existsSync(prefix)).toBe(false);
     const pin = join(root, 'pin-good');
@@ -288,13 +288,49 @@ describe('T-16 설치기 안전장치', () => {
     expect(good.out).not.toContain('480215');
     const P = join(prefix, 'agent-wbs');
     expect(await readFile(join(P, 'etc/secrets/login-pin'), 'utf8')).toBe('480215\n');
-    expect(await mode(join(P, 'etc/secrets/login-pin'))).toBe('640');
+    expect(await mode(join(P, 'etc/secrets/login-pin'))).toBe('600');
+    expect((await stat(join(P, 'etc/secrets/login-pin'))).uid).toBe(userInfo().uid);
     await writeFile(pin, '999999\n');
     const again = await install(state, prefix, [`--login-pin-file=${pin}`]);
     expect(again.code, again.out).toBe(0);
     expect(again.out).toContain('완료: 바뀐 것 0 개');
     expect(await readFile(join(P, 'etc/secrets/login-pin'), 'utf8')).toBe('480215\n');
   });
+
+  test('로그인 PIN: 쉬운 번호는 서버와 같은 규칙으로 거부(값 출력 없음), compose가 login_pin을 쓰면 PIN 없이 설치 거부', async () => {
+    const state = await newState('pinweak');
+    for (const [i, weak] of ['111111', '123456', '909090', '345345', '654321', '901234'].entries()) {
+      const f = join(root, `pin-weak-${String(i)}`);
+      await writeFile(f, `${weak}\n`, { mode: 0o600 });
+      const prefix = join(root, `ppinweak-${String(i)}`);
+      const r = await install(state, prefix, [`--login-pin-file=${f}`]);
+      expect(r.code, weak).toBe(3);
+      expect(r.out).toContain('쉬운 번호');
+      expect(r.out).not.toContain(weak);
+      expect(existsSync(prefix)).toBe(false);
+    }
+    // login_pin을 쓰는 compose 판(PIN 작업 병합 뒤 모습)을 별도 시험 저장소로 흉내 낸다
+    const repo2 = join(root, 'repo-pin');
+    await cp(repo, repo2, { recursive: true });
+    const composeFile = join(repo2, 'agent-wbs/deploy/compose.prod.yaml');
+    await writeFile(composeFile, `${await readFile(composeFile, 'utf8')}\n# login_pin 시험 표식\n`);
+    execFileSync('git', ['-C', repo2, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'pin compose']);
+    const prefix = join(root, 'ppinneed');
+    const run2 = (extra: string[]) => sh('bash', [join(repo2, 'install.sh'), `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', ...extra], baseEnv(state));
+    const no = await run2([]);
+    expect(no.code).toBe(3);
+    expect(no.out).toContain('--ask-login-pin');
+    const good = join(root, 'pin-need-good');
+    await writeFile(good, '480215\n', { mode: 0o600 });
+    const yes = await run2([`--login-pin-file=${good}`]);
+    expect(yes.code, yes.out).toBe(0);
+    expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
+    await chmod(join(prefix, 'agent-wbs/etc/secrets/login-pin'), 0o640);
+    const bad = await awbs(state, prefix, ['preflight']);
+    expect(bad.code).toBe(3);
+    expect(bad.out).toContain('login-pin');
+    expect((await awbs(state, prefix, ['login-link'])).code).toBe(2);
+  }, 60_000);
 
   test('Windows 드라이브(/mnt/c/…) prefix는 거부한다', async () => {
     const state = await newState('drvfs');
@@ -498,4 +534,225 @@ describe('T-19 만료 경고 · 갱신 거부(T-11 일부) · CA 교체 거부(T
     expect(await readFile(join(P, 'etc/tls/ca.crt'))).toEqual(await readFile(join(next, 'ca.crt')));
     expect((await lstat(join(P, 'share/ca.crt'))).mode & 0o777).toBe(0o644);
   });
+});
+
+// ---------- Codex 리뷰(W2-review-codex.md) 지적별 실패 주입 ----------
+describe('리뷰 P1-1 설치판 restore·rehearsal은 백업 이미지 검증을 우회하지 않는다', () => {
+  test('restore: 설치 설정의 꼬리표를 넘기지 않아 이미지 ID가 다른 백업은 거부(코드 6), --image-tag만 직접 지정', async () => {
+    const state = await newState('rv-restore');
+    const prefix = join(root, 'p-rv-restore');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const tag = git('rev-parse', '--short', 'HEAD');
+    const backup = join(root, 'rv-backup');
+    await mkdir(backup, { recursive: true });
+    const other = `sha256:${'0'.repeat(64)}`;
+    await writeFile(join(backup, 'manifest.txt'), `database=awbs\nxid_epoch=0\nimage_tag=${tag}\nimage_id=${other}\nweb_image_id=${other}\ngit_commit=x\n`);
+    const r = await awbs(state, prefix, ['restore', backup]);
+    expect(r.code, r.out).toBe(6);
+    expect(r.out).toContain('이미지 ID가 백업 때와 다릅니다');
+    expect(r.out).not.toContain('직접 정함');
+    expect(await calls(state)).not.toMatch(/docker compose .* up/);
+    // 이미지 ID가 아예 없는 옛 manifest도 거부
+    await writeFile(join(backup, 'manifest.txt'), `database=awbs\nxid_epoch=0\nimage_tag=${tag}\n`);
+    expect((await awbs(state, prefix, ['restore', backup])).code).toBe(6);
+    // 사람이 명시하면 그때만 「직접 정함」
+    const explicit = await awbs(state, prefix, ['restore', '--image-tag', tag, backup]);
+    expect(explicit.out).toContain('이미지 직접 지정');
+  }, 60_000);
+
+  test('rehearsal http: --compose·--image-tag 없으면 거부, 주면 그 옛 꼬리표·compose를 쓴다(설치 설정 꼬리표 아님)', async () => {
+    const state = await newState('rv-rh');
+    const prefix = join(root, 'p-rv-rh');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const runner = { REHEARSAL_RUNNER_DIR: join(repoRoot, 'agent-runner'), REHEARSAL_NODE: process.execPath };
+    await rm(join(state, 'calls'), { force: true });
+    const noArgs = await awbs(state, prefix, ['rehearsal', 'http'], runner);
+    expect(noArgs.code).toBe(2);
+    const oldCompose = join(root, 'old-compose.yaml');
+    await writeFile(oldCompose, execFileSync('git', ['-C', repoRoot, 'show', '7633d24:agent-wbs/deploy/compose.prod.yaml']));
+    const r = await awbs(state, prefix, ['rehearsal', 'http', '--compose', oldCompose, '--image-tag', '827b06c'], { ...runner, REHEARSAL_HOME: join(root, 'rv-rh-home') });
+    // 가짜 docker에는 827b06c 이미지가 없으므로 이미지 확인에서 멈춘다 → 쓴 꼬리표가 옛 꼬리표임을 보여 준다
+    expect(r.code).toBe(3);
+    expect(r.out).toContain('awbs-app:827b06c');
+    expect(await calls(state)).not.toMatch(/docker compose/);
+  }, 60_000);
+
+  test('P2-4 설치판 rehearsal: Runner 코드가 없으면 DB 작업 전에 멈춘다', async () => {
+    const state = await newState('rv-rh-runner');
+    const prefix = join(root, 'p-rv-rh-runner');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    await rm(join(state, 'calls'), { force: true });
+    const r = await awbs(state, prefix, ['rehearsal', 'tls']);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('리허설에 쓸 Runner 코드가 없습니다');
+    expect(r.out).toContain(join(prefix, 'agent-runner/current'));
+    expect(await calls(state)).not.toMatch(/docker (compose|run|volume)/);
+  }, 60_000);
+});
+
+describe('리뷰 P1-2 인증서 묶음 교체는 쓰기·바꾸기 실패에도 섞이지 않는다', () => {
+  const tlsDigest = async (P: string) => {
+    const out: string[] = [];
+    for (const f of ['ca.crt', 'web.crt', 'web.key', 'api.crt', 'api.key', 'db.crt', 'db.key']) out.push(execFileSync('sha256sum', [join(P, 'etc/tls', f)]).toString().split(' ')[0] ?? '');
+    out.push(execFileSync('sha256sum', [join(P, 'share/ca.crt')]).toString().split(' ')[0] ?? '');
+    return out.join(' ');
+  };
+
+  test('renew-cert: web.key 쓰기 실패·폴더 넣기 실패 → 교체 전 그대로, preflight 통과, 다시 하면 성공', async () => {
+    const state = await newState('rv-renew');
+    const prefix = join(root, 'p-rv-renew');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const P = join(prefix, 'agent-wbs');
+    const before = await tlsDigest(P);
+    const fresh = join(root, 'rv-renew-new');
+    makeCerts(fresh, { CA_DIR: certs });
+    const w = await awbs(state, prefix, ['renew-cert', fresh], { FAKE_FAIL_INSTALL_MATCH: 'web.key' });
+    expect(w.code, w.out).not.toBe(0);
+    expect(w.out).toContain('교체 전 상태 그대로');
+    expect(await tlsDigest(P)).toBe(before);
+    expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
+    await rm(join(state, 'count-mv'), { force: true });
+    const m = await awbs(state, prefix, ['renew-cert', fresh], { FAKE_FAIL_MV_MATCH: '/etc/tls' });
+    expect(m.code).not.toBe(0);
+    expect(await tlsDigest(P)).toBe(before);
+    expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
+    expect((await readdir(join(P, 'etc'))).filter((n) => n.startsWith('.tls.'))).toEqual([]);
+    const ok = await awbs(state, prefix, ['renew-cert', fresh]);
+    expect(ok.code, ok.out).toBe(0);
+    expect(await readFile(join(P, 'etc/tls/web.key'))).toEqual(await readFile(join(fresh, 'web.key')));
+    expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
+  }, 60_000);
+
+  test('replace-ca: share/ca.crt·Runner CA 바꾸기 실패 → etc/tls·share·Runner CA 모두 옛 CA로 되돌림', async () => {
+    const state = await newState('rv-replace');
+    const prefix = join(root, 'p-rv-replace');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const P = join(prefix, 'agent-wbs');
+    await mkdir(join(prefix, 'agent-runner/etc'), { recursive: true });
+    await cp(join(certs, 'ca.crt'), join(prefix, 'agent-runner/etc/ca.crt'));
+    const before = await tlsDigest(P);
+    const runnerBefore = await readFile(join(prefix, 'agent-runner/etc/ca.crt'));
+    const next = join(root, 'rv-replace-next');
+    makeCerts(next);
+    const thumb = (f: string) => execFileSync('openssl', ['x509', '-in', f, '-noout', '-fingerprint', '-sha1']).toString().split('=')[1]?.replace(/[:\s]/g, '') ?? '';
+    const args = ['replace-ca', next, '--new-thumbprint', thumb(join(next, 'ca.crt')), '--old-thumbprint', thumb(join(certs, 'ca.crt'))];
+    for (const match of ['share/ca.crt', 'agent-runner/etc/ca.crt']) {
+      await rm(join(state, 'count-mv'), { force: true });
+      const r = await awbs(state, prefix, args, { FAKE_FAIL_MV_MATCH: match });
+      expect(r.code, `${match} ${r.out}`).not.toBe(0);
+      expect(r.out).toContain('교체 전 상태 그대로');
+      expect(await tlsDigest(P)).toBe(before);
+      expect(await readFile(join(prefix, 'agent-runner/etc/ca.crt'))).toEqual(runnerBefore);
+      expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
+    }
+    const w = await awbs(state, prefix, args, { FAKE_FAIL_INSTALL_MATCH: 'agent-runner/etc/ca.crt.new' });
+    expect(w.code).not.toBe(0);
+    expect(await tlsDigest(P)).toBe(before);
+    const ok = await awbs(state, prefix, args);
+    expect(ok.code, ok.out).toBe(0);
+    for (const f of [join(P, 'etc/tls/ca.crt'), join(P, 'share/ca.crt'), join(prefix, 'agent-runner/etc/ca.crt')]) {
+      expect(await readFile(f)).toEqual(await readFile(join(next, 'ca.crt')));
+    }
+  }, 60_000);
+});
+
+describe('리뷰 P1-3 업그레이드 적용 실패 뒤 재실행은 적용을 다시 한다', () => {
+  test('reload 실패 → 다시 실행하면 reload·health를 다시 하고, 끝나야 「바뀐 것 0」', async () => {
+    const state = await newState('rv-upgrade');
+    const prefix = join(root, 'p-rv-upgrade');
+    const P = join(prefix, 'agent-wbs');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    await mkdir(join(state, 'active'), { recursive: true });
+    await writeFile(join(state, 'active/agent-wbs.service'), '');
+    await writeFile(join(repo, 'docs/ops/rv-upgrade.md'), 'x\n');
+    const v2 = commit('rv upgrade');
+    const reloads = async () => ((await calls(state)).match(/systemctl reload agent-wbs\.service/g) ?? []).length;
+    const first = await install(state, prefix, ['--skip-backup'], { FAKE_SYSTEMCTL_FAIL: 'reload:1' });
+    expect(first.code).not.toBe(0);
+    expect(first.out).toContain('reload 실패');
+    expect(await readlink(join(P, 'current'))).toBe(`releases/${v2}`);
+    expect(existsSync(join(P, 'var/apply-pending'))).toBe(true);
+    expect(await reloads()).toBe(1);
+    // 다시 실행: reload는 되지만 health(https) 접속이 없어 실패 → 여전히 대기
+    const second = await install(state, prefix, ['--skip-backup']);
+    expect(second.code).not.toBe(0);
+    expect(second.out).toContain('적용');
+    expect(second.out).toContain('health 확인 실패');
+    expect(second.out).not.toContain('완료: 바뀐 것 0 개');
+    expect(await reloads()).toBe(2);
+    expect(existsSync(join(P, 'var/apply-pending'))).toBe(true);
+    // health가 되는 상태(가짜 curl)로 다시: 적용 완료, 표식 지움
+    const okBin = join(root, 'curl-ok-bin');
+    await mkdir(okBin, { recursive: true });
+    await writeFile(join(okBin, 'curl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const okEnv = { PATH: `${okBin}:${join(fixtures, 'fake-bin')}:/usr/local/bin:/usr/bin:/bin` };
+    const third = await install(state, prefix, ['--skip-backup'], okEnv);
+    expect(third.code, third.out).toBe(0);
+    expect(third.out).toContain('새 판 적용');
+    expect(await reloads()).toBe(3);
+    expect(existsSync(join(P, 'var/apply-pending'))).toBe(false);
+    const fourth = await install(state, prefix, ['--skip-backup'], okEnv);
+    expect(fourth.out).toContain('완료: 바뀐 것 0 개');
+    expect(await reloads()).toBe(3);
+    await rm(join(state, 'active/agent-wbs.service'));
+  }, 60_000);
+
+  test('daemon-reload 실패 뒤 다시 실행하면 daemon-reload를 다시 부른다', async () => {
+    const state = await newState('rv-daemon');
+    const prefix = join(root, 'p-rv-daemon');
+    const first = await install(state, prefix, ['--new-secrets'], { FAKE_SYSTEMCTL_FAIL: 'daemon-reload:1' });
+    expect(first.code).not.toBe(0);
+    const n1 = ((await calls(state)).match(/systemctl daemon-reload/g) ?? []).length;
+    const second = await install(state, prefix, ['--new-secrets']);
+    expect(second.code, second.out).toBe(0);
+    expect(((await calls(state)).match(/systemctl daemon-reload/g) ?? []).length).toBe(n1 + 1);
+    expect(await calls(state)).toContain('systemctl enable agent-wbs.service');
+  }, 60_000);
+});
+
+describe('리뷰 P2-5 처음 설치 중 비밀·인증서 쓰기 실패 → 아무것도 남기지 않고 같은 명령으로 재개', () => {
+  test('비밀 두 번째 파일·인증서 키 쓰기 실패 뒤 다시 실행하면 성공(가져온 비밀은 원본과 같음)', async () => {
+    const state = await newState('rv-partial');
+    const prefix = join(root, 'p-rv-partial');
+    const P = join(prefix, 'agent-wbs');
+    const a = await install(state, prefix, [], { FAKE_FAIL_INSTALL_MATCH: '/db-app-password' });
+    expect(a.code).not.toBe(0);
+    expect(a.out).toContain('같은 명령으로 다시 실행하세요');
+    expect(existsSync(join(P, 'etc/secrets'))).toBe(false);
+    expect((await readdir(join(P, 'etc'))).filter((n) => n.startsWith('.'))).toEqual([]);
+    const b = await install(state, prefix, [], { FAKE_FAIL_INSTALL_MATCH: '/api.key' });
+    expect(b.code).not.toBe(0);
+    expect(existsSync(join(P, 'etc/secrets/secret-key'))).toBe(true);
+    expect(existsSync(join(P, 'etc/tls'))).toBe(false);
+    const c = await install(state, prefix);
+    expect(c.code, c.out).toBe(0);
+    for (const f of ['db-password', 'db-app-password', 'secret-key']) {
+      expect(await readFile(join(P, 'etc/secrets', f))).toEqual(await readFile(join(oldSecrets, 'secrets', f)));
+    }
+    expect(await mode(join(P, 'etc/secrets'))).toBe('750');
+    expect(await mode(join(P, 'etc/tls'))).toBe('750');
+    expect((await install(state, prefix)).out).toContain('완료: 바뀐 것 0 개');
+  }, 60_000);
+});
+
+describe('별도 관찰: 리허설 API 본문 대조(json-same.mjs)', () => {
+  const same = (a: string, b: string) => sh(process.execPath, [join(repoRoot, 'agent-wbs/deploy/json-same.mjs'), a, b], { PATH: '/usr/bin:/bin' });
+  test('같으면 0, 다르면 1, JSON이 아니면 2(서로 다른 HTML 둘도 「같음」이 아님)', async () => {
+    const d = await mkdtemp(join(root, 'json-'));
+    const f = (n: string, body: string) => { const p = join(d, n); return writeFile(p, body).then(() => p); };
+    const a = await f('a_api_project.json', '{"x":1,"y":[1,2]}');
+    const b = await f('b_api_project.json', '{"y":[1,2],"x":1}');
+    const c = await f('c_api_project.json', '{"x":2,"y":[1,2]}');
+    const h1 = await f('h1.json', '<html>502 one</html>');
+    const h2 = await f('h2.json', '<html>502 two</html>');
+    expect((await same(a, a)).code).toBe(0);
+    expect((await same(a, c)).code).toBe(1);
+    expect((await same(h1, h2)).code).toBe(2);
+    expect((await same(a, h1)).code).toBe(2);
+    // /api/schedule은 at·plannedPct만 빼고 비교
+    const s1 = await f('s1_api_schedule.json', '{"at":"1","rows":[{"plannedPct":1,"id":"a"}]}');
+    const s2 = await f('s2_api_schedule.json', '{"at":"2","rows":[{"plannedPct":9,"id":"a"}]}');
+    expect((await same(s1, s2)).code).toBe(0);
+    expect(b).toBeTruthy();
+  }, 60_000);
 });

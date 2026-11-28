@@ -33,6 +33,9 @@
 #   AWBS_SECRET_GID     (tls) 비밀·키 파일 그룹 번호(기본: awbs-secret 그룹). 컨테이너는 이 그룹으로만 파일을 읽는다
 #   REHEARSAL_SKIP_RUNNER_PROGRAM=1   실제 Runner 프로그램 실행(9단계 뒷부분)을 건너뛴다. heartbeat 대조는 그대로 한다
 #                       (TLS판 Runner는 CA 고정 어댑터(W4)가 있어야 붙는다. 그 전에는 건너뛰고 결과에 그렇게 적는다)
+#   REHEARSAL_RUNNER_DIR Runner 코드 폴더(scripts/runner-public-key.ts·src/main.ts·의존성). 기본: 저장소의 agent-runner
+#                       설치판(agent-wbs rehearsal)은 <prefix>/agent-runner/current 를 넘긴다
+#   REHEARSAL_NODE      node 실행 파일(기본: PATH의 node). 설치판은 <prefix>/agent-runner/runtime/current/bin/node
 # 끝나면 임시 구성을 `docker compose down -v`로 지운다(그 구성의 컨테이너·이름 있는 볼륨만). docker volume prune은 쓰지 않는다.
 set -euo pipefail
 umask 077
@@ -68,6 +71,15 @@ if [[ "$mode" == tls ]]; then
 fi
 ccurl() { curl "${curl_tls[@]}" "$@"; }
 repo="$(cd "$here/../.." && pwd)"
+# Runner 리허설 코드와 node. 저장소에서 실행하면 저장소의 agent-runner, 설치판(agent-wbs rehearsal)은 설치된 Runner를 넘긴다.
+# DB를 만들기 전에 있는지 본다. 왜: 백업·복원을 다 끝낸 뒤에야 파일이 없다고 실패하면 시간만 쓰고 원인이 늦게 보인다.
+runner_dir="${REHEARSAL_RUNNER_DIR:-$repo/agent-runner}"
+node_bin="${REHEARSAL_NODE:-$(command -v node || true)}"
+[[ -n "$node_bin" && -x "$node_bin" ]] || { echo "node를 찾을 수 없습니다(REHEARSAL_NODE로 정하세요). 아무것도 만들지 않았습니다." >&2; exit 2; }
+[[ -r "$runner_dir/scripts/runner-public-key.ts" ]] || { echo "Runner 리허설 코드가 없습니다: $runner_dir/scripts/runner-public-key.ts (REHEARSAL_RUNNER_DIR로 정하세요). 아무것도 만들지 않았습니다." >&2; exit 2; }
+if [[ "${REHEARSAL_SKIP_RUNNER_PROGRAM:-0}" != 1 && ! -r "$runner_dir/src/main.ts" ]]; then
+  echo "Runner 프로그램이 없습니다: $runner_dir/src/main.ts. 아무것도 만들지 않았습니다." >&2; exit 2
+fi
 : "${AWBS_IMAGE_TAG:?AWBS_IMAGE_TAG=<꼬리표>를 정하세요(build.sh로 만든 이미지)}"
 for image in "awbs-app:$AWBS_IMAGE_TAG" "awbs-web:$AWBS_IMAGE_TAG"; do
   docker image inspect "$image" >/dev/null 2>&1 || { echo "이미지 $image 가 없습니다. 먼저 build.sh로 만드세요." >&2; exit 3; }
@@ -124,6 +136,26 @@ if [[ "$mode" == tls ]]; then
   chmod 0644 "$work/tls"/*.crt
   chmod 0640 "$work/tls"/*.key "$work/secrets"/*
 fi
+# owner 로그인 PIN(PIN 계약 docs/ops/pin-only-interface.md): compose가 login_pin을 쓰면 리허설 전용 PIN을 만든다.
+# 숫자 6자리·쉬운 번호 아님, API 실행 계정(uid 1000) 소유 0600. 값은 화면·기록에 남기지 않는다.
+uses_pin=0; grep -q 'login_pin' "$compose_file" && uses_pin=1
+if ((uses_pin)) && [[ ! -s "$work/secrets/login-pin" ]]; then
+  while :; do
+    pin="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"; pin="$(printf '%06d' $((pin % 1000000)))"
+    a="${pin:0:1}"
+    [[ "$pin" == "$a$a$a$a$a$a" || "$pin" == "${pin:0:2}${pin:0:2}${pin:0:2}" || "$pin" == "${pin:0:3}${pin:0:3}" ]] && continue
+    [[ "012345678901234" == *"$pin"* || "987654321098765" == *"$pin"* ]] && continue
+    case "$pin" in 121212|112233|123123|123321|654321) continue ;; esac
+    break
+  done
+  (umask 077; printf '%s\n' "$pin" > "$work/secrets/login-pin"); unset pin a
+fi
+if ((uses_pin)); then
+  chmod 0600 "$work/secrets/login-pin"
+  if [[ "$(stat -c %u "$work/secrets/login-pin")" != 1000 ]]; then
+    chown 1000 "$work/secrets/login-pin" 2>/dev/null || { echo "리허설 PIN 파일을 API 실행 계정(uid 1000) 소유로 바꿀 수 없습니다(sudo로 실행하세요)." >&2; exit 2; }
+  fi
+fi
 
 log "1. 원본 구성 기동($src)"
 dc "$src" "$src_port" up -d --wait >&2
@@ -160,10 +192,17 @@ log "   데이터 파일 표식 sha256=$marker"
 mkdir -p "$work/cookies" "$work/api" && chmod 0700 "$work/cookies" "$work/api"
 api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
   local stack="$1" port="$2" name="$3" origin="$scheme://127.0.0.1:$2" jar="$work/cookies/$3" link token
-  link="$(dc "$stack" "$port" exec -T api awbs-entrypoint auth login-link)"
-  token="${link##*#login-token=}"
-  ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
-    --data "{\"method\":\"link\",\"token\":\"$token\"}" "$origin/api/auth/session"
+  if ((uses_pin)); then
+    # 비밀 PIN 로그인. PIN은 api 컨테이너가 자기 비밀 파일에서 읽어 요청 본문으로만 넘긴다(화면·인자에 없음).
+    dc "$stack" "$port" exec -T api node -e 'process.stdout.write(JSON.stringify({method: "pin", pin: require("fs").readFileSync(process.env.AWBS_LOGIN_PIN_FILE, "utf8").trim()}))' |
+      ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @- "$origin/api/auth/session"
+  else
+    # 옛 판(이행 전 HTTP 이미지)은 1회용 로그인 링크로 들어간다. 옛 이미지에는 PIN 로그인이 없다.
+    link="$(dc "$stack" "$port" exec -T api awbs-entrypoint auth login-link)"
+    token="${link##*#login-token=}"
+    ccurl -fsS -o /dev/null -c "$jar" -H "Origin: $origin" -H 'Content-Type: application/json' \
+      --data "{\"method\":\"link\",\"token\":\"$token\"}" "$origin/api/auth/session"
+  fi
   mkdir -p "$work/api/$name" && chmod 0700 "$work/api/$name"
   local path file
   for path in /api/project /api/schedule /api/gates /api/runner-state '/api/history?limit=100' '/api/proposals?limit=100' \
@@ -174,7 +213,7 @@ api_snapshot() { # $1 stack, $2 port, $3 저장 폴더 이름
     echo "$path" >> "$work/api/$name/status.txt"
   done
 }
-log "3. 원본 API 응답 저장(로그인 링크 → GET 14개)"
+log "3. 원본 API 응답 저장($([[ $uses_pin == 1 ]] && echo '비밀 PIN' || echo '로그인 링크(옛 판)') → GET 14개)"
 api_snapshot "$src" "$src_port" src
 
 log "4. 백업(backup.sh)"
@@ -224,20 +263,23 @@ got="$(dc "$dst" "$dst_port" exec -T worker sh -c 'sha256sum /home/node/.agentwb
 log "   데이터 파일 표식 같음"
 api_snapshot "$dst" "$dst_port" dst
 if ! diff -u "$work/api/src/status.txt" "$work/api/dst/status.txt" >&2; then log "   실패: API 응답 코드가 다릅니다"; exit 1; fi
-# /api/schedule은 「지금」 시각(at)과 지금 기준 계획 진척률(plannedPct)을 함께 돌려준다. 이 두 값만 빼고 비교한다.
-normalize() { node -e '
-  const fs = require("fs"); const v = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  const drop = (o) => { if (Array.isArray(o)) o.forEach(drop); else if (o && typeof o === "object") { delete o.plannedPct; Object.values(o).forEach(drop); } };
-  if (process.argv[1].endsWith("_api_schedule.json")) { delete v.at; drop(v); }
-  console.log(JSON.stringify(v));' "$1"; }
-same=0; differ=0
+# 응답 본문 대조는 json-same.mjs가 한다(0 같음, 1 다름, 2 JSON 아님). JSON이 아닌 응답은 「같음」으로 세지 않는다.
+same=0; differ=0; broken=0
 for file in "$work/api/src"/*.json; do
   base="$(basename "$file")"
-  if [[ "$(normalize "$file")" == "$(normalize "$work/api/dst/$base")" ]]; then same=$((same + 1)); else differ=$((differ + 1)); log "   다름: $base"; diff <(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),null,1))' "$file") \
-    <(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),null,1))' "$work/api/dst/$base") | head -20 | tee -a "$result" >&2 || true; fi
+  set +e
+  "$node_bin" "$here/json-same.mjs" "$file" "$work/api/dst/$base" 2> "$work/api/compare.err"
+  code=$?
+  set -e
+  case "$code" in
+    0) same=$((same + 1)) ;;
+    1) differ=$((differ + 1)); log "   다름: $base"; sed 's/^/   /' "$work/api/compare.err" | tee -a "$result" >&2 ;;
+    *) broken=$((broken + 1)); log "   대조 불가(JSON 아님): $base"; sed 's/^/   /' "$work/api/compare.err" | head -n 3 | tee -a "$result" >&2 ;;
+  esac
 done
 log "   API 응답 코드: $(tr '\n' ' ' < "$work/api/dst/status.txt")"
-log "   API 응답 본문: 같음 $same 개, 다름 $differ 개(/api/schedule은 at·plannedPct를 뺀 비교)"
+log "   API 응답 본문: 같음 $same 개, 다름 $differ 개, 대조 불가 $broken 개(/api/schedule은 at·plannedPct를 뺀 비교)"
+((broken == 0)) || { log "   실패: JSON이 아닌 응답이 있어 내용을 대조하지 못했습니다"; exit 1; }
 
 log "8. 복원한 DB에서 새 변경 시험(트랜잭션 번호·실제 커밋 시각)"
 old_epoch="$(sed -n 's/^xid_epoch=//p' "$backup/manifest.txt")"
@@ -263,8 +305,8 @@ log "   새 변경: epoch=$new_epoch(백업 $old_epoch) 실제 커밋 시각 기
 log "9. Runner 연결 재현(안내대로: runner:public-key → 나온 ID로 토큰 → heartbeat)"
 runner_home="$work/runner/home"
 mkdir -p "$runner_home" && chmod 0700 "$work/runner" "$runner_home"
-[[ -f "$repo/agent-runner/scripts/runner-public-key.ts" ]] || { log "   실패: runner:public-key 명령(agent-runner/scripts/runner-public-key.ts, gh-cred PR #22)이 없습니다"; exit 1; }
-runner_id="$(env -i PATH="$PATH" AWBS_HOME="$runner_home" node "$repo/agent-runner/scripts/runner-public-key.ts" "$work/runner/pub.pem")"
+[[ -f "$runner_dir/scripts/runner-public-key.ts" ]] || { log "   실패: runner:public-key 명령($runner_dir/scripts/runner-public-key.ts)이 없습니다"; exit 1; }
+runner_id="$(env -i PATH="$PATH" AWBS_HOME="$runner_home" "$node_bin" "$runner_dir/scripts/runner-public-key.ts" "$work/runner/pub.pem")"
 log "   runner:public-key → Runner ID $runner_id, 공개키 파일 $(stat -c '%a' "$work/runner/pub.pem")"
 token="$(dc "$dst" "$dst_port" exec -T api awbs-entrypoint auth runner-token "$runner_id" /dev/stdin < "$work/runner/pub.pem")"
 old_token="$(dc "$dst" "$dst_port" exec -T api awbs-entrypoint auth runner-token runner-main /dev/stdin < "$work/runner/pub.pem")"
@@ -287,7 +329,7 @@ if [[ "$skip_runner" == 1 ]]; then
 else
 set +e
 env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
-  timeout -s TERM 20 node "$repo/agent-runner/src/main.ts" > "$work/runner/runner.log" 2>&1
+  timeout -s TERM 20 "$node_bin" "$runner_dir/src/main.ts" > "$work/runner/runner.log" 2>&1
 set -e
 sessions="$(psql_on "$dst" -tAc "select count(*) from public.runner_sessions where runner_id='$runner_id'")"
 log "   실제 Runner 20초 실행: 서버의 세션 기록 $sessions 개(runner_id=$runner_id)"
@@ -306,8 +348,8 @@ log "   잘못된 공개키로 토큰 발급 시도 → 종료 코드 $bad_code 
 # GitHub API 주소는 닫힌 로컬 포트로 둔다. 바깥 GitHub에는 아무 요청도 나가지 않는다.
 # AWBS_GITHUB_API_URL=http://127.0.0.1:9 는 「시험 전용」 fake 경계다. 운영 설정에서는 https만 허용한다(W4). 리허설에서만 이 값을 쓴다.
 origin="$scheme://127.0.0.1:$dst_port"; jar="$work/cookies/dst"
-csrf="$(ccurl -fsS -b "$jar" "$origin/api/session" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).csrfToken))')"
-gh_version="$(ccurl -fsS -b "$jar" "$origin/api/settings/github" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).updatedAt ?? ""))')"
+csrf="$(ccurl -fsS -b "$jar" "$origin/api/session" | "$node_bin" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).csrfToken))')"
+gh_version="$(ccurl -fsS -b "$jar" "$origin/api/settings/github" | "$node_bin" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).updatedAt ?? ""))')"
 gh_put="$(ccurl -sS -o "$work/runner/gh-put.json" -w '%{http_code}' -X PUT -b "$jar" -H "Origin: $origin" -H "x-csrf-token: $csrf" -H "Idempotency-Key: rehearsal-gh-$(date +%s)" \
   -H 'Content-Type: application/json' --data "{\"mode\":\"token\",\"token\":\"github_pat_rehearsal_dummy_0000000000\",\"updatedAt\":$( [[ -n "$gh_version" ]] && echo "\"$gh_version\"" || echo null )}" "$origin/api/settings/github")"
 log "   시험용 GitHub 토큰 저장(token 방식) → HTTP $gh_put"
@@ -320,10 +362,10 @@ since="$(date -u -d '-10 seconds' +%Y-%m-%dT%H:%M:%SZ)"
 set +e
 env -i PATH="$PATH" HOME="$HOME" AWBS_HOME="$runner_home" "${runner_env[@]}" AWBS_RUNNER_TOKEN="$token" AWBS_CLI_UPDATE=0 \
   AWBS_GITHUB_REPO=https://github.com/keeproll/agent-wbs-sandbox AWBS_GITHUB_MODE=token AWBS_GITHUB_API_URL=http://127.0.0.1:9 \
-  AWBS_ATTEMPT_AUTO=0 AWBS_CI_AUTO=0 timeout -s TERM 25 node "$repo/agent-runner/src/main.ts" > "$work/runner/runner-token.log" 2>&1
+  AWBS_ATTEMPT_AUTO=0 AWBS_CI_AUTO=0 timeout -s TERM 25 "$node_bin" "$runner_dir/src/main.ts" > "$work/runner/runner-token.log" 2>&1
 set -e
 # api 접근 기록(요청 경로와 응답 코드)에서 봉인 키 등록·봉인 조회의 결과를 읽는다.
-codes="$(docker logs --since "$since" "$dst-api" 2>&1 | node -e '
+codes="$(docker logs --since "$since" "$dst-api" 2>&1 | "$node_bin" -e '
   let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{ const url=new Map(), out=[];
     for (const line of d.split("\n")) { let j; try { j=JSON.parse(line); } catch { continue; }
       if (j.req) url.set(j.reqId, String(j.req.route ?? ""));
