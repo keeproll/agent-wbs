@@ -1,4 +1,6 @@
 import { homedir } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { X509Certificate } from 'node:crypto';
 import { agentIsolationConfig } from './cli/dedicated-user.ts';
 import { isAbsolute, join } from 'node:path';
 import { parseRepoUrl, type GithubMode, type RepoRef } from './github/client.ts';
@@ -15,6 +17,7 @@ export interface GithubSettings {
 
 export interface Config {
   wbsUrl: string;
+  ca?: string;
   token: Secret;
   home: string;
   logLevel: string;
@@ -51,6 +54,7 @@ const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'
 /** 오류 메시지에 입력값을 넣지 않는다(비밀값이 섞였을 수 있다). */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const problems: string[] = [];
+  const production = env.NODE_ENV === 'production';
 
   const url = URL.parse(env.AWBS_URL || 'http://127.0.0.1:3100');
   if (
@@ -64,9 +68,32 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     problems.push('AWBS_URL은 계정·질의 문자열이 없는 http(s) 주소여야 합니다.');
   }
 
-  const token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
+  if (production && url?.protocol !== 'https:') problems.push('운영 AWBS_URL은 https 주소여야 합니다.');
+  for (const name of ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS']) {
+    if (production && env[name] !== undefined) problems.push(`운영 Runner에는 ${name}을 설정할 수 없습니다.`);
+  }
+  let ca: string | undefined;
+  if (production && !env.AWBS_CA_FILE) problems.push('운영 Runner에는 AWBS_CA_FILE이 필요합니다.');
+  if (env.AWBS_CA_FILE) {
+    try {
+      if (!isAbsolute(env.AWBS_CA_FILE)) throw new Error();
+      ca = readFileSync(env.AWBS_CA_FILE, 'utf8');
+      if (!/^\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(ca) || !new X509Certificate(ca).ca) throw new Error();
+      if (url?.protocol !== 'https:') problems.push('AWBS_CA_FILE을 쓰려면 AWBS_URL은 https 주소여야 합니다.');
+    } catch { problems.push('AWBS_CA_FILE의 CA 인증서를 읽을 수 없거나 PEM 형식이 올바르지 않습니다.'); }
+  }
+
+  const tokenFile = env.AWBS_RUNNER_TOKEN_FILE || (env.CREDENTIALS_DIRECTORY ? join(env.CREDENTIALS_DIRECTORY, 'runner-token') : undefined);
+  let token = '';
+  if (tokenFile) {
+    try {
+      if (!isAbsolute(tokenFile)) throw new Error();
+      token = readFileSync(tokenFile, 'utf8').trim();
+    } catch { problems.push('AWBS_RUNNER_TOKEN_FILE의 토큰 파일을 읽을 수 없습니다.'); }
+  } else if (production) problems.push('운영 Runner에는 AWBS_RUNNER_TOKEN_FILE 또는 CREDENTIALS_DIRECTORY가 필요합니다.');
+  else token = env.AWBS_RUNNER_TOKEN?.trim() ?? '';
   if (!/^[\x21-\x7e]{32,}$/.test(token)) {
-    problems.push('AWBS_RUNNER_TOKEN에 Agent WBS에서 발급한 Runner 토큰을 설정하세요.');
+    problems.push('AWBS_RUNNER_TOKEN_FILE 또는 개발용 AWBS_RUNNER_TOKEN에 Agent WBS에서 발급한 Runner 토큰을 설정하세요.');
   }
 
   const home = env.AWBS_HOME || join(homedir(), '.agentwbs');
@@ -125,5 +152,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
 
   if (!url || problems.length > 0) throw new ConfigError(problems.join('\n'));
-  return { wbsUrl: url.href.replace(/\/+$/, ''), token: new Secret(token), home, logLevel, github, cliUpdates, agentRoot, ciAuto, attemptAuto, planningAuto, agentCallLimit, agentMaxEffort };
+  return { wbsUrl: url.href.replace(/\/+$/, ''), ...(ca && { ca }), token: new Secret(token), home, logLevel, github, cliUpdates, agentRoot, ciAuto, attemptAuto, planningAuto, agentCallLimit, agentMaxEffort };
 }

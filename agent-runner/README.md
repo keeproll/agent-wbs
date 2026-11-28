@@ -6,6 +6,16 @@
 
 개발 PC에서 Agent WBS에 연결하는 상주 프로그램이다. 앱 시작 뒤 서버 동기화·보유 대조·준비 점검을 마치면 아래 job을 받는다. Claude·Codex CLI 실행 인자·출력 해석·환경 변수 allowlist는 [src/cli/README.md](src/cli/README.md)에 있다.
 
+## 운영 서버 연결
+
+`NODE_ENV=production`에서는 `AWBS_URL=https://127.0.0.1:8443`과 절대 경로 `AWBS_CA_FILE`이 필요하다. CA 파일은 PEM 형식의 CA 인증서 한 장이다. 서버 연결만 그 CA를 믿고 이름과 만료를 확인한다. GitHub·npm·CLI의 공인 인증서 검증은 그대로다. redirect는 따라가지 않는다.
+
+토큰은 절대 경로 `AWBS_RUNNER_TOKEN_FILE`에서 읽는다. 이 설정이 없으면 systemd의 `CREDENTIALS_DIRECTORY/runner-token`을 읽는다. 파일 읽기나 토큰 검사가 실패하면 다른 토큰으로 넘어가지 않고 시작을 거부한다. `AWBS_RUNNER_TOKEN` 환경 변수와 HTTP는 개발·시험용으로만 남긴다.
+
+운영 환경에 `NODE_EXTRA_CA_CERTS` 또는 `NODE_TLS_REJECT_UNAUTHORIZED`가 있으면 값이 비어 있어도 요청 전에 종료한다. 실행 중에 지워서 계속하지 않는다. 서비스 설치기의 환경 정리와 preflight는 별도 W3 작업이다.
+
+`pnpm -C agent-runner test -- test/api/https.test.ts`는 임시 CA와 서버로 TLS·파일 토큰·모든 API 계약·증거 업로드·중단·redirect·GitHub 신뢰 분리를 검사한다. W1 서버와 연결할 때는 고정된 W1 소스 사본을 `AWBS_W1_ROOT`, 전용 시험 DB를 `TEST_DATABASE_URL`에 지정하고 `AWBS_CALL_LIMIT=0 node --conditions=awbs-source agent-runner/scripts/verify-server-tls.ts`를 실행한다. W1 사본의 `agent-wbs` 의존성이 설치되어 있어야 한다. 이 시험은 실제 운영 진입점의 세션·heartbeat·정상 종료를 확인하고 임시 인증서와 Runner 홈을 지운다.
+
 ## 작업 수신과 켜짐 조건
 
 계약의 14종을 서버 발급 코드와 대조했다. `QueuedJobs`와 기존 `Execution`·`CiJobs`가 앱의 예약 반복에서 claim한다.

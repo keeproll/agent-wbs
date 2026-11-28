@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { rmSync, writeFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { cliBinary } from '../src/cli-update/manager.ts';
 import { cliAwareRun } from '../src/cli-update/registry.ts';
@@ -8,6 +9,7 @@ import { resultRefspec } from '../src/git/publish.ts';
 import { systemSshCommand } from '../src/git/repository.ts';
 import { verifiedFromPolicy } from '../src/readiness/checks.ts';
 import type { RunCommand } from '../src/readiness/command.ts';
+import { tlsFixture } from './helpers/tls.ts';
 
 const ok = (stdout: string): ReturnType<RunCommand> => Promise.resolve({ code: 0, stdout, stderr: '' });
 
@@ -78,10 +80,15 @@ test('M4-06: 시스템 키 번호·소켓·서버 키 목록을 함께 받고, �
 });
 
 test('W5 E2: 운영 GitHub API override는 HTTPS만 허용한다', () => {
-  const base = { NODE_ENV: 'production', AWBS_RUNNER_TOKEN: 'x'.repeat(43), AWBS_GITHUB_REPO: 'https://github.com/acme/app' };
-  expect(() => loadConfig({ ...base, AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' })).toThrow(/https/);
-  expect(loadConfig({ ...base, AWBS_GITHUB_API_URL: 'https://api.github.com' }).github).toMatchObject({ baseUrl: 'https://api.github.com' });
-  expect(loadConfig({ ...base, NODE_ENV: 'test', AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' }).github).toMatchObject({ baseUrl: 'http://127.0.0.1:9' });
+  const tls = tlsFixture();
+  const tokenFile = join(tls.root, 'runner-token');
+  writeFileSync(tokenFile, 'x'.repeat(43), { mode: 0o600 });
+  const base = { NODE_ENV: 'production', AWBS_URL: 'https://127.0.0.1:8443', AWBS_CA_FILE: join(tls.root, 'ca.crt'), AWBS_RUNNER_TOKEN_FILE: tokenFile, AWBS_GITHUB_REPO: 'https://github.com/acme/app' };
+  try {
+    expect(() => loadConfig({ ...base, AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' })).toThrow(/AWBS_GITHUB_API_URL/);
+    expect(loadConfig({ ...base, AWBS_GITHUB_API_URL: 'https://api.github.com' }).github).toMatchObject({ baseUrl: 'https://api.github.com' });
+    expect(loadConfig({ ...base, NODE_ENV: 'test', AWBS_GITHUB_API_URL: 'http://127.0.0.1:9' }).github).toMatchObject({ baseUrl: 'http://127.0.0.1:9' });
+  } finally { rmSync(tls.root, { recursive: true, force: true }); }
 });
 
 test('W5 T-14: 시스템 SSH push는 지정한 서버 키 목록과 엄격한 확인을 유지한다', () => {

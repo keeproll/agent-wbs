@@ -1,4 +1,5 @@
 import { ApiError, createApiClient } from './api/client.ts';
+import { createPinnedFetch } from './api/https.ts';
 import { RunnerApp } from './app.ts';
 import { cliEnvironment, createCliRegistry } from './cli-update/registry.ts';
 import { AGENT_EXEC, AGENT_USER, agentLoginRun } from './cli/dedicated-user.ts';
@@ -22,7 +23,7 @@ try {
   let state: State | undefined;
   try {
     state = await State.open(config.home);
-    const api = createApiClient({ baseUrl: config.wbsUrl, token: config.token });
+    const api = createApiClient({ baseUrl: config.wbsUrl, token: config.token, ...(config.ca && { fetch: createPinnedFetch(config.ca) }) });
     // 모든 모듈을 RunnerApp 하나에서 조립한다. 공유 인스턴스(HeavySemaphore·ResourceReporter·세션 목록)는 여기서 하나뿐이다.
     const app = new RunnerApp({
       state,
