@@ -44,7 +44,7 @@ load_secret_key() {
 }
 
 db_url() { # $1 사용자, $2 비밀번호
-  export DATABASE_URL="postgres://$1:$2@${AWBS_DB_HOST:-postgres}:5432/${AWBS_DB_NAME:-awbs}"
+  export DATABASE_URL="postgres://$1:$2@${AWBS_DB_HOST:-postgres}:5432/${AWBS_DB_NAME:-awbs}?sslmode=verify-full&sslrootcert=/run/secrets/ca_crt"
 }
 
 as_app() {

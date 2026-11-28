@@ -82,10 +82,10 @@ test('주소로 바로 열고 뒤로 갈 수 있다', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('페이지를 찾을 수 없습니다');
 });
 
-test('모든 글자가 번들에 포함된 Pretendard GOV를 쓴다', async ({ page }) => {
+test('모든 글자가 번들에 포함된 Pretendard GOV를 쓴다', async ({ page, baseURL }) => {
   const external: string[] = [];
   page.on('request', (request) => {
-    if (!request.url().startsWith('http://127.0.0.1:')) external.push(request.url());
+    if (new URL(request.url()).origin !== baseURL) external.push(request.url());
   });
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
@@ -176,4 +176,22 @@ test('로그인·불러오기 실패·공통 부품 견본 화면도 자동 접�
   await page.goto('/dashboard');
   await expect(page.getByRole('heading', { level: 1, name: '로그인' })).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+
+test('TLS 배포의 보안 헤더와 모든 메뉴에 CSP 위반이 없다', async ({ page, baseURL }) => {
+  test.skip(!baseURL?.startsWith('https:'), 'TLS 배포 시험 전용');
+  const violations: string[] = [];
+  page.on('console', message => {
+    if (/Content Security Policy|violates.*directive/i.test(message.text())) violations.push(message.text());
+  });
+  for (const [, path] of MENU) {
+    const response = await page.goto(path);
+    expect(response?.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(response?.headers()['x-content-type-options']).toBe('nosniff');
+    expect(response?.headers()['x-frame-options']).toBe('DENY');
+    expect(response?.headers()['strict-transport-security']).toBeUndefined();
+    await expect(nav(page)).toBeVisible();
+  }
+  expect(violations).toEqual([]);
 });

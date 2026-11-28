@@ -45,3 +45,16 @@ describe('security 비밀값과 기동 설정', () => {
     expect(result).toContain('"tokenSet":true');
   });
 });
+
+
+test('운영 API는 TLS 파일 두 개와 HTTPS Origin이 필요하고 개발 HTTP는 유지한다', () => {
+  const env = { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/awbs_test_tls', NODE_ENV: 'production' };
+  expect(() => loadConfig(env)).toThrow('AWBS_TLS_CERT_FILE');
+  expect(() => loadConfig({ ...env, AWBS_TLS_CERT_FILE: 'cert' })).toThrow();
+  expect(() => loadConfig({ DATABASE_URL: env.DATABASE_URL, AWBS_TLS_KEY_FILE: 'key' })).toThrow();
+  const tls = { AWBS_TLS_CERT_FILE: 'cert', AWBS_TLS_KEY_FILE: 'key' };
+  expect(() => loadConfig({ ...env, ...tls, AWBS_ORIGIN: 'http://127.0.0.1:8443' })).toThrow('https');
+  expect(loadConfig({ ...env, ...tls })).toMatchObject({ origin: 'https://127.0.0.1:3100', tls: { certFile: 'cert', keyFile: 'key' } });
+  expect(loadConfig(env, false)).toMatchObject({ origin: 'https://127.0.0.1:3100' });
+  expect(loadConfig({ DATABASE_URL: env.DATABASE_URL }).origin).toBe('http://127.0.0.1:3100');
+});

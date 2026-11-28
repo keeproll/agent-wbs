@@ -223,3 +223,32 @@ test.each([lanOrigin, lanOrigin.replace('http:', 'https:')])('M1·L4: LAN %s 기
     expect(login.headers.get('set-cookie')).not.toContain('Secure');
   } finally { child.kill('SIGTERM'); await closed; }
 });
+
+
+test('HTTPS는 __Host- Secure 쿠키만 읽고 로그아웃에도 같은 속성을 쓴다', async () => {
+  const origin = 'https://127.0.0.1:8443';
+  const local = buildApp(pool, false, { origin, lan: true, port: 3100 });
+  try {
+    const token = await issueLoginLink(pool);
+    const request = { method: 'POST' as const, url: '/api/auth/session', payload: { method: 'link', token } };
+    expect((await local.inject({ ...request, headers: { origin: 'http://127.0.0.1:3100' } })).statusCode).toBe(403);
+    const login = await local.inject({ ...request, headers: { origin: 'https://127.0.0.1:3100' } });
+    expect(login.statusCode, login.body).toBe(204);
+    expect(login.headers['set-cookie']).toMatch(/^__Host-awbs_session=.+; Path=\/; Max-Age=43200; HttpOnly; SameSite=Strict; Secure$/);
+    expect(login.headers['set-cookie']).not.toContain('Domain=');
+    const cookie = cookieOf(login);
+    const session = await local.inject({ url: '/api/session', headers: { cookie } });
+    expect(session.statusCode).toBe(200);
+    expect((await local.inject({ url: '/api/session', headers: { cookie: cookie.replace('__Host-', '') } })).statusCode).toBe(401);
+    expect((await local.inject({ url: '/api/session', headers: { cookie: `${cookie}; ${cookie}` } })).statusCode).toBe(401);
+    const logout = await local.inject({ method: 'DELETE', url: '/api/auth/session',
+      headers: { cookie, origin, 'x-csrf-token': session.json<{ csrfToken: string }>().csrfToken } });
+    expect(logout.statusCode).toBe(204);
+    expect(logout.headers['set-cookie']).toBe('__Host-awbs_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
+    const cli = spawnSync(process.execPath, ['--conditions=awbs-source', new URL('../src/platform/auth-cli.ts', import.meta.url).pathname, 'login-link'], {
+      env: { DATABASE_URL: appUrl.href, NODE_ENV: 'production', AWBS_ORIGIN: origin }, encoding: 'utf8',
+    });
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(cli.stdout).toMatch(/^https:\/\/127\.0\.0\.1:8443\/#login-token=/);
+  } finally { await local.close(); }
+});

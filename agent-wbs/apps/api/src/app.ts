@@ -1,3 +1,4 @@
+import type { ServerOptions } from 'node:https';
 import { pingDatabase, type Pool } from '@awbs/db';
 import { errorBody, type DbHealthResponse, type ErrorBody, type HealthResponse } from '@awbs/shared';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyServerOptions } from 'fastify';
@@ -24,8 +25,9 @@ import { registerCiRoutes } from './ci/routes.ts';
 import { resolveBasePipelineSha } from './ci/service.ts';
 
 export function buildApp(pool: Pool, logger: FastifyServerOptions['logger'] = false,
-  security: SecurityOptions = { origin: 'http://127.0.0.1:3100', lan: false }, execution: ExecutionOptions = {}, pdf: PdfOptions = {}): FastifyInstance {
+  security: SecurityOptions = { origin: 'http://127.0.0.1:3100', lan: false }, execution: ExecutionOptions = {}, pdf: PdfOptions = {}, https?: ServerOptions): FastifyInstance {
   const app = Fastify({
+    ...(https ? { https } : {}),
     logger,
     schemaController: { compilersFactory: { buildValidator } },
     clientErrorHandler: (error, socket) => {

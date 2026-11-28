@@ -11,7 +11,7 @@ test.skip(!token || !apiAvailable, '실제 API 환경이 없다. pnpm --filter @
 test.describe.configure({ mode: 'serial' });
 
 const sessionCookie = async (page: import('@playwright/test').Page) =>
-  (await page.context().cookies()).find((c) => c.name === 'awbs_session');
+  (await page.context().cookies()).find((c) => ['awbs_session', '__Host-awbs_session'].includes(c.name));
 
 /** 실제 서버의 5xx를 모아 둔다(서버 결함 보고용). */
 const serverErrors: string[] = [];

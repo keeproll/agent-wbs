@@ -32,9 +32,9 @@ declare module 'fastify' { interface FastifyRequest { platform: Context | null }
 
 const write = (request: FastifyRequest) => !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
 const loopback = (address: string | undefined) => address === '::1' || /^(?:::ffff:)?127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(address ?? '');
-const cookieToken = (request: FastifyRequest): string => {
-  const cookies = request.headers.cookie?.split(';').map((part) => part.trim()).filter((part) => part.startsWith('awbs_session=')) ?? [];
-  return cookies.length === 1 ? (cookies[0]?.slice('awbs_session='.length) ?? '') : '';
+const cookieToken = (request: FastifyRequest, name: string): string => {
+  const cookies = request.headers.cookie?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(`${name}=`)) ?? [];
+  return cookies.length === 1 ? (cookies[0]?.slice(name.length + 1) ?? '') : '';
 };
 const equal = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const canonical = (value: unknown): string => {
@@ -68,8 +68,10 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   installErrors(app, pool);
   app.decorateRequest('platform', null);
   const originUrl = new URL(options.origin);
+  const secure = originUrl.protocol === 'https:';
+  const cookieName = secure ? '__Host-awbs_session' : 'awbs_session';
   const localPort = options.port ?? Number(originUrl.port || (originUrl.protocol === 'https:' ? 443 : 80));
-  const localOrigins = [`http://127.0.0.1:${String(localPort)}`, `http://[::1]:${String(localPort)}`].map((origin) => new URL(origin).origin);
+  const localOrigins = [`${originUrl.protocol}//127.0.0.1:${String(localPort)}`, `${originUrl.protocol}//[::1]:${String(localPort)}`].map((origin) => new URL(origin).origin);
   // shortcut: 출처별 횟수는 재시작 때 초기화된다. 다중 서버 운영 시 DB 제한으로 옮긴다.
   const pinAttempts = new Map<string, { count: number; resetAt: number }>();
   app.addHook('onRoute', (route) => {
@@ -105,7 +107,7 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
       const body = request.body as { runnerId?: unknown } | undefined;
       if (body?.runnerId !== undefined && body.runnerId !== token.runner_id) throw new PlatformError('FORBIDDEN_PRINCIPAL');
     } else if (principal === 'lead') {
-      const token = cookieToken(request);
+      const token = cookieToken(request, cookieName);
       const session = token ? (await pool.query<Session>('select token_hash,expires_at,csrf from lead_sessions where token_hash=$1 and expires_at>now()', [tokenHash(token)])).rows[0] : undefined;
       if (!session) throw new PlatformError('LEAD_UNAUTHORIZED');
       context.session = session;
@@ -233,7 +235,7 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
   app.addHook('onRequestAbort', async (request) => { await finish(request, false); });
   app.addHook('onTimeout', async (request) => { await finish(request, false); });
 
-  const cookie = (token: string, maxAge: number, origin: string | undefined) => `awbs_session=${token}; Path=/; Max-Age=${String(maxAge)}; HttpOnly; SameSite=Strict${origin?.startsWith('https:') ? '; Secure' : ''}`;
+  const cookie = (token: string, maxAge: number) => `${cookieName}=${token}; Path=/; Max-Age=${String(maxAge)}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
   app.get('/api/auth/options', (_request, reply) => reply.header('Cache-Control', 'no-store').send({
     pinEnabled: options.lan, pinTimeZone: options.pinTimeZone ?? DEFAULT_PIN_TIME_ZONE,
   }));
@@ -262,13 +264,13 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
       pinAttempts.set(address, attempt);
       if (!verifyDatePin(input.pin, now, options.pinTimeZone)) throw new PlatformError('LOGIN_FAILED');
     }
-    const old = cookieToken(request);
+    const old = cookieToken(request, cookieName);
     if (old) await client.query('delete from lead_sessions where token_hash=$1', [tokenHash(old)]);
     const token = randomToken();
     // 기존 csrf 열에 방식을 접두어로 보관한다. 난수 부분은 여전히 32바이트다.
     const csrf = `${input.method}.${randomToken()}`;
     await client.query("insert into lead_sessions(token_hash,expires_at,csrf) values($1,now()+interval '12 hours',$2)", [tokenHash(token), csrf]);
-    return reply.header('Cache-Control', 'no-store').header('Set-Cookie', cookie(token, 43_200, request.headers.origin)).code(204).send();
+    return reply.header('Cache-Control', 'no-store').header('Set-Cookie', cookie(token, 43_200)).code(204).send();
   });
   app.get('/api/session', (request, reply) => {
     const session = request.platform?.session;
@@ -279,6 +281,6 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
     const context = request.platform;
     assert(context?.client && context.session);
     await context.client.query('delete from lead_sessions where token_hash=$1', [context.session.token_hash]);
-    return reply.header('Set-Cookie', cookie('', 0, request.headers.origin)).code(204).send();
+    return reply.header('Set-Cookie', cookie('', 0)).code(204).send();
   });
 }

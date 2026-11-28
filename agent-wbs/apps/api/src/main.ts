@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createPool, waitForDatabase } from '@awbs/db';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
@@ -17,7 +18,9 @@ const pool = createPool(config.databaseUrl, {
     app.log.error({ err: error }, 'DB 유휴 연결 오류');
   },
 });
-const app = buildApp(pool, loggerOptions(config.logLevel), config);
+const app = buildApp(pool, loggerOptions(config.logLevel), config, {}, {}, config.tls ? {
+  cert: readFileSync(config.tls.certFile), key: readFileSync(config.tls.keyFile), minVersion: 'TLSv1.3',
+} : undefined);
 installRunner(app, pool);
 registerRunnerMessageRoutes(app);
 const stopPruner = startChangePruner(pool, (error) => { app.log.error({ err: error }, '변경 이벤트 보존 정리 실패'); });
