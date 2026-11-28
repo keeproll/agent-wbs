@@ -155,7 +155,7 @@ test.describe('UAT-CI-01A 다시 실행', () => {
     const { api } = await open(page, '/ci/ci-0124');
     api.on(`POST ${P}/runs/ci-0124/retry`, (route) => json(route, 409, errorBody('EXTERNAL_WRITE_BLOCKED', { message: '외부 쓰기가 막혀 있습니다.' })));
     await detail(page).getByRole('button', { name: '다시 실행' }).click();
-    await expect(page.getByRole('alert').filter({ hasText: '외부 쓰기가 막혀 있습니다.' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'GitHub 등 외부로 쓰는 작업이 지금은 막혀 있습니다.' })).toBeVisible();
   });
 });
 
@@ -242,9 +242,11 @@ test.describe('UAT-CI-06 파이프라인 정의 · 불안정 테스트', () => {
     await expect(page.getByText('docker compose — docker-compose.ci.yml', { exact: true })).toBeVisible();
   });
 
-  test('정의 파일을 해석하지 못하면 원인을 보인다', async ({ page }) => {
-    await open(page, '/ci?tab=pipe', (d) => { d.pipeline = { ...d.pipeline, status: 'error', error: 'stages[1].steps: 배열이어야 합니다', stages: null, raw: 'stages: x' }; });
-    await expect(page.getByRole('alert')).toContainText('stages[1].steps: 배열이어야 합니다');
+  test('정의 파일을 해석하지 못하면 할 일을 보이고, 원문(원본에 자리 없음)은 보이지 않는다(error-copy)', async ({ page }) => {
+    await open(page, '/ci?tab=pipe', (d) => { d.pipeline = { ...d.pipeline, status: 'error', error: 'PIPELINE_INVALID (500) stages[1].steps', stages: null, raw: 'stages: x' }; });
+    await expect(page.getByRole('alert')).toContainText('정의 파일을 해석하지 못했습니다 — 파일 형식을 확인한 뒤 main에 다시 반영하세요.');
+    await expect(page.locator('body')).not.toContainText('PIPELINE_INVALID');
+    await expect(page.locator('body')).not.toContainText('stages[1].steps');
   });
 
   test('격리 해제는 절대값(quarantined=false)과 버전으로 저장하고, 담당 Task 링크는 Task 상세', async ({ page }) => {

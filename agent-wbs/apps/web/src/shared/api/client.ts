@@ -36,6 +36,11 @@ export class ApiError extends Error {
   readonly body: ErrorBody | null;
   /** 429의 Retry-After(초) */
   readonly retryAfterSec: number | null;
+  /**
+   * 화면(클라이언트)이 직접 만든 이유 문장. 서버 응답이 아니라 화면 코드가 쓴 문구라 그대로 보여도 된다(staleTargetError).
+   * 서버가 보낸 자유 글은 여기에 넣지 않는다(shared/ui/errors.ts).
+   */
+  localReason: string | null = null;
   constructor(kind: ErrorKind, status: number | null, code: ApiError['code'], body: ErrorBody | null, retryAfterSec: number | null = null) {
     // 화면이 실수로 error.message를 그려도 서버 본문·코드가 나가지 않게 문구 표 문장을 쓴다. 원문은 body(개발자용)에 있다.
     super(errorCopy({ code, kind }).what);
@@ -62,9 +67,11 @@ export class ApiError extends Error {
  * 예: 다른 창이 같은 CP 항목을 먼저 제외했다 → 「제외하려던 항목이 최신 변경 제안에 없습니다.」
  */
 export function staleTargetError(message: string, fix: string, action: string): ApiError {
-  return new ApiError('rejected', null, 'VERSION_CONFLICT', {
+  const error = new ApiError('rejected', null, 'VERSION_CONFLICT', {
     error: { code: 'VERSION_CONFLICT', message, action, fix, errors: [], details: {}, requestId: '' },
   } as ErrorBody);
+  error.localReason = `${message} ${fix}`;
+  return error;
 }
 
 function kindOf(status: number, code: string): ErrorKind {

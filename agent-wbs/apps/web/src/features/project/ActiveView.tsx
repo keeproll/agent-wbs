@@ -32,7 +32,8 @@ import { agentMark } from '../settings/labels.ts';
 import { agentRows, mayHaveAttempts, planChangeCounts, structureRows } from './structure.ts';
 import { attemptsKey, fetchAllAttempts } from '../exec/useExecData.ts';
 import { staleTargetError } from '../../shared/api/client.ts';
-import { cleanServerText, RESULT_COPY } from '../../shared/ui/errors.ts';
+import { RESULT_COPY } from '../../shared/ui/errors.ts';
+import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 
 type Active = Extract<ProjectState, { approvedAt: unknown }>;
 type ChangeCommit = Active['changeCommits'][number];
@@ -334,7 +335,7 @@ function InputsCard({ project, onDirty }: { project: Active; onDirty: (dirty: bo
         <div className="bsteps" style={{ marginTop: 10 }} data-testid="input-job"><b>입력 자료 v{job.version} 차이 분석</b>
           {job.steps.map((s, i) => { const [c, sl] = STEP_CHIP[s.status as StepStatus]; const key = String(s.key); return <div key={key} className="bs-row" data-step={key}><span className="bs-n">{i + 1}</span><span>{INPUT_STEPS[key]?.[0] ?? key}</span><span className={c}>{sl}</span>{s.note && <span className="muted">{s.note}</span>}</div>; })}
           {job.proposalId && <Link className="btn ghost sm" to={LINK.change(job.proposalId)}>Change Proposal 보기</Link>}
-          {job.fail && <div className="banner danger" style={{ margin: '6px 0 0' }}><div className="banner-b">{(INPUT_STEPS[String(job.steps.find((s) => s.status === 'fail')?.key ?? '')]?.[0] ?? '차이 분석')} 실패 — {cleanServerText(job.fail.reason) ?? RESULT_COPY.stepReason} {cleanServerText(job.fail.fix) ?? ''} <BusyButton small busy={retry.busy} busyLabel="요청 중…" onClick={() => { void retry.save(); }}>다시 시도</BusyButton></div></div>}
+          {job.fail && <div className="banner danger" style={{ margin: '6px 0 0' }}><div className="banner-b">{(INPUT_STEPS[String(job.steps.find((s) => s.status === 'fail')?.key ?? '')]?.[0] ?? '차이 분석')} 실패 — {RESULT_COPY.stepFailed} <ExternalRaw text={[job.fail.reason, job.fail.fix].filter(Boolean).join(' — ')} /> <BusyButton small busy={retry.busy} busyLabel="요청 중…" onClick={() => { void retry.save(); }}>다시 시도</BusyButton></div></div>}
         </div>
       )}
       <RepoLayout cols="140px minmax(200px,1.4fr) minmax(160px,1fr)" margin="10px 0 0" />

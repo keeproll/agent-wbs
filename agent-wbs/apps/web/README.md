@@ -142,12 +142,15 @@ owner 지시(2026-11-28): 「완성된 화면에서 404 PROJECT_NOT_FOUND 같은
 
 - 오류 문구는 `src/shared/ui/errors.ts`의 표(`ERROR_COPY`) 한 곳에서 온다. 코드마다 「무엇이 안 됐는지 + 할 수 있는 일」이다. 표에 없는 코드는 오류 갈래(kind)별 일반 문구.
 - HTTP 상태 숫자·내부 코드는 화면에 없다. 개발자용으로 브라우저 콘솔에 `[Agent WBS] <대상> 실패 {status, code, requestId}`로 남는다(`reportError`).
-- 오류 막대·카드·창의 문장은 항상 표에서 온다. 서버 본문을 그대로 붙이는 경로는 없다(Codex 리뷰 반영).
-  - 입력 오류·상태 거부(400·409)의 서버 이유는 `cleanServerText`를 통과한 한글 문장만 표 문장 사이에 덧붙인다(`reasonOf`). 코드 모양·오류 상태 숫자·밑줄 없는 알려진 코드(INTERNAL·TIMEOUT 등)·한글 아닌 문장은 버린다.
-  - `ApiError.message`·`ApiError.fieldErrors[].message`는 이미 정리된 화면 문장이다. 어느 화면이 그려도 원문이 새지 않는다. 원문은 `error.body`(개발자용)에만 있다.
-  - 200 응답 안의 실패 결과(저장소 확인·초기 분석 단계 실패 사유)도 같은 규칙을 거치고, 못 쓰면 `RESULT_COPY` 문구.
+- **서버가 보낸 자유 글(message·fix·errors[].message·details.reasons·결과의 error 원문)은 화면에 쓰지 않는다.** 화면 문장은 클라이언트 표에서만 나온다(Codex 재리뷰 2: 글자 패턴 거르기는 소문자·숫자·문장부호로 우회돼 구조로 바꿨다).
+  - 400·409의 이유는 구조화 값으로 만든다: 입력 칸은 path·rule(`fieldText`), 그 밖은 details의 키 목록(예: `DECISIONS_PENDING`의 `pending: ['TD-06']` → 「정하지 않은 결정이 있습니다: TD-06」, `reasonOf`). 구조화 값이 없으면 코드별 일반 문구.
+  - 화면 코드가 직접 만든 이유(`staleTargetError` → `ApiError.localReason`)는 서버 글이 아니라 보인다.
+  - 200 응답 안의 실패 결과(저장소 확인·파이프라인 해석 등)도 `RESULT_COPY` 문구만. 저장소 확인은 구조 값(structure)으로 「필수 구조 없음」과 「접근 실패」를 가른다.
+  - 외부 시스템 결과 문구는 원본에 자리가 있는 화면에서만 `shared/ui/ExternalRaw.tsx`로 따로 보인다(「외부 응답 원문」 줄, 비밀 가림 뒤): SMTP 연결 오류·발송 기록 오류·초기 분석/차이 분석 실패·계약 파일 읽기 실패·실행 실패 사유·메시지 전달 실패. 원본에 자리가 없는 파이프라인 해석 오류·저장소 확인 원문·GitHub warning은 보이지 않고 콘솔에만.
+  - Telegram 전송 이력 오류는 저장된 코드 머리(`rate_limited:`)만 보고 연결 화면의 문구 표로 바꾼다.
   - 서버 파일 링크(Evidence 원본·데이터 내보내기)는 `shared/ui/FileLink.tsx`로만 만든다. 실패하면 오류 JSON 화면 대신 오류 막대.
   - 모르는 원인은 단정하지 않는다(예: PDF 실패를 시간 초과라고 쓰지 않는다).
+  - 범위 밖(오류 표시가 아닌 서버 상태 설명): Runner 준비 점검 detail·fix, 정합성 점검 detail, CI 다시 실행 불가·자동 재통합 사유(retryBlockedReason 등)는 원본 화면의 값 칸이라 그대로 둔다. 계약에 이유 코드가 없어 바꾸려면 계약 추가가 필요하다.
 - 「을(를)」 대신 받침에 맞는 조사를 붙인다(`withObject`).
 - 시험: `W e2e -- error-copy`(대표 코드 주입 후 화면 글자 검사), `W --filter @awbs/web e2e:api-empty`(빈 DB 첫 화면에 오류 0개, 실제 API).
 

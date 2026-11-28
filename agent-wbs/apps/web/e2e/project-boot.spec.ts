@@ -34,7 +34,8 @@ test('Runner 끊김이면 멈춤 안내, 단계 실패는 원인·조치와 「�
   await page.goto('/project');
   await expect(page.getByText('Runner 연결이 끊겨 초기 분석이 멈춰 있습니다 — 다시 연결되면 이어서 진행합니다.')).toBeVisible();
   const fail = page.getByTestId('boot-fail');
-  await expect(fail).toContainText('입력 자료 checkout 실패 — Git LFS 파일 checkout 실패 — Runner에 git-lfs가 없습니다');
+  await expect(fail).toContainText('입력 자료 checkout 실패 — Runner가 이 단계를 끝내지 못했습니다.');
+  await expect(fail.locator('[data-external-raw]')).toContainText('Git LFS 파일 checkout 실패 — Runner에 git-lfs가 없습니다');
   await expect(fail).toContainText('Runner PC에 git-lfs를 설치한 뒤 다시 시도하세요.');
   await expect(step(page, 'unzip')).toContainText('실패');
   api.on('POST /api/project/bootstrap/retry', (route) => json(route, 202, { jobId: 'j2' }));
@@ -92,7 +93,7 @@ test('서버가 DECISIONS_PENDING으로 거부하면 이유를 보이고 다시 
   const panel = page.getByRole('region', { name: '기술 결정 확정' });
   await panel.locator('[data-td="TD-03"]').getByRole('button', { name: '승인' }).click();
   await panel.locator('[data-td="TD-05"]').getByRole('button', { name: '승인' }).click();
-  api.on(`POST /api/projects/${PROJECT_ID}/boot/tech/confirm`, (route) => json(route, 409, errorBody('DECISIONS_PENDING', { message: '정하지 않은 결정이 있습니다: TD-06', fix: '모든 제안을 승인 또는 반려하세요.' })));
+  api.on(`POST /api/projects/${PROJECT_ID}/boot/tech/confirm`, (route) => json(route, 409, errorBody('DECISIONS_PENDING', { message: '정하지 않은 결정이 있습니다: TD-06', fix: '모든 제안을 승인 또는 반려하세요.', details: { pending: ['TD-06'] } })));
   await panel.getByRole('button', { name: '기술 결정 확정' }).click();
   await expect(page.getByRole('alert')).toContainText('승인 대기 결정 있음');
   await expect(page.getByRole('alert')).toContainText('정하지 않은 결정이 있습니다: TD-06');

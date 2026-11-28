@@ -22,7 +22,7 @@ import { formatDateTime } from '../../shared/format.ts';
 import { CleanupBanner, ResetHistory } from './ResetHistory.tsx';
 import { useGithubSettings, type GithubSettingsView } from './github.ts';
 import { LEVELS, REPO_LAYOUT, SAMPLE, shortSha, type Level, type ProjectState } from './labels.ts';
-import { cleanServerText, reportResult, RESULT_COPY } from '../../shared/ui/errors.ts';
+import { reportResult, RESULT_COPY } from '../../shared/ui/errors.ts';
 
 interface TechRow { key: string; name: string; level: Level; cond: string }
 export interface RegisterForm { name: string; url: string; target: string; instr: string; tech: TechRow[] }
@@ -66,7 +66,8 @@ function githubLine(gh: GithubSettingsView | undefined, failed: boolean): { ok: 
   if (!connected) return { ok: false, text: 'GitHub 인증 없음 — 설정에서 연결하세요', missing };
   const who = gh.mode === 'gh' ? `gh 로그인 · ${gh.account ?? ''}` : `토큰${gh.expiresAt ? ` · 만료 ${formatDateTime(gh.expiresAt).slice(0, 10)}` : ''}`;
   if (missing.length) return { ok: false, text: `GitHub 인증: ${who} — 권한 부족: ${missing.join(', ')}`, missing };
-  return { ok: true, text: `GitHub 인증: ${who}${gh.warning ? ` — ${gh.warning}` : ''}`, missing };
+  // warning은 서버·Runner의 자유 글이라 화면에 쓰지 않고 있다는 사실만 표 문구로 알린다(error-copy).
+  return { ok: true, text: `GitHub 인증: ${who}${gh.warning ? ` — ${RESULT_COPY.githubWarning}` : ''}`, missing };
 }
 
 export function RegisterView({ project }: { project: ProjectState }) {
@@ -91,8 +92,9 @@ export function RegisterView({ project }: { project: ProjectState }) {
   const result = checkId !== null ? check.data : undefined;
   const finished = !!result && FINISHED.includes(result.status);
   const waiting = checkId !== null && !finished;
-  // Runner가 보고한 실패 사유는 문구 규칙(cleanServerText)을 거친다. GitHub 응답 원문(「GET 저장소: 404 Not Found」)이면 표 문구.
-  const repoProblem = cleanServerText(result?.error) ?? RESULT_COPY.repoCheck;
+  // Runner가 보고한 실패 원문(GitHub 응답 등)은 화면에 쓰지 않는다. 구조화 값(structure)으로 구조 문제인지만 가른다(error-copy).
+  const structureMissing = !!result?.structure && Object.entries(result.structure).some(([k, v]) => (k === 'uiuxFiles' ? v === 0 : k === 'docs' ? Array.isArray(v) && v.length === 0 : v === false));
+  const repoProblem = structureMissing ? RESULT_COPY.repoStructure : RESULT_COPY.repoCheck;
   useEffect(() => { if (result && finished && result.status !== 'done') reportResult('저장소 접근 확인', result.error); }, [result, finished]);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(EMPTY);

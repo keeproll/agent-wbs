@@ -24,6 +24,7 @@ import { githubOk } from './githubOk.ts';
 import { CardHead, QueryGate, Row, Seg, useSettingQuery } from './ui.tsx';
 import { DirtyContext, useSettingForm } from './useSettingForm.tsx';
 import { LINK } from '../../shared/links.ts';
+import { RESULT_COPY } from '../../shared/ui/errors.ts';
 
 type RunnerState = ResponseOf<'getRunnerState'>;
 const at = (value: string | null | undefined) => (value ? formatDateTime(value) : '—');
@@ -161,7 +162,7 @@ function GithubCard({ repoUrl }: { repoUrl: string | null }) {
               })}
             </div>
           </TableScroll>
-          {data.warning && <div className="banner warn" role="note"><div className="banner-b">{data.warning}</div></div>}
+          {data.warning && <div className="banner warn" role="note"><div className="banner-b">{RESULT_COPY.githubWarning}</div></div>}
           {unchecked && (
             <div className="banner info" role="note">
               <div className="banner-b">아직 GitHub 연결을 확인하지 않았습니다 — 인증 방식을 정한 뒤 「연결 확인」을 누르세요. 확인 전에는 입력 변경 확인 · 브랜치 push · PR을 하지 않습니다.</div>

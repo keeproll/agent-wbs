@@ -9,7 +9,7 @@
 import { expect, test } from '@playwright/test';
 import type { ErrorCode } from '../src/shared/api/contract.ts';
 import { errorBody, fakeApi, json, NO_PROJECT } from './support/fake-api.ts';
-import { expectNoErrorCodes } from './support/no-error-codes.ts';
+import { expectNoErrorCodes, screenText } from './support/no-error-codes.ts';
 import { fillPin } from './support/pin.ts';
 import { settingsApi } from './support/settings-fixtures.ts';
 import { GITHUB_OK, REPO_OK } from './support/project-fixtures.ts';
@@ -130,8 +130,8 @@ test('리뷰 1: 입력 칸 오류에 섞인 코드·상태 숫자는 화면에 �
   await page.getByLabel('제목').fill(' ');
   await page.getByRole('button', { name: '저장', exact: true }).click();
   const bar = page.locator('.errbar');
-  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 값을 입력하세요.');
-  await expect(page.locator('#sb-title-err')).toHaveText('값을 입력하세요.');
+  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 제목을 입력하세요.');
+  await expect(page.locator('#sb-title-err')).toHaveText('제목을 입력하세요.');
   await expectNoErrorCodes(page, '입력 칸 오류');
 });
 
@@ -153,7 +153,7 @@ test('리뷰 1: 받는 사람 추가 거부 사유는 입력 칸 아래에도 �
       await rc.getByRole('button', { name: '일간 (매일 07:00)' }).click();
       await rc.getByRole('button', { name: '받는 사람 추가' }).click();
       await expect(rc.getByRole('alert')).toHaveText(code === 'RECIPIENT_DUPLICATE' ? '이미 등록된 주소입니다. 다른 주소를 입력하세요.'
-        : code === 'VALIDATION_FAILED' ? '형식이 맞지 않습니다. 예시 형식으로 입력하세요.'
+        : code === 'VALIDATION_FAILED' ? '이메일 형식이 올바르지 않습니다 — 예: name@example.com'
           : '지금 상태에서는 이 작업을 할 수 없습니다. 화면을 새로 불러와 최신 상태를 확인한 뒤 다시 하세요.');
       await expectNoErrorCodes(page, `받는 사람 추가 ${code}`);
       await rc.getByRole('button', { name: '일간 (매일 07:00)' }).click();
@@ -203,4 +203,94 @@ test('리뷰 4: 밑줄 없는 코드 낱말(INTERNAL·TIMEOUT)도 오류 막대�
   await page.getByRole('button', { name: '저장', exact: true }).click();
   await expect(page.locator('.errbar')).toContainText('지금 상태에서는 이 작업을 할 수 없습니다.');
   await expectNoErrorCodes(page, '밑줄 없는 코드');
+});
+
+/* ---------------- Codex 재리뷰 2: 패턴 우회 + 관문 밖 원문 — 구조로 막았는지 고정한다 ---------------- */
+
+/** 재리뷰 2의 우회 입력 그대로 + 임의 문자열 */
+const HOSTILE = [
+  '오류 project_not_found', '실패 internal', '실패 Timeout', '오류 ERR2_FAILED', '오류 E2E_FAILED', '오류 2FA_REQUIRED',
+  'failed with ENOENT 오류', '실패 HTTP 404.', '실패 HTTP/404', '실패 status:404', 'request failed 한',
+];
+
+test('재리뷰 2-1·2-2: 소문자·숫자 코드, 문장부호에 붙은 상태 숫자가 든 서버 문장도 오류 막대·입력 칸에 나오지 않는다', async ({ page }) => {
+  const api = await fakeApi(page);
+  api.on('GET /api/tasks/TASK-0001', (route) => json(route, 200, { taskKey: 'TASK-0001', title: '원래 제목', updatedAt: '2026-11-26T01:00:00.000000Z' }));
+  for (const [i, text] of HOSTILE.entries()) {
+    await test.step(text, async () => {
+      const status = i % 2 ? 409 : 400;
+      api.on('PATCH /api/tasks/TASK-0001', (route) => json(route, status, errorBody(status === 400 ? 'VALIDATION_FAILED' : 'INVALID_TRANSITION', {
+        message: text, fix: text, errors: [{ path: 'title', rule: 'required', message: text }], details: { reasons: [text] },
+      })));
+      await page.goto('/_states');
+      await page.getByRole('button', { name: '편집' }).click();
+      await page.getByLabel('제목').fill('새 제목');
+      await page.getByRole('button', { name: '저장', exact: true }).click();
+      await expect(page.locator('.errbar')).toBeVisible();
+      expect(await screenText(page)).not.toContain(text);
+      await expectNoErrorCodes(page, text);
+    });
+  }
+});
+
+test('재리뷰 2-3 SMTP: 우리 문구 + 「외부 응답 원문」 줄(비밀 가림)로 따로 보이고, 우리 문장에 원문이 섞이지 않는다', async ({ page }) => {
+  const api = await fakeApi(page);
+  settingsApi(api);
+  const raw = 'SMTP 서버 연결 실패 — getaddrinfo ENOTFOUND smtp.invalid password=hunter2';
+  api.on('GET /api/settings/mail/smtp', (r) => json(r, 200, { host: 'smtp.invalid', port: 587, sec: 'starttls', from: 'wbs@example.com', user: 'u', pwSet: true, updatedAt: '2026-11-27T00:00:00.000000Z', check: { ok: false, checkedAt: '2026-11-27T00:00:00.000000Z', error: raw } }));
+  api.on('GET /api/settings/mail/recipients', (r) => json(r, 200, { items: [] }));
+  api.on('GET /api/mail/log', (r) => json(r, 200, { items: [], nextCursor: null }));
+  api.on('GET /api/reports', (r) => json(r, 200, { items: [], nextCursor: null }));
+  await page.goto('/settings/report');
+  const note = page.getByRole('note').filter({ hasText: '메일 서버 연결을 확인하지 못했습니다' });
+  await expect(note).toContainText('서버 주소 · 포트 · 보안 방식 · 계정을 확인한 뒤 「연결 확인」을 누르세요.');
+  const ext = note.locator('[data-external-raw]');
+  await expect(ext).toContainText('외부 응답 원문');
+  await expect(ext).toContainText('getaddrinfo ENOTFOUND smtp.invalid');
+  await expect(page.locator('body')).not.toContainText('hunter2');
+  // 외부 원문 줄을 뺀 화면(우리 문구)에는 원문이 없다
+  expect(await screenText(page)).not.toContain('ENOTFOUND');
+  await expectNoErrorCodes(page, 'SMTP');
+});
+
+test('일반화: 서버가 어떤 문자열을 보내도(오류 본문 모든 칸) 화면 글자에 그 문자열이 나오지 않는다', async ({ page }) => {
+  const SENTINEL = 'zq7-sentinel 서버문장 Xx_Yy9';
+  const hostile = (code: string) => ({ error: { code, message: SENTINEL, fix: SENTINEL, action: SENTINEL, requestId: SENTINEL,
+    errors: [{ path: 'email', rule: 'format', message: SENTINEL }, { path: 'title', rule: SENTINEL, message: SENTINEL }],
+    details: { reasons: [SENTINEL], pending: [SENTINEL], path: [SENTINEL], resource: SENTINEL } } });
+  const api = await fakeApi(page);
+  settingsApi(api);
+  api.on('GET /api/settings/mail/smtp', (r) => json(r, 200, { host: 'smtp.test', port: 587, sec: 'starttls', from: 'wbs@example.com', user: '', pwSet: false, updatedAt: null, check: { ok: true, checkedAt: '2026-11-27T00:00:00.000000Z', error: null } }));
+  api.on('GET /api/settings/mail/recipients', (r) => json(r, 200, { items: [] }));
+  api.on('GET /api/mail/log', (r) => json(r, 200, { items: [], nextCursor: null }));
+  api.on('GET /api/reports', (r) => json(r, 200, { items: [], nextCursor: null }));
+  const screens: [string, () => Promise<void>][] = [
+    ['설정 카드', async () => { api.on('GET /api/schedule', (r) => json(r, 409, hostile('INVALID_TRANSITION'))); await page.goto('/settings/runner'); await expect(page.locator('.set-err').first()).toBeVisible(); }],
+    ['메뉴 오류 카드', async () => { api.on('GET /api/dashboard', (r) => json(r, 400, hostile('VALIDATION_FAILED'))); await page.goto('/dashboard'); await expect(page.locator('.load-err')).toBeVisible(); }],
+    ['받는 사람 추가', async () => {
+      api.on('POST /api/settings/mail/recipients', (r) => json(r, 400, hostile('VALIDATION_FAILED')));
+      await page.goto('/settings/report');
+      const rc = page.getByRole('region', { name: '보고서 메일 — 받는 사람' });
+      await rc.getByLabel('이메일 주소').fill('qa@example.com');
+      await rc.getByRole('button', { name: '일간 (매일 07:00)' }).click();
+      await rc.getByRole('button', { name: '받는 사람 추가' }).click();
+      await expect(rc.getByRole('alert')).toBeVisible();
+    }],
+    ['저장 오류 막대', async () => {
+      api.on('GET /api/tasks/TASK-0001', (route) => json(route, 200, { taskKey: 'TASK-0001', title: '원래 제목', updatedAt: '2026-11-26T01:00:00.000000Z' }));
+      api.on('PATCH /api/tasks/TASK-0001', (r) => json(r, 409, hostile('DECISIONS_PENDING')));
+      await page.goto('/_states');
+      await page.getByRole('button', { name: '편집' }).click();
+      await page.getByLabel('제목').fill('새 제목');
+      await page.getByRole('button', { name: '저장', exact: true }).click();
+      await expect(page.locator('.errbar')).toBeVisible();
+    }],
+  ];
+  for (const [name, run] of screens) {
+    await test.step(name, async () => {
+      await run();
+      await expect(page.locator('body')).not.toContainText('zq7-sentinel');
+      await expect(page.locator('body')).not.toContainText('Xx_Yy9');
+    });
+  }
 });

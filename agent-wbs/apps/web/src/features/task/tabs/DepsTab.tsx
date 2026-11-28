@@ -7,12 +7,15 @@
 import { useRef, useState } from 'react';
 import { ApiError } from '../../../shared/api/client.ts';
 import { useConfirm } from '../../../shared/ui/feedback.tsx';
-import { causeMessage, reasonOf } from '../../../shared/ui/errors.ts';
+import { errorCopy } from '../../../shared/ui/errors.ts';
+
 import { useEditSlot } from '../edit-slot.tsx';
 import { DEP_LABEL, statusOf, type TaskDetailData, type TaskSummaryData } from '../labels.ts';
 import { depMet } from '../TaskDetail.tsx';
 import { useApiClient, useTaskSave } from '../useTaskData.ts';
 
+/** 저장 차단 문구. 순환 경로는 아래에 따로 보이므로 표 문장만 쓴다. */
+const causeText = (error: ApiError) => { const c = errorCopy(error); return `${c.what} ${c.todo}`; };
 const DEP_GRID = '110px minmax(160px,1fr) 150px 120px 90px 70px';
 const SUCC_GRID = '110px minmax(160px,1fr) 150px 120px 150px';
 /** 원본 depTypes 설명(P L1168) */
@@ -48,7 +51,7 @@ export function DepsTab({ task: t, tasks, byKey, blocked, onOpenTask }: {
     onSuccess: () => { setBlockErr(null); setQ(''); slot.close(); },
     onRejected: (error: ApiError) => {
       const path = (error.body?.error.details as { path?: string[] } | undefined)?.path;
-      setBlockErr({ t: reasonOf(error) || causeMessage(error, false), path: path?.length ? path.join(' → ') : '' });
+      setBlockErr({ t: causeText(error), path: path?.length ? path.join(' → ') : '' });
     },
     notice: (p) => `선행 관계 ${p.pred} → ${t.taskKey}를 추가했습니다.`,
   });

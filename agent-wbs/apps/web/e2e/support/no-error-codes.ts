@@ -11,12 +11,29 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { ERROR_STATUS } from '../../../../packages/shared/src/api/errors.ts';
 
-export const CODE_PATTERN = /[A-Z]{3,}_[A-Z_]+/;
-export const KNOWN_CODE_PATTERN = new RegExp(`(?<![A-Za-z_])(?:${[...Object.keys(ERROR_STATUS), 'NETWORK_ERROR', 'TIMEOUT'].join('|')})(?![A-Za-z_])`);
-export const STATUS_PATTERN = /(?<![\d.:/-])(?:400|401|403|404|409|422|429|500|502|503|504)(?![\d.:/-])/;
+/** 대문자·숫자 코드 낱말(ERR2_FAILED·E2E_FAILED·2FA_REQUIRED 포함) */
+export const CODE_PATTERN = /(?<![A-Za-z0-9])[A-Z0-9]*[A-Z][A-Z0-9]*_[A-Z0-9_]+/;
+/** 계약 오류 코드 낱말 — 대소문자 무시(project_not_found·internal·Timeout도 걸린다, Codex 재리뷰 2) */
+export const KNOWN_CODE_PATTERN = new RegExp(`(?<![A-Za-z0-9_])(?:${[...Object.keys(ERROR_STATUS), 'NETWORK_ERROR', 'TIMEOUT'].join('|')})(?![A-Za-z0-9_])`, 'i');
+/**
+ * 오류 상태 숫자. 문장 끝 마침표·앞의 콜론·슬래시에 붙어도 걸린다(「HTTP 404.」「status:404」「HTTP/404」, Codex 재리뷰 2).
+ * 다른 숫자의 일부(날짜 2026-11-28, 1404, 4.04)와 한글 단위가 붙은 수(500건)는 상태 숫자가 아니다.
+ */
+export const STATUS_PATTERN = /(?<![\d.,])(?:400|401|403|404|409|422|429|500|502|503|504)(?![\d가-힣%]|\.\d)/;
+
+/**
+ * 화면 글자(외부 응답 원문 줄 제외)를 읽는다. 외부 응답 원문(ExternalRaw, data-external-raw)은 원본에 자리가 있는 외부 시스템 문구라
+ * 이 검사의 대상이 아니다 — 대신 우리 문구에 원문이 섞이지 않는지 따로 본다(error-copy.spec).
+ */
+export async function screenText(target: Page | Locator): Promise<string> {
+  const root = 'goto' in target ? target.locator('body') : target;
+  let text = await root.innerText();
+  for (const raw of await root.locator('[data-external-raw]').allInnerTexts()) text = text.split(raw).join(' ');
+  return text;
+}
 
 export async function expectNoErrorCodes(target: Page | Locator, label = ''): Promise<void> {
-  const text = await ('goto' in target ? target.locator('body') : target).innerText();
+  const text = await screenText(target);
   expect.soft(text.match(CODE_PATTERN)?.[0] ?? null, `${label} 화면에 오류 코드`).toBeNull();
   expect.soft(text.match(KNOWN_CODE_PATTERN)?.[0] ?? null, `${label} 화면에 알려진 오류 코드 낱말`).toBeNull();
   expect.soft(text.match(STATUS_PATTERN)?.[0] ?? null, `${label} 화면에 HTTP 상태 숫자`).toBeNull();

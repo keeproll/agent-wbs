@@ -6,11 +6,13 @@
  * 코드는 개발자용으로만 남긴다: 브라우저 개발자 도구 콘솔(reportError)과 ApiError 객체(code·status·body.requestId).
  *
  * - 코드별 문구는 아래 ERROR_COPY 표 하나에 있다. 표에 없는 코드는 오류 갈래(kind)별 일반 문구를 쓴다.
- * - 오류 막대·카드·창의 문장은 항상 이 표에서 온다(제목·무엇이 안 됐는지·할 일). 서버 본문을 그대로 붙이는 경로는 없다(Codex 리뷰 error-copy 1·4).
- *   다만 입력 오류·상태 거부(400·409)는 그 요청에만 맞는 이유가 있어(예: 「정하지 않은 결정이 있습니다: TD-06」, UAT-EXEC-09의 재개 거부 사유)
- *   서버 message·fix 중 cleanServerText를 통과한 한글 문장만 표 문장 사이에 덧붙인다(reasonOf). 통과하지 못하면 표 문장만 남는다.
- * - 입력 칸별 안내(400 errors[])만 서버 문장을 쓰되 fieldText 한 곳을 거친다: 한글 문장이고 코드·상태 숫자가 없을 때만,
- *   아니면 규칙(rule)별 표 문구. ApiError.fieldErrors가 이미 이 규칙으로 정리된 값을 준다(shared/api/client.ts).
+ * - **서버가 보낸 자유 글(message·fix·errors[].message·details.reasons·결과의 error 원문)은 화면에 쓰지 않는다.**
+ *   화면 문장은 오직 이 파일의 표에서 나온다(Codex 재리뷰 error-copy-2: 글자 패턴으로 거르는 방식은 소문자·숫자·문장부호로 우회됐다).
+ *   서버 자유 글은 개발자용으로 콘솔(reportError·reportResult)에만 남는다.
+ * - 400·409의 「그 요청만의 이유」는 서버가 주는 **구조화된 값**(코드·필드 path·rule·details의 키 목록)을 표로 바꿔 만든다(reasonOf).
+ *   구조화 값이 없으면 코드별 일반 문구다. 구조화 값도 모양을 확인한 것만 쓴다(예: TD 키는 /^TD-\d+$/).
+ * - 외부 시스템이 준 결과 문구(SMTP 응답·Runner/Agent 실패 사유 등)는 원본에 그 자리가 있는 화면에서만
+ *   ExternalRaw(「외부 응답 원문」 줄, 비밀 가림 뒤)로 따로 보인다. 원본에 자리가 없으면 보이지 않는다(shared/ui/ExternalRaw.tsx).
  * - 모르는 원인은 단정하지 않는다(예: PDF 실패를 시간 초과로 쓰지 않는다).
  * - 문구 톤은 원본 errFlags(P L6846–6851)·불러오기 실패 카드(P L695–697)와 같다: 「…하지 못했습니다」 + 「…하세요」.
  */
@@ -94,60 +96,71 @@ const BY_KIND: Readonly<Record<ErrorKind, ErrorCopy>> = {
   timeout: ERROR_COPY.TIMEOUT,
 };
 
-/** 알려진 코드 낱말(밑줄 없는 INTERNAL·TIMEOUT 포함). 대소문자 그대로 낱말로 서 있을 때만 걸린다. */
-const KNOWN_CODES = Object.keys(ERROR_COPY);
-const KNOWN_WORD = new RegExp(`(?<![A-Za-z_])(?:${KNOWN_CODES.join('|')})(?![A-Za-z_])`);
-/** 코드 모양 글자(PROJECT_NOT_FOUND)·오류 상태 숫자(404). 화면에 나가면 안 된다(e2e/support/no-error-codes.ts와 같은 규칙). */
-const CODE_LIKE = /[A-Z]{3,}_[A-Z_]+|(?<![\d.:/-])(?:4\d\d|5\d\d)(?![\d.:/-])/;
-const HANGUL = /[가-힣]/;
-
-/** 화면 글자에 코드값이 들어 있는가(밑줄 코드·알려진 코드 낱말·오류 상태 숫자) */
-export const hasCodeText = (text: string): boolean => CODE_LIKE.test(text) || KNOWN_WORD.test(text);
-
-/** 서버 문장을 화면에 써도 되는가. 비었거나, 한글 문장이 아니거나(개발자용 영문 등), 코드값이 섞였으면 null */
-export function cleanServerText(text: string | null | undefined): string | null {
-  const value = text?.trim();
-  return value && HANGUL.test(value) && !hasCodeText(value) ? value : null;
-}
-
 export function errorCopy(error: Pick<ApiError, 'code' | 'kind'>): ErrorCopy {
   return (ERROR_COPY as Partial<Record<string, ErrorCopy>>)[error.code] ?? BY_KIND[error.kind];
 }
 
 /**
- * HTTP 오류가 아니라 200 응답 안의 실패 결과(Runner가 보고한 원문 등)를 보일 때의 문구. 원문은 화면에 쓰지 않고 콘솔에 남긴다.
- * 왜: 저장소 확인 실패의 error는 GitHub 응답 원문(예: 「GET 저장소: 404 Not Found」)이다(Codex 리뷰 error-copy 2).
+ * HTTP 오류가 아니라 200 응답 안의 실패 결과를 보일 때의 문구. 결과의 원문(error 등)은 화면에 쓰지 않고 콘솔에 남긴다.
+ * 원본에 원문 자리가 있는 결과(SMTP·Runner 실패 사유 등)는 이 문구 아래 ExternalRaw로 따로 보인다.
  */
 export const RESULT_COPY = {
   repoCheck: '저장소에 접근하지 못했습니다. 주소와 GitHub 연결 권한을 확인한 뒤 다시 확인하세요.',
-  /** Runner 단계 실패(초기 분석·차이 분석)의 사유를 쓸 수 없을 때 */
-  stepReason: '원인은 Runner 기록에서 확인할 수 있습니다.',
+  repoStructure: '필수 구조가 없습니다. 아래 표에서 없는 항목을 확인하세요.',
+  stepFailed: 'Runner가 이 단계를 끝내지 못했습니다. 「다시 시도」로 실패한 단계부터 다시 실행합니다.',
+  smtpCheck: '메일 서버 연결을 확인하지 못했습니다. 서버 주소 · 포트 · 보안 방식 · 계정을 확인한 뒤 「연결 확인」을 누르세요.',
+  mailSend: '발송하지 못했습니다',
+  pipelineParse: '파일 형식을 확인한 뒤 main에 다시 반영하세요.',
+  designFile: '파일을 읽지 못했습니다.',
+  githubWarning: 'GitHub 연결 상태를 다시 확인해야 합니다. 「연결 확인」을 누르세요.',
+  deliveryFailed: '전달하지 못했습니다.',
 } as const;
 export function reportResult(target: string, raw: unknown): void {
   console.warn(`[Agent WBS] ${target} 실패`, raw);
 }
 
-/** 입력 칸 규칙별 일반 안내. 서버 문장을 쓸 수 없을 때 쓴다. */
+/** 입력 칸(path:rule)별 안내. path는 마지막 이름만 본다(예: `/body/email` → email). */
+const FIELD_COPY: Readonly<Record<string, string>> = {
+  'title:required': '제목을 입력하세요.', 'title:minLength': '제목을 입력하세요.',
+  'url:pattern': '저장소 주소는 https://github.com/<owner>/<repo> 형식으로 입력하세요.', 'url:format': '저장소 주소는 https://github.com/<owner>/<repo> 형식으로 입력하세요.',
+  // 착수 승인 요청의 명세 필수 항목(apps/api tasks/approval.ts approvalReasons와 같은 path·rule)
+  'purpose:required': '작업 목적이 필요합니다.', 'doneCond:required': '완료 조건이 필요합니다.',
+  'ac:required': 'Acceptance Criteria가 1개 이상 필요합니다.', 'checklist:required': '체크리스트가 1개 이상 필요합니다.',
+  'outputs:required': '필수 산출물이 1개 이상 필요합니다.',
+  'email:format': '이메일 형식이 올바르지 않습니다 — 예: name@example.com', 'email:pattern': '이메일 형식이 올바르지 않습니다 — 예: name@example.com',
+};
+/** 입력 칸 규칙(rule)별 일반 안내 */
 const FIELD_RULE: Readonly<Record<string, string>> = {
   required: '값을 입력하세요.', minLength: '값을 입력하세요.', maxLength: '너무 깁니다. 줄여서 입력하세요.',
   format: '형식이 맞지 않습니다. 예시 형식으로 입력하세요.', pattern: '형식이 맞지 않습니다. 예시 형식으로 입력하세요.',
   minimum: '값이 너무 작습니다.', maximum: '값이 너무 큽니다.', enum: '고를 수 있는 값이 아닙니다. 목록에서 고르세요.',
+  uniqueRule: '같은 값이 두 번 있습니다. 하나만 남기세요.', range: '범위가 맞지 않습니다. 시작과 끝을 확인하세요.',
 };
-/** 입력 칸 하나의 화면 문장. 서버 문장은 cleanServerText를 통과할 때만 쓴다. */
-export function fieldText(field: { rule?: string; message?: string }): string {
-  return cleanServerText(field.message) ?? FIELD_RULE[field.rule ?? ''] ?? '이 항목을 확인하세요.';
+const fieldName = (path: string | undefined) => (path ?? '').split(/[/.]/).filter(Boolean).at(-1) ?? '';
+/** 입력 칸 하나의 화면 문장. 서버의 message는 쓰지 않고 path·rule로만 만든다. */
+export function fieldText(field: { path?: string; rule?: string }): string {
+  return FIELD_COPY[`${fieldName(field.path)}:${field.rule ?? ''}`] ?? FIELD_RULE[field.rule ?? ''] ?? '이 항목을 확인하세요.';
 }
 
-/** 이유를 덧붙여도 되는 갈래: 입력 오류·상태 거부·충돌. 404·5xx·연결 실패는 표 문장만 쓴다(원인을 서버 문장으로 단정하지 않음). */
-const REASON_KINDS: readonly ErrorKind[] = ['validation', 'rejected', 'conflict'];
-/** 서버가 알려 준 그 요청만의 이유(문구 규칙을 통과한 한글 문장만). 표 문장과 같으면 빼서 되풀이하지 않는다. */
+/** details 안의 키 목록. 모양이 맞는 값만(자유 글이 섞이지 않게) */
+function keysOf(value: unknown, shape: RegExp): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string' && shape.test(x)) : [];
+}
+/** 코드별로 구조화된 details를 문구로 바꾸는 표. 없는 코드는 이유를 덧붙이지 않는다. */
+const REASON_FROM_DETAILS: Partial<Record<string, (details: Record<string, unknown>) => string>> = {
+  DECISIONS_PENDING: (d) => { const keys = keysOf(d.pending, /^TD-\d{1,6}$/); return keys.length ? `정하지 않은 결정이 있습니다: ${keys.join(', ')}` : ''; },
+  SPLIT_JUDGEMENT_REQUIRED: (d) => (Array.isArray(d.items) && d.items.length ? `판단이 필요한 항목 ${String(d.items.length)}개` : ''),
+  DEPENDENCY_CYCLE: (d) => { const keys = keysOf(d.path, /^TASK-\d{1,6}$/); return keys.length ? `순환 경로: ${keys.join(' → ')}` : ''; },
+};
+/**
+ * 그 요청만의 이유. 서버 자유 글이 아니라 ① 화면이 직접 만든 이유(localReason, 예: 다시 적용할 항목이 이미 없음)
+ * ② 서버 details의 구조화 값(표 REASON_FROM_DETAILS)으로만 만든다. 없으면 빈 문자열.
+ */
 export function reasonOf(error: ApiError): string {
-  if (!REASON_KINDS.includes(error.kind)) return '';
-  const copy = errorCopy(error);
-  const body = error.body?.error;
-  return [cleanServerText(body?.message), cleanServerText(body?.fix)]
-    .filter((x): x is string => x !== null && x !== copy.what && x !== copy.todo)
-    .join(' ');
+  if (error.localReason) return error.localReason;
+  const details = error.body?.error.details;
+  const make = REASON_FROM_DETAILS[error.code];
+  return make && details && typeof details === 'object' ? make(details as Record<string, unknown>) : '';
 }
 
 /**

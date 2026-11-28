@@ -231,12 +231,13 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
   }
   if (flow.paused && last) {
     const kind = KIND_LABEL[last.kind] ?? '';
-    return out(`${last.attemptKey} ${kind} 중단 — ${last.failure ?? '실행이 끊겼습니다'}. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).`,
+    // 중단·실패 사유 원문(Runner·Agent 보고)은 실행 기록의 「중단 사유·실패 사유」 자리(ExternalRaw)에만 보인다. 우리 문장에 섞지 않는다(error-copy).
+    return out(`${last.attemptKey} ${kind} 중단 — 실행이 끊겼습니다. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).`,
       { op: 'resume', attempt: last, label: `${agentFor(String(last.kind))} ${kind} 재개 요청` }, reason);
   }
   if (last?.status === 'failed') {
     const kind = KIND_LABEL[last.kind] ?? '';
-    const head = `${last.attemptKey} ${kind} 실패 — ${last.failure ?? '원인 미보고'}.`;
+    const head = `${last.attemptKey} ${kind} 실패 — 실행 기록의 실패 사유를 확인하세요.`;
     if (task.lifecycleStatus === 'failed' || alerts.some((a) => a.key === `retry:${last.id}`)) {
       return out(`${head} 자동 재시도 한도(총 ${String(limits.retry)}회)를 넘었습니다. 원인을 확인한 뒤 한 번 더 요청할 수 있습니다.`,
         { op: 'run', kind: String(last.kind) as RunKind, label: `${kind} 재실행 요청` }, reason);

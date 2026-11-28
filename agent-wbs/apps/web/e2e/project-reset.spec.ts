@@ -108,7 +108,7 @@ test('UAT-RESET-UI b: 정리 전 등록은 서버가 CLEANUP_PENDING으로 막�
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('초기화하지 못했습니다');
   await expect(bar).toContainText('프로젝트가 초기화됨');
-  await expect(dialog.getByTestId('reset-fail')).toContainText('초기화 번호가 바뀌었습니다.');
+  await expect(dialog.getByTestId('reset-fail')).toContainText('프로젝트가 초기화되어 이전 요청을 받을 수 없습니다.');
   await expect(dialog.getByTestId('reset-fail').getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   await expect(dialog).toBeVisible();
 });

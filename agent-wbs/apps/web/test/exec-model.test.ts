@@ -177,7 +177,7 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     const a = at('ATT-0005-1', 'dev', 'interrupted', '2026-11-03T10:58:00Z', { failure: 'Runner 수동 중지' });
     const task = { ...T, lifecycleStatus: 'paused' } as const;
     const n = nextStep({ ...base, task, flow: flowOf(task, [a], []), attempts: [a], verifications: [] });
-    expect(n.text).toBe('ATT-0005-1 개발 중단 — Runner 수동 중지. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).');
+    expect(n.text).toBe('ATT-0005-1 개발 중단 — 실행이 끊겼습니다. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).');
     expect(n.action).toEqual({ op: 'resume', attempt: a, label: 'Claude 개발 재개 요청' });
   });
   it('QA 대기는 서버 자동 — 버튼 없음', () => {
@@ -215,11 +215,11 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
   it('실행 실패: 자동 재시도 중에는 버튼 없음, Task failed(한도 초과)면 재실행 버튼', () => {
     const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { failure: 'CLI 종료 코드 1' });
     const running = nextStep({ ...base, flow: flowOf(T, [d1], []), attempts: [d1], verifications: [] });
-    expect(running.text).toBe('A-1 개발 실패 — CLI 종료 코드 1. 서버가 자동으로 다시 시도합니다 (연속 실패 1/3회).');
+    expect(running.text).toBe('A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 서버가 자동으로 다시 시도합니다 (연속 실패 1/3회).');
     expect(running.action).toBeNull();
     const task = { ...T, lifecycleStatus: 'failed' } as const;
     const n = nextStep({ ...base, task, flow: flowOf(task, [d1], []), attempts: [d1], verifications: [] });
-    expect(n.text).toBe('A-1 개발 실패 — CLI 종료 코드 1. 자동 재시도 한도(총 3회)를 넘었습니다. 원인을 확인한 뒤 한 번 더 요청할 수 있습니다.');
+    expect(n.text).toBe('A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재시도 한도(총 3회)를 넘었습니다. 원인을 확인한 뒤 한 번 더 요청할 수 있습니다.');
     expect(n.action).toEqual({ op: 'run', kind: 'dev', label: '개발 재실행 요청' });
     const byAlert = nextStep({ ...base, alerts: [{ key: 'retry:id-A-1' }], flow: flowOf(T, [d1], []), attempts: [d1], verifications: [] });
     expect(byAlert.action).toEqual({ op: 'run', kind: 'dev', label: '개발 재실행 요청' });

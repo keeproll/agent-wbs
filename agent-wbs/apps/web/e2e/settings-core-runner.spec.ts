@@ -147,7 +147,8 @@ test('UAT-GITHUB-UI b: 연결 확인 요청과 미확인 권한 경고', async (
   await page.goto('/settings/runner');
   const card = page.getByRole('region', { name: 'GitHub 연결' });
   await expect(card.locator('.gtr').filter({ hasText: 'Pull requests' }).getByText('미확인')).toBeVisible();
-  await expect(card.getByText('Pull requests 쓰기 권한은 첫 PR 생성 때 확인됩니다.')).toBeVisible();
+  await expect(card.getByText('GitHub 연결 상태를 다시 확인해야 합니다. 「연결 확인」을 누르세요.')).toBeVisible();
+  await expect(card).not.toContainText('첫 PR 생성 때');
   await card.getByRole('button', { name: '연결 확인' }).click();
   await expect(page.getByText('연결 확인을 요청했습니다 — Runner가 확인해 보고하면 결과가 바뀝니다.')).toBeVisible();
   expect(checks).toBe(1);

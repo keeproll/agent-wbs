@@ -50,8 +50,8 @@ test('D-33~35: 보류 사유와 판단 결과를 보이고 승인·재제출을 
   await expect(page.locator('.cp-detail .cps')).toHaveText('보류');
   const holds = page.getByRole('region', { name: '보류 사유' });
   await expect(holds.locator('li')).toHaveText([
-    '판단 불충족 · TASK-0013 · 규칙 9 refactor — 규칙 9 판단이 불충족입니다.',
-    '진행 중 Task 새 차단 · TASK-0008 — 실행 중인 TASK-0008을 새로 차단합니다.',
+    '판단 불충족 · TASK-0013 · 규칙 9 refactor — 판단이 충족되도록 변경 내용을 고치세요.',
+    '진행 중 Task 새 차단 · TASK-0008 — 진행 중인 Task를 막지 않도록 변경 내용을 고치세요.',
   ]);
   const judged = page.getByRole('region', { name: '판단 결과' });
   await expect(judged.locator('.gtr').nth(1)).toContainText('TASK-0008규칙 5 revert충족Claude · Codex되돌리기 쉬운 단위');
@@ -158,7 +158,7 @@ test('MOD-07·UAT-CP-01: 7가지 행 추가·삭제(행 id 기준)·필수 검�
     created.push(body);
     const next = cp(10 + created.length, { ...body, status: 'draft', source: { kind: 'manual', id: null }, events: [{ at: '2026-11-05T11:00:00.000Z', actor: '팀장', action: 'created', comment: '' }] });
     // 두 번째 제출은 서버 미리보기에서 완료 Task 수정 문제가 나온다.
-    if (created.length === 1) server.state.previews[next.cpKey] = { issues: [{ index: 0, code: 'TASK_DONE', taskKey: 'TASK-0004', message: '완료된 Task는 바꿀 수 없습니다.' }] };
+    if (created.length === 1) server.state.previews[next.cpKey] = { issues: [{ index: 0, code: 'COMPLETED_TASK', taskKey: 'TASK-0004', message: '완료된 Task는 바꿀 수 없습니다.' }] };
     server.add(next);
     return json(route, 201, next);
   });

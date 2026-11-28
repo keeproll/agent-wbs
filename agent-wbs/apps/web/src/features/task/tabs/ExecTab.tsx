@@ -18,6 +18,7 @@ import { useAllPages } from '../../../shared/api/allPages.ts';
 import { useApiQuery } from '../../../shared/api/queries.ts';
 import { attemptCiRef } from '../../ci/model.ts';
 import { SubagentTags } from '../../../shared/ui/SubagentTags.tsx';
+import { ExternalRaw } from '../../../shared/ui/ExternalRaw.tsx';
 
 type Attempts = UseQueryResult<ResponseOf<'getTaskAttempts'>, ApiError>;
 type Attempt = ResponseOf<'getTaskAttempts'>['items'][number];
@@ -77,7 +78,7 @@ export function ExecTab({ task: t, attempts }: { task: TaskDetailData; attempts:
               <span className="mono muted">{formatDateTime(a.startedAt)} – {endL(a)}</span>
             </div>
             {a.summary && <p>{a.summary}</p>}
-            {a.failure && <div className="banner danger" style={{ marginTop: 6 }}><div className="banner-b"><b>실패 사유</b> — {a.failure}</div></div>}
+            {a.failure && <div className="banner danger" style={{ marginTop: 6 }}><div className="banner-b"><b>실패 사유</b> — <ExternalRaw inline text={a.failure} /></div></div>}
             {a.changedFiles.length > 0 && <div className="ev"><span className="ev-l">변경 파일</span><ul className="lst mono-list" style={{ margin: 0 }}>{a.changedFiles.map((f) => <li key={f}>{f}</li>)}</ul></div>}
           </div>
         );

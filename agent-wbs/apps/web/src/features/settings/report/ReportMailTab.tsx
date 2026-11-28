@@ -27,7 +27,8 @@ import {
   BLANK_RECIPIENT, EXTERNAL_HINT, SENDER_NAME_RULE, senderNameProblem, LOG_LIMIT, SECURITY, VIEW_LABEL, lastSend, recipientError, recipientSummary, smtpError, stateLabel, withExternal,
   type MailLog, type Recipient, type RecipientForm, type Smtp, type SmtpForm,
 } from './model.ts';
-import { causeMessage } from '../../../shared/ui/errors.ts';
+import { causeMessage, RESULT_COPY } from '../../../shared/ui/errors.ts';
+import { ExternalRaw } from '../../../shared/ui/ExternalRaw.tsx';
 
 const at = (value: string | null | undefined) => (value ? formatDateTime(value) : '—');
 /** 「11-05 20:00」(P mailVM recL: 연도 생략) */
@@ -267,7 +268,7 @@ function SmtpCard({ smtp, refresh }: { smtp: ReturnType<typeof useApiQuery<'getS
             <span className="kv-l">계정</span><span className="kv-v mono">{data.user || '(인증 없음)'}</span>
             <span className="kv-l">비밀번호</span><span className="kv-v">{data.pwSet ? '●●●●●●●● (저장됨 · 서버에 암호화 보관)' : '없음'}</span>
           </div>
-          {c && !c.ok && c.error && <div className="banner danger" role="note"><div className="banner-b">{c.error}</div></div>}
+          {c && !c.ok && c.error && <div className="banner danger" role="note"><div className="banner-b">{RESULT_COPY.smtpCheck}<ExternalRaw text={c.error} /></div></div>}
           {senderNameProblem(data.from) && <div className="banner danger" role="alert"><div className="banner-b"><b>설정 오류</b> — {SENDER_NAME_RULE} 고치기 전에는 외부 수신자에게 메일을 보내지 않습니다.</div></div>}
           <div className="msg-acts">
             <BusyButton small variant="default" busy={check.busy} busyLabel="확인 중…" onClick={() => { void check.save(); }}>연결 확인</BusyButton>
@@ -389,7 +390,7 @@ function LogRow({ l, canPreview, onPreview, refresh }: { l: MailLog; canPreview:
       <span className="gc"><span className="tcell"><span className="mono">{at(l.at)}</span><span className="tid mono">{l.logKey}</span></span></span><span className="gc mono">{l.reportKey}</span><span className="gc mono" style={{ wordBreak: 'break-all' }}>{l.to}</span>
       <span className="gc">{VIEW_LABEL[l.view] + (l.pdf ? ' + PDF' : '')}{l.external && <> <span className="tag chg">외부</span></>}</span>
       <span className="gc"><span className={s.cls}>{s.label}</span></span>
-      <span className="gc"><span className="tcell"><span>{l.reason}</span>{l.error && <span className="tid" style={{ color: 'var(--dg)' }}>{l.error}</span>}</span></span>
+      <span className="gc"><span className="tcell"><span>{l.reason}</span>{l.error && <span className="tid" style={{ color: 'var(--dg)' }}>{RESULT_COPY.mailSend}<ExternalRaw text={l.error} /></span>}</span></span>
       <span className="gc" style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
         {canPreview && <button type="button" className="btn ghost sm" onClick={onPreview}>메일 보기</button>}
         {l.pending && <BusyButton small variant="default" busy={resend.busy} busyLabel="보내는 중…" onClick={() => { void resend.save(); }}>다시 보내기</BusyButton>}

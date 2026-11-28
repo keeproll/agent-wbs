@@ -75,7 +75,9 @@ test('UAT-DESIGN-01 a: 읽기 실패 — 마지막 성공 버전·원인 배너,
     if (f) { f.status = 'error'; f.error = "42행: Invalid input 'REQUIRE'"; }
   });
   const banner = page.locator('.banner.danger');
-  await expect(banner).toContainText("계약 파일 읽기 실패 — contracts/db/neo4j/model.cypher + migrations/ — 42행: Invalid input 'REQUIRE' · 마지막 성공 버전(3be19d0)으로 표시합니다.");
+  // 우리 문구와 Runner 원문(외부 응답 원문 줄, 원본 P L1488 자리)을 섞지 않는다(error-copy)
+  await expect(banner).toContainText('계약 파일 읽기 실패 — contracts/db/neo4j/model.cypher + migrations/ — 파일을 읽지 못했습니다. 마지막 성공 버전(3be19d0)으로 표시합니다.');
+  await expect(banner.locator('[data-external-raw]')).toContainText("외부 응답 원문 42행: Invalid input 'REQUIRE'");
   const files = page.getByRole('table', { name: '계약 파일' }).locator('[data-file]');
   await expect(files.nth(3).locator('.vf')).toHaveText('읽기 실패');
   await expect(files.nth(3)).toContainText('3be19d0 (마지막 성공)');

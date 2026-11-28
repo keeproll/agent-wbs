@@ -84,7 +84,8 @@ test('차이 분석 실패: 원인·조치와 「다시 시도」(실패한 입�
       steps: [{ key: 'check', status: 'done', at: T0, note: '' }, { key: 'unzip', status: 'done', at: T0, note: '' }, { key: 'diff', status: 'done', at: T0, note: '' }, { key: 'impact', status: 'fail', at: T0, note: '' }, { key: 'cp', status: 'wait', at: null, note: '' }] } as never,
   }));
   const job = page.getByTestId('input-job');
-  await expect(job).toContainText('Planning — Codex · Claude 영향 분석 실패 — Agent 응답 없음');
+  await expect(job).toContainText('Planning — Codex · Claude 영향 분석 실패 — Runner가 이 단계를 끝내지 못했습니다.');
+  await expect(job.locator('[data-external-raw]')).toContainText('Agent 응답 없음');
   api.on('POST /api/project/inputs/retry', (route) => json(route, 202, { jobId: 'j10' }));
   await job.getByRole('button', { name: '다시 시도' }).click();
   await expect(page.getByText('차이 분석을 실패한 단계부터 다시 시도합니다.')).toBeVisible();

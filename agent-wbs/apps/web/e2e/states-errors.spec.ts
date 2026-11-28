@@ -25,7 +25,7 @@ test('UAT-STATE-07 서버 검증 400: 고칠 항목 안내, 초안 유지, 다�
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('저장하지 못했습니다 — 서버 검증 실패');
   await expect(bar).toContainText('서버 검증 실패');
-  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 제목은 비울 수 없습니다.');
+  await expect(bar.getByRole('list', { name: '고칠 항목' })).toContainText('title — 제목을 입력하세요.');
   await expect(bar).toContainText('대상: TASK-0001 제목 저장');
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
   await expect(page.getByLabel('제목')).toHaveValue('   ');

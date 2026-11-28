@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { ERROR_CODES } from '@awbs/shared/api';
 import { ApiError, type ErrorKind } from '../src/shared/api/client.ts';
 import type { ErrorBody } from '../src/shared/api/contract.ts';
-import { causeMessage, causeTitle, cleanServerText, ERROR_COPY, fieldText, hasCodeText, loadFailMessage, objectParticle, reportError, RESULT_COPY, withObject } from '../src/shared/ui/errors.ts';
+import { causeMessage, causeTitle, ERROR_COPY, fieldText, loadFailMessage, objectParticle, reasonOf, reportError, RESULT_COPY, withObject } from '../src/shared/ui/errors.ts';
+import { maskSecrets } from '../src/shared/ui/ExternalRaw.tsx';
+import { staleTargetError } from '../src/shared/api/client.ts';
 
 const CODE = /[A-Z]{3,}_[A-Z_]+/;
 const STATUS = /(?<![\d.:/-])(?:4\d\d|5\d\d)(?![\d.:/-])/;
@@ -20,7 +22,6 @@ describe('코드별 문구 표', () => {
       expect(copy, code).toBeDefined();
       for (const text of [copy.title, copy.what, copy.todo]) {
         expect(text, code).not.toMatch(CODE);
-        expect(hasCodeText(text), code).toBe(false);
         expect(text, code).not.toMatch(STATUS);
         expect(text, code).not.toContain('을(를)');
       }
@@ -40,53 +41,76 @@ describe('코드별 문구 표', () => {
   });
 });
 
-describe('서버 오류 본문은 화면에 붙이지 않는다(Codex 리뷰 1·4)', () => {
-  it('표 문장이 항상 바탕이고, 입력 오류·상태 거부의 서버 이유는 문구 규칙을 통과한 한글 문장만 덧붙인다', () => {
-    const e = err('validation', 400, 'VALIDATION_FAILED', body('VALIDATION_FAILED', '완료 조건은 비워 둘 수 없습니다.', '완료 조건을 입력하세요.'));
-    expect(causeMessage(e)).toBe('서버가 입력값을 받아들이지 않았습니다. 완료 조건은 비워 둘 수 없습니다. 완료 조건을 입력하세요. 입력한 내용은 화면에 그대로 남아 있습니다. 표시된 항목을 고친 뒤 다시 저장하세요.');
-    // 404·5xx는 서버 문장을 쓰지 않는다
-    expect(loadFailMessage(err('notFound', 404, 'PROJECT_NOT_FOUND', body('PROJECT_NOT_FOUND', '프로젝트를 찾을 수 없습니다.'))))
-      .toBe('아직 등록된 프로젝트가 없습니다. 프로젝트 메뉴에서 먼저 프로젝트를 등록하세요.');
-    expect(causeMessage(err('server', 500, 'INTERNAL', body('INTERNAL', '디스크가 가득 찼습니다.')), false)).not.toContain('디스크');
+/** Codex 재리뷰 2의 우회 입력 + 임의 문자열. 어떤 것도 화면 문장에 나오면 안 된다. */
+const HOSTILE = [
+  '오류 project_not_found', '실패 internal', '실패 Timeout', '오류 ERR2_FAILED', '오류 E2E_FAILED', '오류 2FA_REQUIRED',
+  'failed with ENOENT 오류', '실패 HTTP 404.', '실패 HTTP/404', '실패 status:404', 'request failed 한', 'INTERNAL', 'TIMEOUT',
+  '완료 조건은 비워 둘 수 없습니다.', 'SENTINEL-9f3a 서버 문장', 'getaddrinfo ENOTFOUND smtp.invalid',
+];
+const KINDS: [ErrorKind, number | null, ApiError['code']][] = [
+  ['validation', 400, 'VALIDATION_FAILED'], ['rejected', 409, 'INVALID_TRANSITION'], ['rejected', 409, 'CLAIM_REJECTED'],
+  ['conflict', 409, 'VERSION_CONFLICT'], ['notFound', 404, 'PROJECT_NOT_FOUND'], ['server', 500, 'INTERNAL'], ['rejected', 409, 'DECISIONS_PENDING'],
+  ['rejected', 409, 'BRAND_NEW' as ApiError['code']],
+];
+function hostileError(kind: ErrorKind, status: number | null, code: ApiError['code'], text: string): ApiError {
+  return new ApiError(kind, status, code, { error: { code, message: text, fix: text, action: text, requestId: text,
+    errors: [{ path: 'title', rule: 'required', message: text }, { path: 'x', rule: text, message: text }],
+    details: { reasons: [text], pending: [text, 'TD-06'], path: [text, 'TASK-0001'], items: [text] } } } as unknown as ErrorBody);
+}
+
+describe('서버 자유 글은 화면 문장에 절대 나오지 않는다(Codex 재리뷰 2 — 구조로 막기)', () => {
+  it('어떤 서버 문자열을 보내도 화면 문장(제목·본문·조회 실패·입력 칸·message)에 그 문자열이 없다', () => {
+    for (const [kind, status, code] of KINDS) for (const text of HOSTILE) {
+      const e = hostileError(kind, status, code, text);
+      const screen = [causeTitle(e), causeMessage(e), causeMessage(e, false), loadFailMessage(e), e.message, ...e.fieldErrors.map((f) => f.message)];
+      for (const line of screen) expect(line, `${code} ← ${text}`).not.toContain(text);
+      // 원문은 개발자용 body에만 있다
+      expect(e.body?.error.message).toBe(text);
+    }
   });
 
-  it('밑줄 없는 코드(INTERNAL·TIMEOUT)가 든 서버 문장도 화면에 나오지 않는다', () => {
-    const e = err('rejected', 409, 'INVALID_TRANSITION', body('INVALID_TRANSITION', 'INTERNAL', 'TIMEOUT'));
-    const text = causeMessage(e, false);
-    expect(text).toBe('지금 상태에서는 이 작업을 할 수 없습니다. 화면을 새로 불러와 최신 상태를 확인한 뒤 다시 하세요.');
-    expect(hasCodeText('INTERNAL TIMEOUT')).toBe(true);
-    expect(hasCodeText('UNAVAILABLE')).toBe(true);
-    expect(hasCodeText('서버 오류가 났습니다')).toBe(false);
+  it('입력 칸 안내는 path·rule로만 만든다', () => {
+    expect(fieldText({ path: 'title', rule: 'required' })).toBe('제목을 입력하세요.');
+    expect(fieldText({ path: '/body/email', rule: 'format' })).toBe('이메일 형식이 올바르지 않습니다 — 예: name@example.com');
+    expect(fieldText({ path: 'x', rule: 'maxLength' })).toBe('너무 깁니다. 줄여서 입력하세요.');
+    expect(fieldText({ path: 'x', rule: 'ENOENT' })).toBe('이 항목을 확인하세요.');
   });
 
-  it('cleanServerText: 코드·상태 숫자·알려진 코드 낱말·한글 아닌 문장은 버린다', () => {
-    expect(cleanServerText('CLAIM_REJECTED: lease held')).toBeNull();
-    expect(cleanServerText('요청 실패 (404)')).toBeNull();
-    expect(cleanServerText('INTERNAL')).toBeNull();
-    expect(cleanServerText('제목은 INTERNAL 오류')).toBeNull();
-    expect(cleanServerText('lease held')).toBeNull();
-    expect(cleanServerText('2026-11-28 07:00에 다시 생성합니다.')).toBe('2026-11-28 07:00에 다시 생성합니다.');
+  it('400·409의 이유는 구조화 값(details의 키 목록)으로 만들고, 모양이 맞는 값만 쓴다', () => {
+    const b = body('DECISIONS_PENDING', '아무 문장');
+    (b.error as { details: unknown }).details = { pending: ['TD-06', 'TD-07', 'td_x ENOENT'] };
+    const e = new ApiError('rejected', 409, 'DECISIONS_PENDING', b);
+    expect(reasonOf(e)).toBe('정하지 않은 결정이 있습니다: TD-06, TD-07');
+    expect(causeMessage(e, false)).toBe('아직 승인하지 않은 기술 결정이 있습니다. 정하지 않은 결정이 있습니다: TD-06, TD-07 기술 결정을 먼저 승인하세요.');
+    // 구조화 값이 없으면 코드별 일반 문구만
+    expect(reasonOf(err('rejected', 409, 'CLAIM_REJECTED', body('CLAIM_REJECTED', 'Codex 사용량 한도로 새 실행을 보류합니다.')))).toBe('');
   });
 
-  it('ApiError.message·fieldErrors는 이미 정리된 화면 문장이다(어디서 그려도 코드가 새지 않게)', () => {
-    const e = err('validation', 400, 'VALIDATION_FAILED', {
-      error: { code: 'VALIDATION_FAILED', message: 'VALIDATION_FAILED (400)', action: '', fix: '', requestId: 'r', details: {},
-        errors: [
-          { path: 'title', rule: 'required', message: 'VALIDATION_FAILED (400): 제목을 입력하세요.' },
-          { path: 'email', rule: 'format', message: '이메일 형식이 아닙니다.' },
-          { path: 'x', rule: 'custom', message: 'bad value' },
-        ] },
-    } as unknown as ErrorBody);
-    expect(e.message).toBe('서버가 입력값을 받아들이지 않았습니다.');
-    expect(e.fieldErrors.map((f) => f.message)).toEqual(['값을 입력하세요.', '이메일 형식이 아닙니다.', '이 항목을 확인하세요.']);
-    expect(e.fieldErrors.map((f) => f.path)).toEqual(['title', 'email', 'x']);
-    expect(fieldText({ rule: 'maxLength', message: 'TIMEOUT' })).toBe('너무 깁니다. 줄여서 입력하세요.');
+  it('화면이 직접 만든 이유(staleTargetError)는 보인다 — 서버 글이 아니다', () => {
+    const e = staleTargetError('제외하려던 항목이 최신 변경 제안에 없습니다.', '다른 곳에서 먼저 제외했습니다.', '항목 제외');
+    expect(causeMessage(e, false)).toContain('제외하려던 항목이 최신 변경 제안에 없습니다.');
   });
 
   it('서버 오류(500)·연결 실패는 원본 문구(P L6847–6848)에서 코드만 뺀 문장', () => {
     expect(causeMessage(err('server', 500, 'INTERNAL'))).toBe('서버에서 요청을 처리하지 못했습니다. 입력한 내용은 화면에 그대로 남아 있습니다. 잠시 후 다시 시도하세요. 계속 실패하면 서버 로그를 확인해야 합니다.');
     expect(causeMessage(err('network', null, 'NETWORK_ERROR'))).toBe('Agent WBS 서버에 연결할 수 없습니다(응답 없음). 입력한 내용은 화면에 그대로 남아 있습니다. 연결이 복구되면 다시 시도하세요.');
     expect(causeTitle(err('timeout', null, 'TIMEOUT'))).toBe('서버에 연결할 수 없음');
+  });
+});
+
+describe('외부 응답 원문(ExternalRaw)은 비밀을 가린다', () => {
+  it.each([
+    ['token ghp_abcdefghijklmnopqrstuvwxyz0123', 'ghp_'],
+    ['github_pat_11ABCDEFG0123456789_abcdefghijklmnop', 'github_pat_'],
+    ['bot 1234567890:AAEhBP0av18SAMPLESAMPLESAMPLESAMPLExx', 'AAEhBP0'],
+    ['password=hunter2 login failed', 'hunter2'],
+    ['smtp://user:s3cret@mail.example.com', 's3cret'],
+    ['Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload', 'eyJhbGci'],
+  ])('%s', (text, secret) => {
+    expect(maskSecrets(text)).not.toContain(secret);
+  });
+  it('비밀이 아닌 원문은 그대로 둔다', () => {
+    expect(maskSecrets('SMTP 서버 연결 실패 — getaddrinfo ENOTFOUND smtp.invalid')).toBe('SMTP 서버 연결 실패 — getaddrinfo ENOTFOUND smtp.invalid');
   });
 });
 
@@ -106,7 +130,7 @@ describe('모르는 원인은 단정하지 않는다(Codex 리뷰 5)', () => {
   });
   it('저장소 확인 실패 결과는 원문 대신 할 일 문구', () => {
     expect(RESULT_COPY.repoCheck).toBe('저장소에 접근하지 못했습니다. 주소와 GitHub 연결 권한을 확인한 뒤 다시 확인하세요.');
-    expect(hasCodeText(RESULT_COPY.repoCheck)).toBe(false);
+    expect(RESULT_COPY.repoCheck).not.toMatch(/\d{3}|[A-Z]{3,}/);
   });
 });
 

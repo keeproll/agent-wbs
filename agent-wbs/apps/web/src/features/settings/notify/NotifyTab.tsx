@@ -8,7 +8,7 @@ import { formatDateTime } from '../../../shared/format.ts';
 import { TableScroll } from '../../../shared/ui/TableScroll.tsx';
 import { CardHead, QueryGate, Row, useSettingQuery } from '../ui.tsx';
 import { useSettingForm } from '../useSettingForm.tsx';
-import { Connection } from './Connection.tsx';
+import { Connection, ERRORS } from './Connection.tsx';
 import './notify.css';
 
 const EVENTS = {
@@ -24,11 +24,16 @@ const keys = Object.keys(EVENTS) as Event[];
 /** 전송 이력의 이벤트 이름. serviceDown은 규칙이 없고(늘 보냄) 이력에만 보인다(M7-03 결정 11, M6·M7 통합). */
 const LOG_EVENTS: Record<Event | 'serviceDown', string> = { ...Object.fromEntries(keys.map(key => [key, EVENTS[key][0]])) as Record<Event, string>, serviceDown: '서비스 없음' };
 /**
- * 전송 이력의 오류 문구. 서버는 `<코드>:<문구>`로 저장한다(apps/api notify/worker.ts). 화면에는 코드와 HTTP 상태 숫자 없이
- * 문구만 보인다(error-copy, owner 2026-11-28). 예: `rate_limited:요청 제한(429) — 재시도 대기` → `요청 제한 — 재시도 대기`
+ * 전송 이력의 오류 문구. 서버는 `<코드>:<문구>`로 저장한다(apps/api notify/worker.ts). 화면 문구는 **코드만** 보고
+ * 클라이언트 표(Connection ERRORS)에서 만든다 — 서버 문구는 쓰지 않는다(error-copy, Codex 재리뷰 2).
+ * 「중복 도착 가능」은 서버가 정해진 표시로 붙이는 값이라 같은 뜻의 우리 문구로 바꾼다. 모르는 코드는 「전송 실패」.
  */
-export const deliveryError = (text: string): string =>
-  text.replace(/^[a-z_]+:/, '').replace(/\s*\((?:4|5)\d\d\)/g, '').trim() || '전송 실패';
+export function deliveryError(text: string): string {
+  const code = /^([a-z_]+):/.exec(text)?.[1];
+  const base = (code && (ERRORS as Record<string, string>)[code]) || (text === '중복 도착 가능' ? '' : '전송 실패');
+  const dup = text.includes('중복 도착 가능') ? '중복 도착 가능 — 같은 메시지가 두 번 도착했을 수 있습니다' : '';
+  return [base, dup].filter(Boolean).join(' · ');
+}
 
 const STATES = { queued: '대기', sending: '대기', accepted: '전송 요청 수락', retry_wait: '재시도 대기', failed: '실패', unknown: '실패 — 수락 여부 불명' };
 

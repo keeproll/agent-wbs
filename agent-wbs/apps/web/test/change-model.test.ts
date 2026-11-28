@@ -111,16 +111,14 @@ describe('영향 분석: 관계 삭제 op', () => {
 });
 
 describe('보류 사유(D-33~35)', () => {
-  it('코드 이름은 화면에 쓰지 않고 뜻만 보인다(owner 2026-11-28)', () => {
+  it('코드 이름과 서버 문장은 화면에 쓰지 않고, 코드 → 뜻·할 일(표) + 구조화 값(taskKey·rule)만 보인다', () => {
     expect(holdReasonText({ code: 'JUDGEMENT_NOT_MET', taskKey: 'TASK-0013', rule: 'contract', message: '계약 판단 불충족' }))
-      .toBe('판단 불충족 · TASK-0013 · 규칙 7 contract — 계약 판단 불충족');
-    expect(holdReasonText({ code: 'ACTIVE_TASK_BLOCKED', message: 'TASK-0008 차단' }))
-      .toBe('진행 중 Task 새 차단 — TASK-0008 차단');
-    expect(holdReasonText({ code: 'NEW_HOLD_CODE', message: '새 사유' })).toBe('보류 — 새 사유');
-    // 서버 사유에 코드가 섞이면 쓰지 않는다(Codex 리뷰 error-copy)
-    expect(holdReasonText({ code: 'JUDGEMENT_MISSING', message: 'JUDGEMENT_MISSING' })).toBe('판단 기록 없음 — 사유를 확인하려면 변경 제안을 다시 판정하세요.');
-    expect(issueText({ taskKey: 'TASK-0004', message: '완료된 Task는 바꿀 수 없습니다.' })).toBe('TASK-0004 · 완료된 Task는 바꿀 수 없습니다.');
-    expect(issueText({ message: 'TASK_DONE (409)' })).toBe('이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.');
+      .toBe('판단 불충족 · TASK-0013 · 규칙 7 contract — 판단이 충족되도록 변경 내용을 고치세요.');
+    expect(holdReasonText({ code: 'ACTIVE_TASK_BLOCKED', message: 'TASK-0008 차단 ENOENT' }))
+      .toBe('진행 중 Task 새 차단 — 진행 중인 Task를 막지 않도록 변경 내용을 고치세요.');
+    expect(holdReasonText({ code: 'NEW_HOLD_CODE', message: '새 사유' })).toBe('보류 — 변경 제안을 다시 판정하세요.');
+    expect(issueText({ taskKey: 'TASK-0004', code: 'COMPLETED_TASK' })).toBe('TASK-0004 · 완료된 Task는 바꿀 수 없습니다.');
+    expect(issueText({ code: 'task_done_2' })).toBe('이 변경은 지금 반영할 수 없습니다. 변경 내용을 확인하세요.');
   });
 });
 
