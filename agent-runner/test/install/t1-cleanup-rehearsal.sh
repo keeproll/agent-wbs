@@ -85,6 +85,7 @@ case_run() {
   grep -q '^정리: 남은 것 0$' "$log" && ok "$name: 스크립트가 「정리: 남은 것 0」" || bad "$name: 정리 줄: $(grep '^정리:' "$log")"
   [[ -z "$new" ]] && ok "$name: 바깥에서 센 새로 남은 것 0(미끼 제외)" || { bad "$name: 남은 것:"; printf '      %s\n' "$new"; }
   decoys_alive && ok "$name: 관계없는 미끼 scope·폴더 $(wc -l < "$decoys")개 그대로" || bad "$name: 미끼가 지워짐"
+  if [[ -n "${WANT_LOG:-}" ]]; then grep -qF -- "$WANT_LOG" "$log" && ok "$name: 정리 보고에 「$WANT_LOG」" || bad "$name: 정리 보고에 「$WANT_LOG」 없음"; fi
   cp "$log" "${T1_CLEANUP_LOG_DIR:-$work}/t1-cleanup-$name.log" 2>/dev/null || true
 }
 
@@ -95,6 +96,10 @@ case_run fail-after-c 9 none '' T1_FAIL_AT=c
 rm -f "$pause"; case_run ctrlc-after-a 130 INT "[[ -e '$pause' ]]" T1_PAUSE_AT=a T1_PAUSE_FILE="$pause"
 rm -f "$pause"; case_run term-after-b 143 TERM "[[ -e '$pause' ]]" T1_PAUSE_AT=b T1_PAUSE_FILE="$pause"
 # 서비스 실행 도중 Ctrl+C: ①의 Agent scope가 막 생긴 순간(probe가 아직 도는 중) / ③의 가짜 서버가 뜬 순간
+# 생성·기록 경계: 기록 쓰기 ENOSPC면 아무것도 만들지 않고, 정리는 그 정확한 경로가 없음을 확인해 보고한다
+WANT_LOG="기록 실패로 만들지 않음(확인: 없음)" case_run ledger-enospc 1 none '' T1_FAULT=ledger-enospc
+# 폴더를 기록한 뒤·만들기 전에 SIGTERM: 기록은 있고 폴더는 없음 → 「기록됨·실제로 없음(확인)」
+rm -f "$pause"; WANT_LOG="기록됨·실제로 없음(확인): /srv" case_run term-after-dir-record 143 TERM "[[ -e '$pause' ]]" T1_PROBE_PAUSE_FILE="$pause"
 # (T1_HOLD_AT: 그 서비스를 30초 붙잡아 둔다. 신호는 서비스가 도는 동안 간다)
 case_run ctrlc-during-a 130 INT "pgrep -u '$agent_uid' -x sleep >/dev/null" T1_HOLD_AT=a
 case_run ctrlc-during-c 130 INT "pgrep -f 't1-fake-server\\.ts' >/dev/null" T1_HOLD_AT=c

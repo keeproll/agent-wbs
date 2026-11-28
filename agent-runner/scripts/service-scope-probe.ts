@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { appendFileSync } from 'node:fs';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { closeSync, fsyncSync, lstatSync, openSync, writeSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { AGENT_EXEC, AGENT_ROOT, AGENT_USER, agentControl, selectIsolation } from '../src/cli/dedicated-user.ts';
 import { clearScope, scopeCgroup, scopeCgroupPath, scopeEmpty } from '../src/exec/scope.ts';
@@ -15,12 +16,29 @@ import { createRunCommand, probeEnv } from '../src/readiness/command.ts';
  *
  * 출력은 「키=값」 줄이다. 판정은 셸 스크립트가 한다. 비밀은 다루지 않는다.
  *
- * 정리 기록(T1_LEDGER, T1_TAG): 만든 「직후」(scope는 띄우기 「전」) 정확한 이름을 이번 실행 전용 기록 파일에 한 줄씩 적는다.
+ * 정리 기록(T1_LEDGER, T1_TAG): 만들기 「전에」 정확한 이름을 이번 실행 전용 기록 파일에 적고 fsync한 뒤에만 만든다.
+ * - 시험 폴더: 경로를 먼저 정해(tag + 무작위 12자리) 기록 → 배타적 mkdir(이미 있으면 실패, 그때는 「만들지 않음」을 기록하고 멈춤).
+ * - scope: 이름을 먼저 정해 기록 → 그다음 띄운다.
+ * 기록(쓰기·fsync)이 실패하면 아무것도 만들지 않고 멈춘다. 그래서 기록 밖 자원은 생기지 않는다(SIGKILL·전원 끊김은 제외).
  * 셸 스크립트의 정리는 이 기록에 있는 것만 지운다(시작 이후 새로 생긴 것 전부 같은 차집합·패턴 삭제는 하지 않는다).
+ * 시험 전용(셸이 리허설에서만 넘김): T1_PROBE_PAUSE_FILE — 폴더를 기록한 뒤·만들기 전에 이 파일을 만들고 신호를 기다린다.
  */
 const ledger = process.env.T1_LEDGER;
 const tag = process.env.T1_TAG ?? '';
-const record = (kind: 'dir' | 'scope', value: string) => { if (ledger) appendFileSync(ledger, `${kind} ${value}\n`); };
+/** 한 줄을 덧붙이고 디스크까지 내린다. 실패하면 예외(만들기 전에 부르므로 아무것도 만들지 않은 채 멈춘다). */
+function record(kind: 'dir' | 'scope' | 'dir-not-created', value: string): void {
+  if (!ledger) throw new Error('T1_LEDGER가 없습니다.');
+  const fd = openSync(ledger, 'a', 0o600);
+  try { writeSync(fd, `${kind} ${value}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+}
+function recordOrStop(kind: 'dir' | 'scope', value: string): void {
+  try { record(kind, value); }
+  catch (error) {
+    out('ledger_error', (error as NodeJS.ErrnoException).code ?? 'unknown');
+    out('created_nothing_for', value);
+    process.exit(3);
+  }
+}
 const [phase, stateFile] = process.argv.slice(2);
 const out = (key: string, value: unknown) => process.stdout.write(`${key}=${String(value)}\n`);
 const run = createRunCommand({ env: probeEnv(process.env), timeoutMs: 30_000 });
@@ -49,15 +67,27 @@ if (phase === 'start') {
   if (choice.reason || !choice.isolation.command) process.exit(1);
   // 실제 작업 폴더처럼 Agent 작업 영역 안에 만든다(isolation.md §6). ci-run은 실행마다 새 HOME(.awbs-home)을 요구한다.
   if (!/^awbs-w3-t1-[0-9]+$/.test(tag)) { process.stderr.write('T1_TAG(awbs-w3-t1-<번호>)가 필요합니다.\n'); process.exit(2); }
-  const dir = await mkdtemp(join(AGENT_ROOT, 'worktrees', `${tag}-`));
-  record('dir', dir);
+  const dir = join(AGENT_ROOT, 'worktrees', `${tag}-${randomBytes(6).toString('hex')}`);
+  out('intended_dir', dir);
+  let exists = true; try { lstatSync(dir); } catch { exists = false; }
+  if (exists) { out('dir_collision', dir); process.exit(3); }   // 아직 기록 전: 남의 것일 수 있으니 건드리지 않는다
+  recordOrStop('dir', dir);
+  const pause = process.env.T1_PROBE_PAUSE_FILE;
+  if (pause) { await writeFile(pause, 'recorded-not-created\n'); await new Promise(() => undefined); }
+  try { await mkdir(dir, { mode: 0o770 }); }
+  catch (error) {
+    // 기록과 mkdir 사이에 누가 같은 이름을 만들었다(EEXIST) 등: 그 폴더는 이번 실행 것이 아니라고 기록하고 멈춘다.
+    try { record('dir-not-created', dir); } catch { /* 기록 실패는 아래 출력으로 알린다 */ }
+    out('dir_create_error', (error as NodeJS.ErrnoException).code ?? 'unknown');
+    process.exit(3);
+  }
   await chmod(dir, 0o770);
   await mkdir(join(dir, '.awbs-home'), { mode: 0o770 }); await chmod(join(dir, '.awbs-home'), 0o770);
   const launch = choice.isolation.command({ file: 'sh', args: ['-c', 'id -u; exec sleep 600'], env: { LANG: 'C.UTF-8', CI: '1' }, cwd: dir, stdin: '' });
   const unit = launch.scope ?? '';
   out('launch_file', launch.file);
   out('scope_unit', unit);
-  record('scope', unit);
+  recordOrStop('scope', unit);
   const child = spawn(launch.file, launch.args, { cwd: launch.cwd, env: launch.env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
   const agentUid = await new Promise<string>((resolve) => {
     let text = '';

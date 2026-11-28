@@ -10,7 +10,8 @@
 #   어느 폴더에서 불러도 된다(경로는 모두 이 스크립트 위치 기준 절대 경로).
 #   작업자용: --user-mode-rehearsal  sudo 없이 같은 단계를 사용자 systemd(systemd-run --user)로 돌려 스크립트 자체를 미리 점검한다.
 #            T-1 증명이 아니다(owner 실행만 증명). 이때만 실패 주입 환경 변수 T1_FAIL_AT=a|b|c, T1_PAUSE_AT=a|b|c(+T1_PAUSE_FILE),
-#            T1_HOLD_AT=a|c(그 임시 서비스를 30초 더 붙잡아 「서비스가 도는 도중」 중단을 시험)를 받는다.
+#            T1_HOLD_AT=a|c(그 임시 서비스를 30초 더 붙잡아 「서비스가 도는 도중」 중단을 시험),
+#            T1_FAULT=ledger-enospc(probe의 정리 기록을 /dev/full로: 쓰기 ENOSPC), T1_PROBE_PAUSE_FILE(probe가 폴더를 기록한 뒤·만들기 전에 멈춤)을 받는다.
 #
 # 무엇을 만드나(끝·Ctrl+C·중간 실패 때 모두 정리한다)
 #   - 임시 시스템 서비스 awbs-w3-t1-<번호>-{a,b,c}(systemd-run, /run 아래). 각각 실행 시간 상한이 있다.
@@ -46,7 +47,7 @@ if ((rehearsal)); then
 else
   [[ $EUID == 0 ]] || { echo "sudo로 실행하세요." >&2; exit 2; }
   user="${SUDO_USER:-}"; [[ -n "$user" && "$user" != root ]] || { echo "sudo로 실행해야 합니다(Runner 계정을 SUDO_USER에서 읽음)." >&2; exit 2; }
-  unset T1_FAIL_AT T1_PAUSE_AT T1_PAUSE_FILE T1_HOLD_AT   # 실패 주입은 리허설에서만
+  unset T1_FAIL_AT T1_PAUSE_AT T1_PAUSE_FILE T1_HOLD_AT T1_FAULT T1_PROBE_PAUSE_FILE   # 실패 주입은 리허설에서만
 fi
 [[ "$node" == /* && -x "$node" ]] || { echo "--node=<node 절대 경로>가 필요합니다(예: /home/$user/.nvm/versions/node/v26.13.0/bin/node)." >&2; exit 2; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -83,7 +84,7 @@ exec 3>&1 4>&2
 fake_pid="" svc_pid=""
 started_units=()
 cleanup() {
-  local rc=$? left=0 kind value s d u
+  local rc=$? left=0 checked=0 kind value s d u
   trap - EXIT INT TERM
   set +e
   exec 1>&3 2>&4
@@ -95,27 +96,48 @@ cleanup() {
     # scope 먼저(그 안의 Agent 프로세스를 끝내야 폴더를 지울 수 있다)
     while read -r kind value; do
       [[ "$kind" == scope ]] || continue
+      checked=$((checked + 1))
       if [[ ! "$value" =~ ^awbs-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then echo "  남음(이름이 맞지 않아 지우지 않음): scope $value"; left=$((left + 1)); continue; fi
       s="$APP/$value.scope"
-      [[ -e "$s" ]] || { echo "  이미 없음: scope $value"; continue; }
+      [[ -e "$s" ]] || { echo "  기록됨·실제로 없음(확인): scope $value"; continue; }
       echo 1 > "$s/cgroup.kill" 2>/dev/null || as_user sh -c 'echo 1 > "$1"' _ "$s/cgroup.kill" 2>/dev/null
       for _ in $(seq 50); do { [[ ! -e "$s" ]] || grep -qx 'populated 0' "$s/cgroup.events" 2>/dev/null; } && break; sleep 0.1; done
-      if [[ -e "$s" ]] && ! grep -qx 'populated 0' "$s/cgroup.events" 2>/dev/null; then echo "  남음: scope $value"; left=$((left + 1)); else echo "  정리: scope $value"; fi
+      if [[ -e "$s" ]] && ! grep -qx 'populated 0' "$s/cgroup.events" 2>/dev/null; then echo "  남음: scope $value"; left=$((left + 1)); else echo "  정리(비었음 확인): scope $value"; fi
     done < "$ledger"
     while read -r kind value; do
       [[ "$kind" == dir ]] || continue
+      checked=$((checked + 1))
       d="${value#"$WT"/}"
-      if [[ "$value" != "$WT/$d" || ! "$d" =~ ^${tag}-[A-Za-z0-9_]+$ ]]; then echo "  남음(이번 실행 이름이 아니라 지우지 않음): $value"; left=$((left + 1)); continue; fi
-      [[ -e "$value" || -L "$value" ]] || { echo "  이미 없음: $value"; continue; }
+      if [[ "$value" != "$WT/$d" || ! "$d" =~ ^${tag}-[0-9a-f]{12}$ ]]; then echo "  남음(이번 실행 이름이 아니라 지우지 않음): $value"; left=$((left + 1)); continue; fi
+      # probe가 기록 뒤 mkdir에 실패(이미 있었음 등)했다고 적었으면 그 폴더는 이번 실행 것이 아니다
+      if grep -qxF "dir-not-created $value" "$ledger"; then echo "  기록됨·이번 실행이 만들지 않음(건드리지 않음): $value"; continue; fi
+      [[ -e "$value" || -L "$value" ]] || { echo "  기록됨·실제로 없음(확인): $value"; continue; }
       as_user sudo -n -u awbs-agent -- /usr/local/libexec/awbs-agent-exec fix-perms "$value" >/dev/null 2>&1
       if ((rehearsal)); then rm -rf -- "$value" 2>/dev/null; else rm -rf --one-file-system -- "$value"; fi
-      if [[ -e "$value" || -L "$value" ]]; then echo "  남음: $value"; left=$((left + 1)); else echo "  정리: $value"; fi
+      if [[ -e "$value" || -L "$value" ]]; then echo "  남음: $value"; left=$((left + 1)); else echo "  정리(지움 확인): $value"; fi
     done < "$ledger"
+    # 기록하지 못했다고 probe가 알린 경우: 그 경로는 만들지 않았어야 한다. 실제로 없는지 그 정확한 경로만 본다(지우지 않음).
+    local intended; intended="$(sed -n 's/^intended_dir=//p' "$tmp/a.out" 2>/dev/null | tail -n1)"
+    if [[ -n "$intended" ]] && ! grep -qxF "dir $intended" "$ledger"; then
+      if [[ -e "$intended" || -L "$intended" ]]; then echo "  남음(기록 안 된 폴더, 지우지 않음): $intended"; left=$((left + 1))
+      else echo "  기록 실패로 만들지 않음(확인: 없음): $intended"; fi
+    fi
+    grep -q '^ledger_error=' "$tmp/a.out" 2>/dev/null && echo "  참고: probe가 정리 기록을 쓰지 못해($(sed -n 's/^ledger_error=//p' "$tmp/a.out" | tail -n1)) 그 뒤로 아무것도 만들지 않고 멈췄습니다."
   else
-    echo "  정리 기록이 없습니다. 아무것도 지우지 않습니다: $ledger"; left=$((left + 1))
+    echo "  정리 기록이 없거나 읽을 수 없습니다. 아무것도 지우지 않습니다: $ledger"; left=$((left + 1))
   fi
   local units; units="$(sysctl_ list-units --all --no-legend "$tag-*" 2>/dev/null | wc -l)"
   ((units == 0)) || { echo "  남음: 시험 서비스 $units 개($tag-*)"; left=$((left + 1)); }
+  # 이번 실행이 띄운 서비스의 정확한 cgroup 폴더: 사라질 때까지(최대 5초) 보고, 프로세스 0인 빈 폴더만 남았으면 그 폴더만 rmdir
+  local cg
+  for u in "${started_units[@]}"; do
+    if ((rehearsal)); then cg="$APP/$u.service"; else cg="/sys/fs/cgroup/system.slice/$u.service"; fi
+    for _ in $(seq 50); do [[ -e "$cg" ]] || break; sleep 0.1; done
+    [[ -e "$cg" ]] || continue
+    if [[ -z "$(cat "$cg/cgroup.procs" 2>/dev/null)" ]] && rmdir "$cg" 2>/dev/null; then echo "  정리(빈 cgroup 폴더, 프로세스 0 확인 뒤 지움): $u.service"
+    else echo "  남음: 서비스 cgroup $cg"; left=$((left + 1)); fi
+  done
+  echo "  확인한 것: 기록 ${checked}줄, 이번 실행 임시 서비스 ${#started_units[@]}개. 기록 밖은 보지 않는다(probe는 기록·fsync 뒤에만 만든다. SIGKILL·전원 끊김 때는 보장하지 않음)."
   if ((left == 0)); then rm -rf -- "$tmp"; echo "정리: 남은 것 0"
   else echo "정리: 남은 것 $left — 상태 파일·기록·로그를 지우지 않았습니다: $tmp"; ((rc == 0)) && rc=1; fi
   exit "$rc"
@@ -159,7 +181,8 @@ echo "== ① 시스템 서비스 안에서 격리 선택·scope 실행 (서비�
 state="$tmp/run/probe.json"
 chmod 0711 "$tmp"
 hold_a=(); [[ "${T1_HOLD_AT:-}" == a ]] && hold_a=(/bin/sh -c '"$@"; rc=$?; sleep 30; exit $rc' _)
-svc a 120 -E NODE_ENV=production -E AWBS_AGENT_USER=awbs-agent -E T1_LEDGER="$ledger" -E T1_TAG="$tag" -- "${hold_a[@]}" "$node" "$runner_dir/scripts/service-scope-probe.ts" start "$state" > "$tmp/a.out" 2>&1 || true
+probe_ledger="$ledger"; [[ "${T1_FAULT:-}" == ledger-enospc ]] && probe_ledger=/dev/full   # 리허설 전용: 기록 쓰기 ENOSPC
+svc a 120 -E NODE_ENV=production -E AWBS_AGENT_USER=awbs-agent -E T1_LEDGER="$probe_ledger" -E T1_TAG="$tag" -E T1_PROBE_PAUSE_FILE="${T1_PROBE_PAUSE_FILE:-}" -- "${hold_a[@]}" "$node" "$runner_dir/scripts/service-scope-probe.ts" start "$state" > "$tmp/a.out" 2>&1 || true
 sed 's/^/    /' "$tmp/a.out"
 slice_of() { if ((rehearsal)); then echo "/user.slice/user-$uid.slice/user@$uid.service/app.slice/$tag-$1.service"; else echo "/system.slice/$tag-$1.service"; fi; }
 check "Runner(서비스)가 $( ((rehearsal)) && echo '사용자 서비스(리허설)' || echo system.slice) 안에 있음" '[[ "$(val self_cgroup "$tmp/a.out")" == "$(slice_of a)" ]]'
