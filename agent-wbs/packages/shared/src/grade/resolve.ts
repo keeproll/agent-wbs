@@ -32,7 +32,7 @@ export interface ResolveInput {
    * 최대 Effort 상한(B-5). 주면 상한 밖 Effort는 카탈로그에서 빼고(상향·하향이 고르지 않음),
    * 저장 등급·이어 쓸 직전 등급이 상한을 넘으면 `EFFORT_LIMIT`으로 거절한다(Runner 거부와 같은 판단을 차감·임대 전에 한다).
    */
-  effortCap?: EffortCap;
+  effortCap?: EffortCap | undefined;
 }
 
 /** 판정 결과. 저장·API의 `adjust`(GradeAdjust)로는 api/adapters.ts가 바꾼다. */
