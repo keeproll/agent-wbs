@@ -440,7 +440,7 @@ AWBS_WEB_PORT=$web_port
 AWBS_PROD_HOME=$P/etc
 AWBS_SECRET_GID=$gid
 AWBS_DB_NAME=awbs
-# 최대 Effort 상한(low·medium·high). Runner 설정(agent-runner etc)의 AWBS_AGENT_MAX_EFFORT와 같은 값을 둔다.
+# 최대 Effort 상한(low·medium·high). Runner 설정(<prefix>/agent-runner/etc/runner.env)의 AWBS_AGENT_MAX_EFFORT와 같은 값을 둔다.
 AWBS_AGENT_MAX_EFFORT=high
 EOF
   install -o "$OWNER" -g "$OWNER_GROUP" -m 0644 "$t" "$ENV_FILE"; rm -f "$t"
