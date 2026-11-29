@@ -378,6 +378,7 @@ sudo /opt/agent-wbs/bin/uninstall.sh
 - 자주 보는 설정
   - `AWBS_GITHUB_MODE`: 줄이 없으면 기본값 `gh`(이 PC의 `gh` 로그인을 쓰는 방식)다. `token` 방식은 `docs/runner-github-setup.md` 절차(화면에 GitHub 토큰 저장)를 따른다. `AWBS_GITHUB_API_URL`을 바꾸더라도 운영에서는 https만 받는다.
   - `AWBS_GITHUB_REPO=https://github.com/<owner>/<repo>`가 있으면 무료 `repo_check`·`github_check` 수신은 기본 켜짐이다. 유료 CLI·코드 실행·외부 쓰기가 없어 연결 준비에 쓸 수 있다.
+  - swap은 사용량 0 여부 대신 최근 증가로 판단한다(owner A, 2026-11-29). 고정된 잔여 swap 때문에 비우기·재시작을 하지 않는다. 서버의 `AWBS_SWAP_WINDOW_SECONDS`(기본 180초)·`AWBS_SWAP_GROWTH_MIB`(기본 1MiB), 관측 부족 시 보류와 확인 방법은 [swap 운영 기준](swap-growth.md)에 있다. 메모리 예비 기본 4GiB는 그대로다.
   - `AWBS_ATTEMPT_AUTO=1`은 개발·검증 시도, `AWBS_CI_AUTO=1`은 통합·CI 재실행·배포 확인을 켠다. 모두 기본 꺼짐이며, 이 두 설정으로 초기 분석이 켜지지는 않는다.
   - 등록 뒤 초기 분석·이후 Planning은 `AWBS_PLANNING_AUTO=1`과 `AWBS_PLANNING_CODEX_MODEL`·`AWBS_PLANNING_CLAUDE_MODEL`, 확인된 Agent 격리가 필요하다. 모델 ID는 owner가 검증할 값을 직접 정한다.
   - 모든 유료 Agent 호출의 공통 예산은 `AWBS_CALL_LIMIT`다. 기본 0, 최대 30회다. `AWBS_AGENT_MAX_EFFORT`는 기본 high이며 low·medium·high만 된다. 초기 분석·Planning·계약 반영·개발·검증·형식 수정 요청을 모두 합쳐 센다. 하위 Agent 전역 사용은 기본 꺼짐이며 owner가 명시적으로 켜야 사용 요청으로 본다. 현재 Claude·Codex는 허용 정의·모델·Effort 강제 경계가 미검증이므로 전역 사용을 켜도 하위 Agent 도구를 차단한다. 준비 점검에 CLI별 이유를 표시한다. 개발·검증 예산은 기존 설정을 쓰며 기본 0, 현재 유효 상한도 0이다. 하위 Agent 생성이 관측되면 부모·자손 실행 그룹을 중단하고 성공으로 처리하지 않는다. M8 검증 동안 owner가 정한 값은 **`AWBS_CALL_LIMIT=30`, `AWBS_AGENT_MAX_EFFORT=high`**다.

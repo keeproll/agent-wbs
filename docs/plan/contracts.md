@@ -480,12 +480,14 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
 - POST `/runner/sessions`
   - stop은 열린 세션만. `reason=unknown`은 서버만
 - POST `/runner/host` `/readiness` `/models` `/usage` `/concurrency`
-  - readiness key에 `obs`★ `gh`★ `lfs`★ `reports`★ `font`★ `render`★ `paid_calls`★ 추가. 지금 key는 16개다: `claude` `codex` `git` `node` `pnpm` `pg` `repo` `disk` `subs` `obs` `gh` `lfs` `reports` `font` `render` `paid_calls`.
+  - readiness key에 `obs`★ `gh`★ `lfs`★ `reports`★ `font`★ `render`★ `paid_calls`★ `resources`★ 추가. 지금 key는 17개다: `claude` `codex` `git` `node` `pnpm` `pg` `repo` `disk` `subs` `obs` `gh` `lfs` `reports` `font` `render` `paid_calls` `resources`.
+    - `resources`는 concurrency 관측의 같은 메모리·최근 swap 판정이다. 보류는 warn, 해제는 ok이며 창·증가 임계·관측 부족을 표시한다.
     - `paid_calls`는 유료 호출 한도·사용/남은 횟수·최대 Effort·하위 Agent 꺼짐·호출별 순번/시각/job/Agent/모델/Effort/CLI 종료 결과를 보고한다. 기본 한도 0·소진·장부 손상은 warn으로 AI 실행 꺼짐을 표시한다. 비밀·프롬프트·업무 결과 원문은 싣지 않는다.
     - `reports`: Runner 보고가 4xx로 거부된 기록(§1.2).
     - `font`: 야간 화면 비교의 고정 글꼴 설치 여부. 없으면 warn이고 화면 비교는 「비교 불가」다(M7-03 결정 12).
     - `render`: 화면 비교 기준 렌더러의 네트워크 차단 방식. 네임스페이스면 ok, 실행 인자 차단만이면 warn이다. 실행은 허용한다(M7-03 결정 16).
   - concurrency는 세션별 `{attemptId,observed,reserved,state}`★ 포함.
+  - `resources.observation?={bootId,streamId,sequence,elapsedMs}`는 프로세스별 순번과 단조 시간이다. 벽시각 `at`은 창 비교에 쓰지 않는다. 응답 `pressure?={hold,swap:stable|growing|unknown}`가 서버·Runner의 같은 보류 판정이며, 새 서버는 항상 보낸다. 구버전 보고의 양수 swap은 `unknown`이다. 같은 관측의 감소 보고 재전송은 허용하고 역행·다른 부팅·교체된 프로세스 보고는 거부한다.
   - host에 `bootId`★(해제 증거 대조).
   - readiness에 `cli[{agent,version,model,options}]`★ — 관측 등급은 서버가 조합으로 판정.
     - Runner는 실행 직전 실제 CLI 버전(무료 `--version`)·선택된 모델·`sessionOptions`를 보고한다. 새 실행/재개와 Planning 읽기 전용 옵션은 별도 조합이다. Effort·지시문·세션 ID·인증 정보는 옵션 문자열에 넣지 않는다.
@@ -763,7 +765,7 @@ Runner 앱의 수신 담당·기본값·유료 호출 한도는 [Runner README](
 
 1. 정리 명령이 남아 있으면 claim은 409 CLEANUP_PENDING.
    - 무료 조회·보고(`repo_check`·`github_check`·`merge_followup`)와 `stop_attempt`는 AI 실행 슬롯을 예약하지 않으며 메모리·swap·슬롯·heavy·capacity 제한을 받지 않는다. capacity 0에서도 수신한다. 인증·epoch·임대/fence·현재 host/boot 검사는 그대로이며, `merge_followup`의 외부 쓰기 권한 검사도 유지한다.
-   - AI 호출이 없어도 실제 빌드·시험을 실행하는 `integrate`·`ci_retry`·`deploy_check`는 자원 검사를 받는다. AI·CI의 자원 압박 판정은 G §6.6의 「메모리 여유 < 예비 또는 swap 사용」을 그대로 따른다.
+   - AI 호출이 없어도 실제 빌드·시험을 실행하는 `integrate`·`ci_retry`·`deploy_check`는 자원 검사를 받는다. 자원 압박은 메모리 여유 < 예비 또는 최근 swap 증가이며, 양수 swap의 관측 부족도 보수적으로 보류한다. 2026-11-29 owner A 결정의 창·임계·재시작 처리와 가이드 해석은 [운영 기준](../ops/swap-growth.md)을 따른다.
 2. **`attempt` claim과 start**
    - `attempt` claim 시 서버가 한 트랜잭션에서 아래를 모두 확인한다: 선행·Task 상태·상한·Agent 상한·충돌 묶음·readiness·사용량·관측 미확인·등급과 **다른 job의 미해제 보유**.
    - 통과하면 슬롯 `reserved`·잠금 `held`로 예약한다(인계받은 job은 자기 잠금을 그대로 사용).

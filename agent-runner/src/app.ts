@@ -579,7 +579,6 @@ export class RunnerApp {
       this.reporter.sampleFailed();
       throw error;
     }
-    this.reporter.observe(sample);
     await this.reporter.reportConcurrency(this.sessions, this.heavy.snapshot().running, sample);
   }
 
@@ -646,6 +645,7 @@ export class RunnerApp {
       if (authenticationFailed(error) || (error instanceof DeployKeyError && !error.retryable)) throw error;
       this.#d.warn(`GitHub 연결 확인 실패: ${message(error)}`);
     });
+    await this.reportConcurrency();
     signal?.throwIfAborted();
     await this.runner.outbox.flush();
     this.#bootstrapped = true;

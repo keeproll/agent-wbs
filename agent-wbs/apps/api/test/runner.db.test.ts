@@ -14,6 +14,7 @@ import { installRunner } from '../src/runner/routes.ts';
 import { required, RunnerRepository } from '../src/runner/repository.ts';
 import { attemptFor } from './m208-fixture.ts';
 import { gradesCommand } from '../src/platform/grades-cli.ts';
+import { runnerState } from '../src/runner/state.ts';
 
 // 이 파일은 상한 없는 등급 정책(G§7.3 xhigh·max 상향·재개)을 본다. 최대 Effort 상한(B-5, 기본 high)은 fix-s.db.test.ts가 따로 본다.
 const savedEffortCap = process.env.AWBS_AGENT_MAX_EFFORT;
@@ -1044,9 +1045,10 @@ describe('runner 실제 PostgreSQL 검증', () => {
     }
     for (const kind of ['repo_check', 'github_check', 'merge_followup']) {
       await owner.query("insert into runner_jobs(project_id,epoch,kind,payload,dedup_key,state) values($1,1,$2::job_kind,$3,$2::text,'queued')", [project, kind, freePayload(kind)]);
-      const result = await post('jobs/claim', { kinds: [kind], capacity });
+      const result = await post('jobs/claim', { kinds: resource === 'capacity' ? [...kinds, 'attempt', kind] : [kind], capacity });
       expect(result.statusCode, `${kind}: ${result.body}`).toBe(200);
       const job = result.json().job;
+      expect(job.kind).toBe(kind);
       expect(await hold(job.id)).toBeUndefined();
       expect((await post(`jobs/${job.id}/renew`, { fence: job.fence + 1 })).statusCode).toBe(409);
       const body = { fence: job.fence, hostId: 'host-a', bootId: 'boot-a', installedSubagents: [] };
@@ -1054,6 +1056,74 @@ describe('runner 실제 PostgreSQL 검증', () => {
       expect((await post(`jobs/${job.id}/start`, { ...body, bootId: 'old-boot' })).statusCode).toBe(409);
       expect((await post(`jobs/${job.id}/start`, body)).statusCode).toBe(200);
     }
+    expect((await owner.query("select count(*)::int n from runner_jobs where kind=any($1::job_kind[]) and state='queued'", [kinds])).rows[0].n).toBe(kinds.length);
+  });
+
+  test('최근 swap 판정 하나로 Runner 보류·감소·WBS 기록·준비 표시·claim을 묶고 벽시각 역행을 무시한다', async () => {
+    const { createApiClient } = await import('../../../../agent-runner/src/api/client.ts');
+    const { Secret } = await import('../../../../agent-runner/src/security/secret.ts');
+    const { ResourceReporter } = await import('../../../../agent-runner/src/resources/reporter.ts');
+    const { HeavySemaphore } = await import('../../../../agent-runner/src/resources/heavy.ts');
+    let mono = 0, wall = Date.UTC(2026, 10, 29), swap = 28 / 1024, free = 20;
+    const requests: { resources: { observation: { bootId: string; streamId: string; sequence: number; elapsedMs: number } } }[] = [];
+    const api = createApiClient({ baseUrl: 'http://runner.test', token: new Secret(bearer), fetch: async (input, init) => {
+      const url = new URL(String(input)).pathname;
+      if (url.endsWith('/concurrency')) requests.push(JSON.parse(String(init?.body)));
+      const result = await app.inject({ method: init?.method as 'GET' | 'POST', url, headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+      return new Response(result.statusCode === 204 ? null : result.body, { status: result.statusCode, headers: { 'content-type': 'application/json' } });
+    } });
+    const make = () => new ResourceReporter({ api, epoch: () => 1, heavy: new HeavySemaphore(0), now: () => wall, monotonic: () => mono });
+    const reporter = make(), host = { hostId: 'host-a', bootId: 'boot-a', cpu: 'fake', cores: 20, memGB: 32, swapGB: 4, diskFreeGB: 100, os: 'fake' };
+    await reporter.reportHost(host);
+    const report = async (expected: boolean, state: string) => {
+      await reporter.reportConcurrency([], 0, { cpuPct: 0, memFreeGB: free, swapUsedGB: swap });
+      const view = await inEpoch(pool, 1, c => runnerState(new RunnerRepository(c)));
+      expect(reporter.holdNew).toBe(expected);
+      expect(view.concurrency.pressure).toBe(expected);
+      expect(view.readiness?.items.find(i => i.key === 'resources')?.status).toBe(expected ? 'warn' : 'ok');
+      expect((await owner.query('select resources from runner_concurrency_log order by record_no desc limit 1')).rows[0].resources.pressure).toEqual({ hold: expected, swap: state });
+    };
+    const tick = () => { mono += 60_000; wall -= 2300; };
+    const t = await task(); expect((await request(t.key)).statusCode).toBe(202);
+    await report(true, 'unknown');
+    expect(reporter.limit).toBe(4);
+    expect((await claim()).statusCode).toBe(204);
+    tick(); await report(true, 'unknown');
+    tick(); await report(true, 'unknown');
+    tick(); await report(false, 'stable');
+    expect((await claim()).statusCode).toBe(200);
+    const t2 = await task(); expect((await request(t2.key)).statusCode).toBe(202);
+    tick(); swap += 2 / 1024; await report(true, 'growing');
+    expect(reporter.limit).toBe(3);
+    expect((await claim()).statusCode).toBe(204);
+    tick(); swap = 20 / 1024; await report(false, 'stable');
+    expect((await claim()).statusCode).toBe(200);
+    expect((await owner.query("select adjust->>'reason' reason from runner_concurrency_log where adjust is not null order by record_no")).rows).toEqual([
+      { reason: '메모리 여유 부족 또는 최근 swap 증가·관측 부족 → 25% 감소' },
+      { reason: '메모리 여유 부족 또는 최근 swap 증가·관측 부족 → 25% 감소' },
+    ]);
+    const saved = required(requests.at(-1));
+    expect((await post('concurrency', { ...saved, resources: { ...saved.resources, observation: { ...saved.resources.observation, sequence: 1 } } })).statusCode).toBe(409);
+    expect((await post('concurrency', { ...saved, resources: { ...saved.resources, observation: { ...saved.resources.observation, sequence: saved.resources.observation.sequence + 1, elapsedMs: saved.resources.observation.elapsedMs - 1 } } })).statusCode).toBe(409);
+    expect((await post('concurrency', { ...saved, resources: { ...saved.resources, memFreeGB: 2 } })).statusCode).toBe(409);
+    tick(); free = 3; await report(true, 'stable');
+    const restarted = make(); await restarted.reportHost(host);
+    tick();
+    await restarted.reportConcurrency([], 0, { cpuPct: 0, memFreeGB: 20, swapUsedGB: swap });
+    expect(restarted.holdNew).toBe(true);
+    await expect(reporter.reportConcurrency([], 0, { cpuPct: 0, memFreeGB: 20, swapUsedGB: swap })).rejects.toMatchObject({ status: 409 });
+    expect((await post('concurrency', { ...saved, resources: { ...saved.resources, observation: { bootId: 'old-boot', streamId: randomUUID(), sequence: 1, elapsedMs: 0 } } })).statusCode).toBe(409);
+    const current = required(requests.findLast(r => r.resources.observation.streamId !== saved.resources.observation.streamId));
+    expect((await post('host', { ...host, bootId: 'boot-new' })).statusCode).toBe(200);
+    expect((await post('concurrency', { ...current, resources: { ...current.resources, observation: { ...current.resources.observation, bootId: 'boot-new', sequence: current.resources.observation.sequence + 1, elapsedMs: current.resources.observation.elapsedMs + 60_000 } } })).statusCode).toBe(409);
+    await restarted.reportHost({ ...host, bootId: 'boot-new' });
+    await restarted.reportConcurrency([], 0, { cpuPct: 0, memFreeGB: 20, swapUsedGB: swap });
+    expect(restarted.holdNew).toBe(true);
+    tick();
+    const missedFirst = await post('concurrency', { ...current, resources: { ...current.resources, observation: { bootId: 'boot-new', streamId: randomUUID(), sequence: 2, elapsedMs: mono } } });
+    expect(missedFirst.statusCode, missedFirst.body).toBe(200);
+    expect(missedFirst.json().pressure).toEqual({ hold: true, swap: 'unknown' });
+    expect((await post('concurrency', { ...current, resources: { ...current.resources, observation: { bootId: 'boot-new', streamId: randomUUID(), sequence: 1, elapsedMs: mono - 1 } } })).statusCode).toBe(409);
   });
 
   test('무료 확인의 capacity 0도 cleanup·epoch·외부 권한 관문을 유지한다', async () => {

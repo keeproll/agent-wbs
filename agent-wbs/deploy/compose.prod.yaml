@@ -31,6 +31,8 @@ x-app: &app
     LOG_LEVEL: ${LOG_LEVEL:-info}
     # 서버의 Effort 상한(B-5). Runner와 다르면 서버가 허용한 등급을 Runner가 거부한다 — 두 설정을 같이 바꾼다.
     AWBS_AGENT_MAX_EFFORT: ${AWBS_AGENT_MAX_EFFORT:-high}
+    AWBS_SWAP_WINDOW_SECONDS: ${AWBS_SWAP_WINDOW_SECONDS:-180}
+    AWBS_SWAP_GROWTH_MIB: ${AWBS_SWAP_GROWTH_MIB:-1}
   group_add:
     - ${AWBS_SECRET_GID:?AWBS_SECRET_GID(비밀 파일 그룹 번호)를 정하세요}
   secrets:

@@ -27,6 +27,7 @@ beforeEach(async () => {
   vi.spyOn(app.execution, 'recover').mockResolvedValue(true);
   vi.spyOn(app.updater, 'recover').mockResolvedValue();
   vi.spyOn(app, 'checkReadiness').mockResolvedValue({ at: new Date().toISOString(), items: [] });
+  vi.spyOn(app, 'reportConcurrency').mockResolvedValue();
   vi.spyOn(app, 'reportModels').mockResolvedValue();
   vi.spyOn(github.client, 'checkConnection').mockResolvedValue({ mode: 'gh', ok: true, account: 'owner', expiresAt: null,
     permissions: { metadata: 'verified', contents: 'verified', pulls: 'verified', statuses: 'verified' } });

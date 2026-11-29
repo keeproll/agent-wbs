@@ -66,6 +66,6 @@ export function concurrency(i: ConcurrencyInput): Concurrency {
   return { limit, expected, factor, raisingCapHelps: i.capTotal < Math.min(i.runnerLimit, demand) };
 }
 
-/** 메모리 여유가 예비보다 작거나 swap을 쓰면 자원 압박 — 새 실행을 보류한다(G §6.6). */
-export const memoryPressure = (memFreeGb: number, swapUsedGb: number, memReserveGb: number): boolean =>
-  memFreeGb < memReserveGb || swapUsedGb > 0;
+/** 최근 swap 판정을 사용한다. 관측 없는 구버전 보고는 양수 사용량이면 보수적으로 보류한다. */
+export const memoryPressure = (memFreeGb: number, swapUsedGb: number, memReserveGb: number, swapIncreasing?: boolean): boolean =>
+  memFreeGb < memReserveGb || (swapIncreasing ?? swapUsedGb > 0);

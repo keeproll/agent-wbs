@@ -12,7 +12,7 @@ import type { Agent } from '../api/generated/client.ts';
 /** 조절 사유. WBS 조절 기록에 그대로 보인다. */
 export const LIMIT_REASON = {
   stable: '자원 여유·오류 없음 10분 유지 → +2',
-  memory: '메모리 여유가 예비보다 작거나 swap 사용 → 25% 감소',
+  memory: '메모리 여유 부족 또는 최근 swap 증가·관측 부족 → 25% 감소',
   rateLimit: 'API 속도 제한(429) 연속 → 50% 감소',
   cap: '상한이 한도보다 낮아짐 → 상한으로',
   hostChanged: 'PC 변경 → 시작값부터 다시',
@@ -28,6 +28,8 @@ export interface ResourceSample {
   memFreeGB: number;
   swapUsedGB: number;
   memReserveGB: number;
+  /** 서버가 같은 관측 창으로 판단한 값. 없는 구버전 응답은 사용량으로 보수 판정한다. */
+  pressure?: boolean;
 }
 
 /** G §6.6의 [Mock 수치]. 운영 데이터로 보정할 수 있게 한곳에 둔다. */
@@ -56,7 +58,7 @@ export const DEFAULT_LIMITER_SETTINGS: LimiterSettings = {
   maxSampleGapMs: 2 * 60_000,
 };
 
-/** 메모리 여유가 예비보다 작거나 swap을 쓰면 자원 압박 — shared `capacity/limits.ts`의 같은 이름 함수와 같은 식. */
+/** 서버 판정이 없는 구버전 응답은 양수 swap이면 관측 부족으로 보수적으로 보류한다. */
 export const memoryPressure = (memFreeGb: number, swapUsedGb: number, memReserveGb: number): boolean =>
   memFreeGb < memReserveGb || swapUsedGb > 0;
 
@@ -67,6 +69,7 @@ export class AdaptiveLimiter {
   /** 마지막 정상 관측 시각. 관측 전·관측 실패 뒤에는 null이라 안정 시간을 세지 않는다. */
   #lastSample: number | null = null;
   #pressure = false;
+  #uncertain = false;
   #streak = 0;
   readonly #s: LimiterSettings;
 
@@ -81,7 +84,7 @@ export class AdaptiveLimiter {
 
   /** 자원 압박으로 새 실행을 보류 중인가 */
   get holdNew(): boolean {
-    return this.#pressure;
+    return this.#pressure || this.#uncertain;
   }
 
   /**
@@ -109,10 +112,11 @@ export class AdaptiveLimiter {
    */
   observe(now: number, r: ResourceSample): LimitAdjust | null {
     if (this.#limit === null) return null;
+    this.#uncertain = false;
     const last = this.#lastSample;
     this.#lastSample = now;
     if (last === null || now - last > this.#s.maxSampleGapMs) this.#stableSince = now;
-    if (memoryPressure(r.memFreeGB, r.swapUsedGB, r.memReserveGB)) {
+    if (r.pressure ?? memoryPressure(r.memFreeGB, r.swapUsedGB, r.memReserveGB)) {
       const entering = !this.#pressure;
       this.#pressure = true;
       this.#stableSince = now;
@@ -152,6 +156,7 @@ export class AdaptiveLimiter {
   sampleFailed(now: number): void {
     this.#stableSince = now;
     this.#lastSample = null;
+    this.#uncertain = true;
   }
 
   #cut(ratio: number, reason: string): LimitAdjust | null {

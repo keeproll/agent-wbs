@@ -2,6 +2,7 @@ import { deviceTokenHash, loadLoginPin, pinSessionTag } from './platform/login-p
 import { parseDatabaseUrl } from '@awbs/db';
 import { isIP } from 'node:net';
 import { effortCap } from './policy/effort-cap.ts';
+import { swapPolicy } from './runner/swap.ts';
 
 export interface Config {
   host: string;
@@ -52,6 +53,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, api = true): Config {
   if (!LOG_LEVELS.includes(logLevel)) throw new Error(`LOG_LEVEL은 ${LOG_LEVELS.join(', ')} 중 하나여야 합니다.`);
   // 최대 Effort 상한(B-5)은 등급 판정이 그때그때 읽는다. 여기서는 잘못된 값으로 시작하지 않게만 검사한다.
   effortCap(env);
+  swapPolicy(env);
   const loginPinHash = api ? loadLoginPin(env) : undefined;
   const trustProxy = env.AWBS_TRUST_PROXY?.split(',').map(value => value.trim());
   if (trustProxy?.some(value => {

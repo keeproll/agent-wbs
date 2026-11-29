@@ -23552,7 +23552,8 @@
                             "reports",
                             "font",
                             "render",
-                            "paid_calls"
+                            "paid_calls",
+                            "resources"
                           ]
                         },
                         "status": {
@@ -24037,6 +24038,35 @@
                       "swapGB": {
                         "type": "number",
                         "minimum": 0
+                      },
+                      "observation": {
+                        "type": "object",
+                        "required": [
+                          "bootId",
+                          "streamId",
+                          "sequence",
+                          "elapsedMs"
+                        ],
+                        "properties": {
+                          "bootId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "pattern": "\\S"
+                          },
+                          "streamId": {
+                            "$ref": "#/components/schemas/Uuid"
+                          },
+                          "sequence": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 2147483647
+                          },
+                          "elapsedMs": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "additionalProperties": false
@@ -24160,6 +24190,26 @@
                           "minimum": 0
                         }
                       }
+                    },
+                    "pressure": {
+                      "type": "object",
+                      "required": [
+                        "hold",
+                        "swap"
+                      ],
+                      "properties": {
+                        "hold": {
+                          "type": "boolean"
+                        },
+                        "swap": {
+                          "enum": [
+                            "stable",
+                            "growing",
+                            "unknown"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
                     }
                   }
                 }
@@ -49375,7 +49425,8 @@
                             "reports",
                             "font",
                             "render",
-                            "paid_calls"
+                            "paid_calls",
+                            "resources"
                           ]
                         },
                         "status": {

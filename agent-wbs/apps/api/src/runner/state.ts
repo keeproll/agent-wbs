@@ -1,5 +1,6 @@
 import { fromDb, OBSERVATION_GRADE } from '@awbs/db';
-import { concurrency, memoryPressure, parallelWidth, sumHolds, type ObservationKey } from '@awbs/shared';
+import { concurrency, parallelWidth, sumHolds, type ObservationKey } from '@awbs/shared';
+import { resourcePressure, type PressureResources } from './swap.ts';
 import { RunnerRepository, required } from './repository.ts';
 import { caps, githubWriteBlocked, wireCaps } from './service.ts';
 
@@ -36,7 +37,7 @@ export async function runnerState(repo: RunnerRepository) {
     profiles.push({ agent, version: cli.version, model: cli.model, options: cli.options, grade: registered ? fromDb(OBSERVATION_GRADE,registered.grade) : 'unverified',
       verifiedVersion: registered?.version ?? null, verifiedAt: registered?.verified_at ?? null, notes: registered?.notes ?? '' });
   }
-  const resources = conc?.resources as { cpuPct: number; memFreeGB: number; swapGB: number } | undefined;
+  const resources = conc?.resources as (PressureResources & { cpuPct: number }) | undefined;
   const authority = await repo.authority();
   const githubBlocked = githubWriteBlocked(await repo.githubSettings(), at);
   return {
@@ -49,7 +50,7 @@ export async function runnerState(repo: RunnerRepository) {
     concurrency: { mode: cfg?.mode ?? settings?.mode ?? 'auto',caps:cfg ? wireCaps(cfg.caps) : { total:0,Claude:0,Codex:0,heavy:0 },memReserveGB:cfg?.memReserveGB ?? 4,
       limit:conc?.limit ?? null,used:{ total:totals.total,...totals.perAgent },subagentsObserved:observations.reduce((n,o)=>n+o.observed,0),subagentsHeld:observations.reduce((n,o)=>n+o.reserved,0),subRatio:0,
       heavyJobs:totals.heavy,resources:resources ? { ...resources,at:required(conc).created_at } : null,parallelWidth:width.width,startable:startable.length,factor:factor.factor,
-      pressure:resources ? memoryPressure(resources.memFreeGB,resources.swapGB,cfg?.memReserveGB ?? 4) : false,conflictWaits:width.conflictWaits,
+      pressure:resources ? resourcePressure(resources,cfg?.memReserveGB ?? 4) : false,conflictWaits:width.conflictWaits,
       adjustments:conc?.adjust ? [{ at:conc.created_at,...conc.adjust as object,by:'Runner' }] : [] },
     sessions:observations,unconfirmedHolds:holds.filter(h=>h.slot_state==='unconfirmed').map(h=>({ jobId:h.job,taskKey:tasks.find(t=>t.id===h.task)?.task_key ?? null,hostId:h.host_id,slots:h.slots })),
     observation:{ budget:cfg?.budget ?? { dev:0,qa:0 },profiles },

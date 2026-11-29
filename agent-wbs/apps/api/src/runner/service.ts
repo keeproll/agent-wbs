@@ -2,7 +2,7 @@ import type { PoolClient } from '@awbs/db';
 import { execPolicyToApi } from '@awbs/db';
 import {
   claimReasons, startAttempt, resolveRunGrade, roleOf, effortLevel, floorOf, recommendedCaps, effectiveCaps,
-  sumHolds, heldSlots, memoryPressure, attemptPolicyCounts, taskBranch, DEFAULT_EXEC_POLICY, DEFAULT_MEM_RESERVE_GB,
+  sumHolds, heldSlots, attemptPolicyCounts, taskBranch, DEFAULT_EXEC_POLICY, DEFAULT_MEM_RESERVE_GB,
   type AttemptKind, type Agent, type Caps, type ClaimInput, type Catalog, type ExecPolicy,
 } from '@awbs/shared';
 import { gradeAdjust } from '@awbs/shared/api';
@@ -11,6 +11,7 @@ import { writeResumeRegrade } from '../policy/resume.ts';
 import { RunnerRepository, required, type Job, type Task, type Attempt } from './repository.ts';
 import { effortCap } from '../policy/effort-cap.ts';
 import { subagentsEnabled } from '../policy/subagents-enabled.ts';
+import { resourcePressure, type PressureResources } from './swap.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
@@ -83,7 +84,7 @@ async function capacityReasons(repo: RunnerRepository, job: Job, agent: Agent, s
   if (total.total + slots > limit) reasons.push('전체 실행 상한 또는 Runner 한도를 넘습니다.');
   if (total.perAgent[agent] + slots > cfg.caps.perAgent[agent]) reasons.push('Agent 실행 상한을 넘습니다.');
   if (heavy && total.heavy + 1 > cfg.caps.heavy) reasons.push('무거운 작업 상한을 넘습니다.');
-  if (concurrency && memoryPressure(Number((concurrency.resources as { memFreeGB: number }).memFreeGB), Number((concurrency.resources as { swapGB: number }).swapGB), cfg.memReserveGB)) reasons.push('메모리 여유 또는 swap 사용을 확인하세요.');
+  if (concurrency && resourcePressure(concurrency.resources as PressureResources, cfg.memReserveGB)) reasons.push('메모리 여유 또는 최근 swap 증가·관측 부족을 확인하세요.');
   return reasons;
 }
 
