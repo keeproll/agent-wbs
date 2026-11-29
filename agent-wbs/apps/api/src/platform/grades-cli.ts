@@ -62,7 +62,7 @@ export function parseGrades(args: readonly string[]): Parsed {
       case '--options': key.options = text('options', value); break;
       case '--grade':
         if (command !== 'set' || !(GRADES as string[]).includes(value)) throw new JobsError(`--grade는 set에서만 ${GRADES.join('·')} 중 하나로 씁니다.`);
-        out.grade = value as Parsed['grade'];
+        out.grade = value as keyof typeof OBSERVATION_GRADE;
         break;
       case '--notes':
         if (command !== 'set') throw new JobsError('--notes는 set에서만 씁니다.');
