@@ -12,6 +12,8 @@ import {
 } from './db.ts';
 import { draftErrors, draftHolds, draftSplitSummary, storeDraft, type DraftInput, type StoredDraft } from './draft.ts';
 import { ProjectError } from './errors.ts';
+import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
+import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 import { nextMdList, type PathChange } from './inputs.ts';
 import {
   bootstrapJob, createPlanningJob, currentRunnerJob, followUpJob, lockPlanningJob, log, resetSteps, setStep, steps, syncPlanningJob, type PlanningJob,
@@ -300,7 +302,23 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
       });
     }
   });
+  // 하위 Agent 사용이 꺼져 있으면 정의를 넘기지 않았으므로(B-4) 지정도 받지 않는다. Runner 초안 검사(빈 허용 목록)와 같은 판단이다.
+  if (!await subagentsEnabled(db)) {
+    draft.tasks.forEach((task, i) => {
+      for (const role of ['dev', 'qa'] as const) {
+        if (task.subagents[role].length) errors.push({ path: `tasks.${String(i)}.subagents.${role}`, rule: 'disabled', message: '하위 Agent 사용이 꺼져 있습니다. 하위 Agent를 지정하지 마세요.' });
+      }
+    });
+  }
   if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
+  // 최대 Effort 상한(B-5): 넘는 등급은 상한 단계로 맞추고 근거(reason)에 이유를 남긴다. 팀장은 초안 검토 화면에서 그 근거를 본다.
+  const capped: string[] = [];
+  for (const task of draft.tasks) {
+    for (const role of ['dev', 'qa'] as const) {
+      const result = capPlanningGrade(role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role]);
+      if (result.from) { task.grades[role] = result.grade; capped.push(`${task.ref} ${role} ${result.from}→${result.grade.effort}`); }
+    }
+  }
   const stored = storeDraft(draft);
   const settings = await splitSettings(db);
   const revision = (await db.query<{ next: number }>('select coalesce(max(revision),0)+1 as next from wbs_drafts where job=$1', [job.id])).rows[0]?.next ?? 1;
@@ -310,6 +328,7 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   await setStep(db, job.id, 'draft', 'done', `Phase ${String(draft.phases.length)} · Work Package ${String(draft.wps.length)} · Task ${String(draft.tasks.length)} · 의존성 ${String(draft.deps.length)}`);
   await setStep(db, job.id, 'approve', 'run');
   await log(db, job, `WBS 초안 r${String(revision)} 등록 — 팀장 승인 대기`);
+  if (capped.length) await log(db, job, `최대 Effort 상한 ${effortCap()}에 맞춘 등급 ${String(capped.length)}개 — ${capped.join(', ')}`);
   await changeEvent(db, job.project_id, { kind: 'draft', revision }, 'planning');
   return { revision };
 }

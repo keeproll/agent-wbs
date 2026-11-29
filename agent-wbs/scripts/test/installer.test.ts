@@ -988,6 +988,27 @@ describe('PIN 잠금 해제 명령(PIN 브랜치 w2-unlock-login.patch 적용)',
     expect(help).toContain('agent-wbs unlock-login [--forget-devices]');
     expect(help).toContain('agent-wbs devices list|revoke');
   }, 60_000);
+
+  test('grades list|set|unset(B-2)은 인수를 그대로 api 컨테이너 auth grades에 넘기고 도움말에 있다', async () => {
+    const state = await newState('grades');
+    const prefix = join(root, 'p-grades');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const cases: [string[], string][] = [
+      [['grades', 'list'], 'auth grades list'],
+      [['grades', 'set', '--current', 'Codex', '--grade', 'verified', '--notes', 'M8-04'], 'auth grades set --current Codex --grade verified --notes M8-04'],
+      [['grades', 'unset', '--current', 'Claude'], 'auth grades unset --current Claude'],
+    ];
+    for (const [args, want] of cases) {
+      await rm(join(state, 'calls'), { force: true });
+      const r = await awbs(state, prefix, args);
+      expect(r.code, r.out).toBe(0);
+      const c = await calls(state);
+      expect(c).toContain(`exec -T api awbs-entrypoint ${want}\n`);
+      expect(c.match(/docker compose/g)?.length).toBe(1);
+      expect(c).not.toContain('psql');
+    }
+    expect((await awbs(state, prefix, ['help'])).out).toContain('agent-wbs grades list|set|unset');
+  }, 60_000);
 });
 
 // ---------- Codex 3차 리뷰(W2-review-codex-3.md): 진행 기록을 믿지 않고 실제 파일로 판정·복구, 목표 상태 기준 멱등 ----------

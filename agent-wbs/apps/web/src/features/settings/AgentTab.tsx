@@ -27,6 +27,8 @@ import { AlertAck } from '../../shared/ui/AlertAck.tsx';
 const useAgentUsage = () => useSettingQuery('getAgentUsage', '모델 · 하위 Agent 사용 현황', ['settings', 'task', 'attempt', 'verification']);
 
 const AGENTS = ['Claude', 'Codex'] as const;
+/** 자동 재시도·재작업 한도 표기(B-6). 0은 자동으로 하지 않는다. */
+const limitLabel = (n: number) => (n === 0 ? '하지 않음' : `${String(n)}회`);
 type AgentName = (typeof AGENTS)[number];
 
 export function AgentTab() {
@@ -161,7 +163,7 @@ function ExecPolicyCard() {
       floors: { ...d.floors }, autoRetryLimit: d.autoRetryLimit, autoReworkLimit: d.autoReworkLimit,
     }),
     send: (form, updatedAt) => client.call('putExecPolicy', { body: { updatedAt, ...form } }),
-    describe: (f) => `사용량 부족 시 ${f.onUsage === 'wait' ? '리셋까지 대기' : `낮춰서 진행(${String(f.lowPct)}%)`} · 재작업 시 ${f.onRework}`,
+    describe: (f) => `사용량 부족 시 ${f.onUsage === 'wait' ? '리셋까지 대기' : `낮춰서 진행(${String(f.lowPct)}%)`} · 재작업 시 ${f.onRework} · 자동 재시도 ${limitLabel(f.autoRetryLimit)} · 자동 재작업 ${limitLabel(f.autoReworkLimit)}`,
   });
   const alerts = useApiQuery('listAlerts', {}, { topics: ['alert'] });
   const escalations = (alerts.data?.items ?? []).filter((a) => a.key.startsWith('rework-limit:') || a.key.startsWith('retry:'));
@@ -258,6 +260,15 @@ function ExecPolicyCard() {
               <Row label="최상위 등급 재작업 알림">
                 <Seg label="최상위 등급 재작업 알림" value={p.notifyAt} onPick={(v) => { policy.edit((x) => ({ ...x, notifyAt: v })); }} options={OPTIONS.notifyAt.map(([value, label]) => ({ value, label }))} />
                 <span className="fhint">더 올릴 등급이 없는데 재작업이 반복되면 같은 등급으로 계속 시도하고, 이 횟수부터 팀장에게 알립니다.</span>
+              </Row>
+              {/* B-6: 자동 재시도·재작업 한도. 서버가 자동 시도를 만들 때 이 값을 쓴다(runner/service.ts handover·retryFailedAttempt). */}
+              <Row label="실행 실패 자동 재시도">
+                <Seg label="실행 실패 자동 재시도" value={p.autoRetryLimit} onPick={(v) => { policy.edit((x) => ({ ...x, autoRetryLimit: v })); }} options={withValue(OPTIONS.autoRetryLimit, p.autoRetryLimit).map((n) => ({ value: n, label: limitLabel(n) }))} />
+                <span className="fhint">같은 종류 실행이 연달아 실패했을 때 자동으로 다시 시도하는 횟수입니다. 넘으면 멈추고 팀장에게 알립니다. 기본값 2회.</span>
+              </Row>
+              <Row label="검증 실패 자동 재작업">
+                <Seg label="검증 실패 자동 재작업" value={p.autoReworkLimit} onPick={(v) => { policy.edit((x) => ({ ...x, autoReworkLimit: v })); }} options={withValue(OPTIONS.autoReworkLimit, p.autoReworkLimit).map((n) => ({ value: n, label: limitLabel(n) }))} />
+                <span className="fhint">Task마다 검증 실패로 자동 재작업하는 횟수입니다. 넘으면 팀장 확인을 기다립니다(팀장 실행 요청은 한도와 무관). 기본값 3회.</span>
               </Row>
               {([['verifyGeDev', '검증 Effort ≥ 개발 Effort', '검증 Agent가 개발보다 얕게 보지 않도록 — 공통 단계 기준'], ['dbHigh', 'DB · Migration 작업 Effort 높음 이상', '되돌리기 어려운 변경']] as const).map(([key, label, desc]) => (
                 <Row key={key} label="최저선">

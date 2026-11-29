@@ -7,6 +7,7 @@ import { canonicalJson, ChangeBatch, deferChange, iso } from '../changes/events.
 import { ApiError, assertSameVersion, invalid, isUuid, json } from '../changes/http.ts';
 import { requestEstimate } from '../planning/estimate.ts';
 import { writeResumeRegrade } from './resume.ts';
+import { capPlanningGrade } from './effort-cap.ts';
 import { resolveGrade } from '../runner/service.ts';
 import { RunnerRepository } from '../runner/repository.ts';
 import { touchSetting, type SettingGroup } from '../settings/version.ts';
@@ -296,7 +297,9 @@ export async function applyRegrade(client: PoolClient, input: RegradeInput): Pro
   if (TERMINAL.includes(task.status)) throw new ApiError('INVALID_TRANSITION', { taskKey: input.taskKey, status: task.status }, [], '완료·취소된 Task의 등급은 바꾸지 않습니다.');
   const agent = input.role === 'dev' ? task.assignee_agent : task.verifier_agent;
   const { catalogs } = await gradeState(client);
-  const grade = { modelId: input.modelId, effort: input.effort };
+  // 최대 Effort 상한(B-5): Planning 재판단 등급이 상한을 넘으면 상한 단계로 맞추고 근거에 이유를 남긴다.
+  const { effort, reason } = capPlanningGrade(agent, { modelId: input.modelId, effort: input.effort, reason: input.reason }).grade;
+  const grade = { modelId: input.modelId, effort };
   const problem = gradeError(catalogs[agent], grade);
   if (problem) throw invalid([{ path: problem.startsWith('MODEL') ? 'modelId' : 'effort', rule: problem, message: `실행에 쓸 수 없는 등급입니다(${problem}).` }]);
   const grades = (await client.query<{ role: string; model_id: string; effort: string; locked: boolean }>('select role,model_id,effort,locked from task_grades where task=$1', [task.id])).rows;
@@ -309,9 +312,9 @@ export async function applyRegrade(client: PoolClient, input: RegradeInput): Pro
   await client.query(
     `insert into task_grades(project_id,task,role,model_id,effort,reason,locked,locked_by,effective_from) values($1,$2,$3,$4,$5,$6,false,null,now())
      on conflict(task,role) do update set model_id=excluded.model_id,effort=excluded.effort,reason=excluded.reason,locked=false,locked_by=null,effective_from=now()`,
-    [task.project_id, task.id, input.role, input.modelId, input.effort, input.reason]);
+    [task.project_id, task.id, input.role, input.modelId, effort, reason]);
   await taskHistory(client, { projectId: task.project_id, taskId: task.id, actor: input.actor ?? PLANNING, ref: { taskKey: input.taskKey, role: input.role },
-    text: `${input.role === 'dev' ? '개발' : '검증'} 등급 Planning Agent 재판단 — ${input.reason}`,
+    text: `${input.role === 'dev' ? '개발' : '검증'} 등급 Planning Agent 재판단 — ${reason}`,
     before: old ? { modelId: old.model_id, effort: old.effort, locked: old.locked } : null, after: { ...grade, locked: false } });
   // 부르는 쪽(Planning 보고)이 뒤에서 다른 행을 더 잠글 수 있으므로 변경 이벤트는 커밋 직전에 쓴다(deferChange).
   await client.query('update tasks set updated_at=clock_timestamp() where id=$1', [task.id]);

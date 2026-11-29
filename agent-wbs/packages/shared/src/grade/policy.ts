@@ -161,7 +161,7 @@ const change = (from: Grade, modelId: string, effort: string): GradeChange => {
  * 3. 이미 최대(5)면 최대를 지원하는 다음 허용 모델 (G §7.3)
  * 「다음 허용 모델」은 순위가 더 높은 모델만 뜻한다. 5단계 미만에서 1·2가 없으면 상향하지 않는다(D-30).
  */
-export function escalate(catalog: Catalog, grade: Grade): GradeChange | null {
+export function escalate(catalog: Catalog, grade: Grade, maxLevel: EffortLevel = 5): GradeChange | null {
   const model = catalog.models.find((m) => m.modelId === grade.modelId);
   const level = effortLevel(catalog.agent, grade.modelId, grade.effort);
   if (!model || level === null) return null;
@@ -180,7 +180,8 @@ export function escalate(catalog: Catalog, grade: Grade): GradeChange | null {
 
   const next = own.find((e) => e.level === level + 1);
   if (next) return change(grade, model.modelId, next.effort);
-  return onHigherModel(level === 5 ? level : level + 1);
+  // 최상위 단계(상한이 있으면 상한)에서는 한 단계 위 모델의 같은 단계로 간다.
+  return onHigherModel(level >= maxLevel ? level : level + 1);
 }
 
 /** 사용량 절약 하향 — Effort 한 단계. 최저선 아래이거나 더 낮출 단계가 없으면 null. */

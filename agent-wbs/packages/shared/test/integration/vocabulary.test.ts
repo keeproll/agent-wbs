@@ -150,7 +150,7 @@ describe('오류 코드', () => {
   test('등급을 정하지 못한 사유는 오류 코드와 겹치지 않고 CLAIM_REJECTED의 사유다', () => {
     const reasons: Record<Extract<ResolveResult, { ok: false }>['code'] | GradeError, true> = {
       USAGE_EXHAUSTED: true, BELOW_FLOOR: true, FLOOR_UNDETERMINED: true, PREVIOUS_DEV_MISSING: true, MODEL_UNKNOWN: true,
-      MODEL_NOT_ALLOWED: true, EFFORT_UNMAPPED: true, EFFORT_NOT_REPORTED: true,
+      MODEL_NOT_ALLOWED: true, EFFORT_UNMAPPED: true, EFFORT_NOT_REPORTED: true, EFFORT_LIMIT: true,
     };
     for (const reason of Object.keys(reasons)) expect(ERROR_STATUS).not.toHaveProperty(reason);
     expect(OPERATIONS.find((item) => item.id === 'getRunGrade')?.errors).toContain(RUN_GRADE_ERROR);

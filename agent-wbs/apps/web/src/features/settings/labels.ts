@@ -115,6 +115,9 @@ export const OPTIONS = {
   maxFiles: [5, 8, 12],
   memReserveGB: [2, 4, 6],
   notifyAt: [[1, '1회째'], [2, '2회째'], [3, '3회째'], [0, '알리지 않음']] as const,
+  // B-6: 자동 재시도·재작업 한도(기본 2·3, 0019). 0은 「자동으로 하지 않음」 — 한도를 넘으면 팀장 확인을 기다린다.
+  autoRetryLimit: [0, 1, 2, 3],
+  autoReworkLimit: [0, 1, 2, 3, 5],
   budgetDev: [1, 2, 3, 4],
   budgetQa: [1, 2, 3, 4, 5],
 } as const;

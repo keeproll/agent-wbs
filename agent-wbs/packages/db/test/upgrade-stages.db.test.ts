@@ -90,7 +90,8 @@ test('빈 DB와 0014·0016(master)·0017~0027·M6 중간(0029~0034) 단계 DB, M
     // UAT-TASK-10: 실제 사용한 하위 Agent(배정 번호 0048, 마지막 순번)
     '0048_20261128_subagent_usage',
     '0049_20261128_owner_pin',
-    '0050_20261128_remembered_devices']);
+    '0050_20261128_remembered_devices',
+    '0051_20261129_observation_grades_admin']);
   // journal 시각 = 1795740000000 + 번호(0021 이후 규칙)
   for (const e of journal.entries.slice(26)) expect(e.when, e.tag).toBe(1795740000000 + Number(e.tag.slice(0, 4)));
   const fresh = await database('fresh');

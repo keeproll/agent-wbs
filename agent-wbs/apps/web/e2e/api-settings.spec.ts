@@ -84,14 +84,21 @@ test('실행 정책: seed 기본값 표시 → 변경 저장 → 새로고침해
   await expect(card.getByRole('group', { name: '낮춤 기준' }).getByRole('button', { name: '20%' })).toHaveAttribute('aria-pressed', 'true');
   await card.getByRole('group', { name: '낮춤 기준' }).getByRole('button', { name: '30%' }).click();
   await card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '최상위로 상향' }).click();
+  // B-6: 자동 재시도·재작업 한도도 화면에서 바꿔 저장한다(전에는 기존 값을 다시 보냈다). seed 기본값 2·3.
+  await expect(card.getByRole('group', { name: '실행 실패 자동 재시도' }).getByRole('button', { name: '2회' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('group', { name: '검증 실패 자동 재작업' }).getByRole('button', { name: '3회' })).toHaveAttribute('aria-pressed', 'true');
+  await card.getByRole('group', { name: '실행 실패 자동 재시도' }).getByRole('button', { name: '하지 않음' }).click();
+  await card.getByRole('group', { name: '검증 실패 자동 재작업' }).getByRole('button', { name: '1회' }).click();
   await card.getByRole('button', { name: '저장', exact: true }).last().click();
   await expect(page.getByText('설정을 저장했습니다.')).toBeVisible();
-  const after = await page.evaluate(() => fetch('/api/settings/exec-policy').then((r) => r.json() as Promise<{ lowPct: number; onRework: string; onUsage: string; updatedAt: string | null }>));
-  expect(after).toMatchObject({ lowPct: 30, onRework: 'top', onUsage: 'down' });
+  const after = await page.evaluate(() => fetch('/api/settings/exec-policy').then((r) => r.json() as Promise<{ lowPct: number; onRework: string; onUsage: string; autoRetryLimit: number; autoReworkLimit: number; updatedAt: string | null }>));
+  expect(after).toMatchObject({ lowPct: 30, onRework: 'top', onUsage: 'down', autoRetryLimit: 0, autoReworkLimit: 1 });
   expect(after.updatedAt).not.toBe(before.updatedAt);
   await page.reload();
   await expect(card.getByRole('group', { name: '낮춤 기준' }).getByRole('button', { name: '30%' })).toHaveAttribute('aria-pressed', 'true');
   await expect(card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '최상위로 상향' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('group', { name: '실행 실패 자동 재시도' }).getByRole('button', { name: '하지 않음' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('group', { name: '검증 실패 자동 재작업' }).getByRole('button', { name: '1회' })).toHaveAttribute('aria-pressed', 'true');
 
   // 다른 탭(같은 세션)이 먼저 저장한 것처럼 서버 값을 바꾼 뒤, 화면이 가진 옛 버전으로 저장하면 충돌 창이 뜬다.
   await card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '같은 등급 유지' }).click();

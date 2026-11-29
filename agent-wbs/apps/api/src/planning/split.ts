@@ -1,5 +1,7 @@
 import type { PoolClient } from '@awbs/db';
-import { checkSplit, splitExceptionProblem, type JudgedRules } from '@awbs/shared';
+import { AGENTS, checkSplit, splitExceptionProblem, type Agent, type JudgedRules } from '@awbs/shared';
+
+const agentOf = (value: string | null): Agent | null => (AGENTS as readonly string[]).includes(value ?? '') ? value as Agent : null;
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { TaskError } from '../tasks/errors.ts';
 import { subjectHash, type JudgedSource } from '../tasks/hash.ts';
@@ -7,6 +9,8 @@ import { taskDetail, type TaskDetail } from '../tasks/read.ts';
 import { assertEditable, assertVersion, changed, LEAD, lockGraph, lockTask, record, touch, type LockedTask } from '../tasks/write.ts';
 import { ApiError } from '../changes/http.ts';
 import { applyRegrade } from '../policy/service.ts';
+import { capPlanningGrade } from '../policy/effort-cap.ts';
+import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 import { judgedTasks } from '../policy/judged.ts';
 import { assertGradeChange, assertJob } from './jobs.ts';
 import { clientOf } from './proposals.ts';
@@ -144,7 +148,8 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
       await history({ kind: '분할 판단', text: '규칙 5·7·9 판단 기록', before: before.split?.judgedRules ?? null, after: body.judgedRules, ref: { field: 'judgedRules' } });
     }
     for (const role of ['dev', 'qa'] as const) {
-      const grade = body.grades[role];
+      // 최대 Effort 상한(B-5): 넘으면 상한 단계로 맞추고 근거에 이유를 남긴다(재판단 경로는 applyRegrade가 같은 규칙을 한 번 더 적용한다).
+      const grade = capPlanningGrade(agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent), body.grades[role]).grade;
       const current = (await client.query<{ model_id: string; effort: string; reason: string; locked: boolean }>('select model_id,effort,reason,locked from task_grades where task=$1 and role=$2 for update', [task.id, role])).rows[0];
       // 팀장이 고정한 등급은 Planning 판단으로 바꾸지 않는다(G§7.1).
       if (current?.locked || (current?.model_id === grade.modelId && current.effort === grade.effort && current.reason === grade.reason)) continue;
@@ -163,7 +168,13 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
       [projectId, task.id, role, grade.modelId, grade.effort, grade.reason]);
       await history({ kind: '등급', text: `${role} 등급 ${grade.modelId} ${grade.effort} — ${grade.reason}`, before: current ? `${current.model_id} ${current.effort}` : null, after: `${grade.modelId} ${grade.effort}`, ref: { field: `grades.${role}` } });
     }
-    for (const role of ['dev', 'qa'] as const) {
+    // 하위 Agent 사용이 꺼져 있으면(B-4) 지정을 바꾸지 않는다. 거부하지 않는 이유: Task 판단은 유료 호출이고, 끈 동안 지정은 실행에 쓰이지 않는다.
+    const enabled = await subagentsEnabled(client);
+    if (!enabled && (body.subagents.dev.length || body.subagents.qa.length)) {
+      await history({ kind: '하위 Agent', text: `하위 Agent 사용이 꺼져 있어 지정하지 않음 — 제안 개발 ${body.subagents.dev.join(', ') || '없음'} · 검증 ${body.subagents.qa.join(', ') || '없음'}`,
+        before: null, after: null, ref: { field: 'subagents' } });
+    }
+    for (const role of enabled ? ['dev', 'qa'] as const : []) {
       const wanted = body.subagents[role];
       const defs = (await client.query<{ id: string; def_key: string }>(
         'select distinct on (def_key) id,def_key from subagent_defs where def_key=any($1::text[]) or id::text=any($1::text[]) order by def_key,version desc', [wanted])).rows;
