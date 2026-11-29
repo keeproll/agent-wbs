@@ -8,6 +8,24 @@ beforeEach(async () => ({ home, cleanup } = await tempHome()));
 afterEach(async () => cleanup());
 
 describe('초기 분석(G§4.2 PL-000) 단계 진행', () => {
+  test('초안 마지막 판단 실패 후 새 job은 성공한 작성·추정·Codex 판단을 재사용하고 입력 변경은 무효화한다', async () => {
+    await runPlanningJob(bootstrapJob(), (await context(home, fakeApi().api)).ctx);
+    const one = await context(home, fakeApi().api);
+    one.claude.fail.judgeRules = new Error('마지막 호출 실패');
+    expect((await runPlanningJob(bootstrapJob({ resumeStep: 'draft' }), one.ctx)).status).toBe('failed');
+    const two = await context(home, fakeApi().api);
+    const retry = bootstrapJob({ id: '11111111-1111-4111-8111-888888888888', resumeStep: 'draft', fence: 2 });
+    expect((await runPlanningJob(retry, two.ctx)).status).toBe('done');
+    expect(two.codex.calls).toEqual([]);
+    expect(two.claude.calls.map(c => c.method)).toEqual(['judgeRules']);
+    const three = await context(home, fakeApi().api);
+    const changed = bootstrapJob({ id: '11111111-1111-4111-8111-777777777777', resumeStep: 'draft', fence: 3 });
+    changed.payload.instruction = '변경한 지시';
+    expect((await runPlanningJob(changed, three.ctx)).status).toBe('done');
+    expect(three.claude.called('draft')).toBe(1);
+    expect(three.codex.called('estimate')).toBe(1);
+  });
+
   test('첫 실행: 준비 3단계 → Codex·Claude 독립 분석 → 교차 검토 → 기술 결정 제안 후 팀장 확정을 기다린다', async () => {
     const fake = fakeApi();
     const { ctx, claude, codex, ws } = await context(home, fake.api);

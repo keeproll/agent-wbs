@@ -124,7 +124,7 @@ function required<T>(value: T | undefined): T {
 
 /** 작성자 초안에 두 Agent의 독립 추정·판단을 채운다. 작성자의 단독 추정·판단은 쓰지 않는다. */
 async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./agents.ts').PlanningAgent['draft']>[0]) {
-  const content = await run.ask(LABELS.draft ?? '', (a) => a.draft(request));
+  const content = await run.ask(LABELS.draft ?? '', (a) => a.draft(request), { ...request, jobId: undefined });
   // 하위 Agent는 허용된 정의 id만 쓴다. 다른 id는 서버가 거부하므로 보내기 전에 Agent 출력 오류로 멈춘다.
   const allowed = new Map(request.subagentDefs.map((d) => [d.id, d.role]));
   for (const task of content.tasks) {
@@ -136,7 +136,8 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
   const refs = content.tasks.map((t) => t.ref);
   const subjects = content.tasks.map((t) => ({ target: t.ref, content: t }));
   // 추정은 판단 기록이 아니므로 작성자 초안을 보여 준다.
-  const estimates = await run.both('작업량 추정', (a) => a.estimate({ jobId: run.job.id, tasks: subjects.map((s) => ({ ref: s.target, content: s.content })) }));
+  const estimateInput = { tasks: subjects.map((s) => ({ ref: s.target, content: s.content })) };
+  const estimates = await run.both('작업량 추정', (a) => a.estimate({ jobId: run.job.id, ...estimateInput }), estimateInput);
   let agreed;
   try { agreed = new Map(agreeEstimates(refs, estimates).map((e) => [e.ref, e])); }
   catch (error) { throw new PlanningAgentFailed('Runner', '추정 합의', error instanceof Error ? error.message : String(error)); }
@@ -149,7 +150,8 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
     return { ...task, estimate: values };
   });
   // 판단 대상은 초안 Task가 WBS가 됐을 때의 JudgedContent(서버 draftSource와 같은 정의)다.
-  const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules: SPLIT_RULES, subjects: finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })) }));
+  const judgeInput = { rules: SPLIT_RULES, subjects: finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })) };
+  const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, ...judgeInput }), judgeInput);
   const fp = new Map(finals.map((t) => [t.ref, judgedContentHash(judgedOfDraftTask(t))]));
   const { records, disagreements } = agreeJudgements(refs, SPLIT_RULES, verdicts,
     { judgedAt: run.iso(), sourceRef: run.job.id, sourceRefFor: (ref) => boundRef(fp.get(ref) ?? '') });

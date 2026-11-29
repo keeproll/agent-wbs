@@ -79,7 +79,8 @@ export async function runInputDiff(run: JobRun<Extract<ClaimedJob, { kind: 'inpu
       run: async () => {
         let empty = false;
         const response = await sendProposal(run, async () => {
-          const content = await run.ask(LABELS.cp ?? '', (a) => a.proposeChanges({ jobId: job.id, instruction, inputPath, diff: diff(), analyses: impact(), ...withWbs }));
+          const proposalInput = { instruction, inputPath, diff: diff(), analyses: impact(), ...withWbs };
+          const content = await run.ask(LABELS.cp ?? '', (a) => a.proposeChanges({ jobId: job.id, ...proposalInput }), proposalInput);
           if (content.ops.length === 0) { empty = true; return null; }
           const { ops, taskJudgements, disagreements } = await judgeChanges(run, content.ops, wbs);
           await checkpoint.saveOutput(`cp:${job.id}`, { disagreements }, isDisagreements);
@@ -199,7 +200,8 @@ export async function judgeChanges(run: JobRun, ops: readonly AnyOp[], wbs: WbsS
   const { subjects } = result;
   const changed = subjects.filter((s) => !ops.some((op) => op.op === 'add' && op.ref === s.target)).map((s) => s.target);
   if (subjects.length === 0) return { ops: [...ops], taskJudgements: [] as { taskKey: string; judgedRules: unknown }[], disagreements: [] as Disagreement[] };
-  const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules: SPLIT_RULES, subjects }));
+  const judgeInput = { rules: SPLIT_RULES, subjects };
+  const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, ...judgeInput }), judgeInput);
   const fp = new Map(subjects.map((s) => [s.target, judgedContentHash(s.content)]));
   const { records, disagreements } = agreeJudgements(subjects.map((s) => s.target), SPLIT_RULES, verdicts,
     { judgedAt: run.iso(), sourceRef: run.job.id, sourceRefFor: (target) => boundRef(fp.get(target) ?? '') });

@@ -62,7 +62,7 @@ export async function executeQueued(app: RunnerApp, d: RunnerAppDeps, job: Claim
     const checkpoints = await PlanningCheckpoints.open(d.home);
     const workId = `planning-${job.id}`, branch = `agent/${workId}`;
     let cwd: string | undefined;
-    const agents = planningAgents(async (agent, prompt) => {
+    const agents = planningAgents(async (agent, prompt, resume) => {
       if (!cwd) {
         const work = await repo.worktreeState(workId);
         const base = planning.kind === 'bootstrap' || planning.kind === 'input_diff' ? planning.payload.commit : await repo.fetch();
@@ -70,7 +70,7 @@ export async function executeQueued(app: RunnerApp, d: RunnerAppDeps, job: Claim
       }
       const model = d.env[agent === 'Codex' ? 'AWBS_PLANNING_CODEX_MODEL' : 'AWBS_PLANNING_CLAUDE_MODEL'];
       if (!model) throw new Error('Planning 모델이 설정되지 않았습니다.');
-      return app.execution.agent(ref, agent, { model, effort: d.agentMaxEffort ?? 'high', cwd, prompt, readOnly: true }, signal);
+      return app.execution.agent(ref, agent, { model, effort: d.agentMaxEffort ?? 'high', cwd, prompt, readOnly: true, ...(resume && { resume }) }, signal);
     });
     try {
       return await runPlanningJob(planning, { api: d.api, epoch, runnerId: d.state.snapshot.runnerId, checkpoints, agents, signal,

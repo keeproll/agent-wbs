@@ -21,10 +21,14 @@ export interface RunSpec {
    * 주면 그 안에 있는지도 확인한다. null은 「미확인」이라 쓰지 않는다(owner Q-06).
    */
   modelEfforts?: readonly string[] | null;
-  /** 횟수 제한 검증에서는 CLI가 별도 유료 하위 세션을 열지 못하게 한다. */
-  noSubagents?: boolean;
   readOnly?: boolean;
 }
+
+// shortcut: 정의·모델·Effort 강제 경계가 미확인이다, CLI별 경계를 검증한 뒤에만 하위 Agent를 연다.
+export const SUBAGENT_BLOCK_REASON: Readonly<Record<Agent, string>> = {
+  Claude: 'Claude 하위 Agent 꺼짐: --agents만으로 저장소·사용자 정의를 배제하고 모델·Effort를 고정하는 경계를 확인하지 못했습니다. bypassPermissions에서 allowedTools는 허용 목록 제한이 아닙니다.',
+  Codex: 'Codex 하위 Agent 꺼짐: spawn_agent의 모델·Effort 덮어쓰기와 기본·저장소·사용자 역할을 허용 정의만으로 제한하는 경계를 확인하지 못했습니다.',
+};
 
 export type CliArgumentCode = 'effort_unmapped' | 'effort_unsupported' | 'effort_unconfirmed' | 'model_invalid' | 'resume_invalid' | 'cwd_invalid' | 'prompt_empty';
 
@@ -47,9 +51,9 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,199}$/;
 const SESSION = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
 
 /** hook을 쓰지 않는다(G §6.7 확정). Claude는 한 번의 실행에서 프로젝트·사용자 설정의 hook보다 우선하는 `--settings`로 끈다. */
-const CLAUDE_FIXED = ['-p', '--output-format', 'stream-json', '--verbose', '--settings', '{"disableAllHooks":true}'];
+const CLAUDE_FIXED = ['-p', '--output-format', 'stream-json', '--verbose', '--settings', '{"disableAllHooks":true}', '--disallowedTools', 'Agent,Task'];
 /** Codex는 `hooks` 기능을 끈다(`--disable hooks` = `-c features.hooks=false`). */
-const CODEX_FIXED = ['--json', '--disable', 'hooks'];
+const CODEX_FIXED = ['--json', '--disable', 'hooks', '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false', '-c', 'agents.enabled=false'];
 
 function validate(spec: RunSpec): void {
   if (!(APPROVED_EFFORTS as readonly string[]).includes(spec.effort)) {
@@ -68,13 +72,13 @@ function validate(spec: RunSpec): void {
 function agentArgs(agent: Agent, spec: RunSpec, isolation: IsolationLayer): string[] {
   const iso = [...isolation.flags(agent)];
   if (agent === 'Claude') {
-    return [...CLAUDE_FIXED, ...iso, ...(spec.noSubagents ? ['--disallowedTools', 'Agent,Task'] : []), ...(spec.readOnly ? ['--tools', 'Read,Glob,Grep'] : []), '--model', spec.model, '--effort', spec.effort, ...(spec.resume ? ['--resume', spec.resume] : [])];
+    return [...CLAUDE_FIXED, ...iso, ...(spec.readOnly ? ['--tools', 'Read,Glob,Grep'] : []), '--model', spec.model, '--effort', spec.effort, ...(spec.resume ? ['--resume', spec.resume] : [])];
   }
   // `exec resume`에는 -C·--sandbox가 없다. 그래서 작업 폴더는 프로세스 cwd로, sandbox는 격리 계층의 `-c` 설정으로 넘긴다.
   // 지시문은 `-`로 표준 입력에서 읽게 한다.
   return [
     'exec', ...(spec.resume ? ['resume'] : []), ...CODEX_FIXED, ...iso,
-    ...(spec.noSubagents ? ['-c', 'features.multi_agent=false'] : []), ...(spec.readOnly ? ['-c', 'sandbox_mode="read-only"'] : []),
+    ...(spec.readOnly ? ['-c', 'sandbox_mode="read-only"'] : []),
     '--model', spec.model, '-c', `model_reasoning_effort="${spec.effort}"`,
     ...(spec.resume ? [spec.resume] : []), '-',
   ];
@@ -111,11 +115,10 @@ export type RunKind = 'new' | 'resume';
  *   예: Codex 새 실행 `exec --json …`, 재개 `exec resume --json …`. Claude 재개는 끝에 `--resume`.
  * - 격리 옵션이 바뀌면 조합도 바뀐다(G §6.7 검증 조건).
  */
-export function sessionOptions(agent: Agent, isolation: IsolationLayer, kind: RunKind, noSubagents = false): string {
+export function sessionOptions(agent: Agent, isolation: IsolationLayer, kind: RunKind): string {
   const iso = isolation.flags(agent);
   const words = agent === 'Claude'
     ? [...CLAUDE_FIXED, ...iso, ...(kind === 'resume' ? ['--resume'] : [])]
     : ['exec', ...(kind === 'resume' ? ['resume'] : []), ...CODEX_FIXED, ...iso];
-  if (noSubagents) words.push(...(agent === 'Claude' ? ['--disallowedTools', 'Agent,Task'] : ['-c', 'features.multi_agent=false']));
   return words.join(' ');
 }
