@@ -137,9 +137,44 @@ commit status(커밋에 붙이는 검사 결과)도 게시하지 않는다.
 PR 병합도 호출하지 않는다.
 왜: 각 PR은 자기 H′에서 ①·②를 통과한 뒤 하나씩 병합해야 한다.
 
+## 입력 PR 표시(D1=C)
+
+`input-pr.ts`의 `InputPrChecker`는 owner가 올린 입력 PR에 `agentwbs/int`를 붙인다.
+입력 PR은 base가 main이고 바뀐 파일이 모두 `prototype/` 아래인 열린 PR이다.
+앱은 GitHub 설정과 로컬 clone이 있으면 1분마다 `run`을 부른다. 끄려면 앱 옵션 `inputPrCheck: false`를 준다.
+왜: main 보호 규칙은 이 표시 없이는 owner의 병합도 거부한다(Q-09, m8-45 B-3).
+
+1. 열린 PR 목록을 읽는다. 목록 조회가 실패하면 이번 주기에는 아무것도 쓰지 않는다.
+2. 아래 PR은 건너뛴다.
+   - `agent/` 브랜치(Task PR, 통합 대기열 소관)
+   - fork PR
+   - base가 main이 아닌 PR
+   - 이미 판정한 head
+3. main과 `refs/pull/<n>/head`를 가져와 SHA로 고정한다.
+   목록의 head와 다르면 다음 주기에 다시 본다.
+4. merge-base diff로 바뀐 경로를 구한다. 이름 변경은 끈다(`checkTask`와 같음).
+   하나라도 `prototype/` 밖이면 표시하지 않는다.
+5. 무료 검사를 한다. 유료 호출과 명령 실행은 없다.
+   - head의 `prototype/` 전체: 항목이 하나 이상(전체 삭제 금지), 경로 형식(`.git`은 대소문자 무시), 일반 파일만(symlink·submodule 금지)
+   - 바뀐 파일: 금지 파일 이름(`.env`·키 파일 등), 크기(파일당 20MB, 합계 100MB), Git LFS 포인터 형식, 높은 확신의 비밀 패턴
+     - LFS 포인터는 선언한 실물 크기로 한도를 본다.
+     - 비밀 패턴은 바이너리·큰 파일도 20MB 한도 안이면 모두 본다. NUL을 뺀 글도 본다(UTF-16 등).
+   - PR 중간 커밋이 새로 만든 `prototype/` blob: 비밀 패턴·파일 한도. merge 방식 병합이면 main 기록에 남기 때문이다.
+   - 입력 사본(`checkoutInput`)이 거부할 입력은 병합 전에 막는다.
+   - 한계: 비밀 패턴은 오탐을 피하려 좁게 잡았다(로그 마스킹 `security/redact.ts`보다 좁다). 병합 커밋이 직접 만든 내용은 head 트리로만 본다.
+6. 통과하면 `success`를 붙인다. 설명은 「입력 PR: prototype만 변경, Runner 무료 검사 통과」다.
+   실패하면 `failure`를 붙이고 설명에 이유를 적는다(140자).
+   설명은 클라이언트와 같은 순서(비밀값 가리기 → 자르기)로 만든다.
+   같은 SHA의 최신 `agentwbs/int`가 같은 상태·설명이면 쓰지 않는다(멱등). 같은 실행에서는 `main:head` 쌍으로 기억한다.
+   main이 앞으로 가면 같은 head도 다시 판정한다.
+7. 쓰기는 status 하나뿐이다.
+   - 순서: 클라이언트의 M4 관문(배포 키 검사) → 토큰 준비 → 서버 관문 → 전송.
+   - 서버 관문은 전송 바로 앞에서 부르는 `GET /api/runner/external-write`다. job 경로와 같은 `assertExternal`, 현재 host·boot 대조, 초기화 정리 대기 확인(`CLEANUP_PENDING`)을 한다.
+   - 어느 쪽이든 거부하면 쓰지 않는다.
+
 ## 검증
 
-`pnpm -C agent-runner test -- ci-int`를 실행한다.
+`pnpm -C agent-runner test -- ci-int ci-input-pr`를 실행한다.
 로컬 Git과 기존 fake GitHub HTTP 서버를 쓴다.
 실 GitHub 보호 실증과 실제 ①→QA→②→완료 연결은 이 시험에 포함하지 않는다.
 각각 M4-06·Q-09와 M7-06의 작업이다.

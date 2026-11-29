@@ -230,6 +230,9 @@ test('원본·계획에 없는 경로를 만들지 않았다', () => {
     'GET /api/runner/ci/jobs/:id',
     // Runner 수신 연결: design_apply의 payload에는 원본 파일·추출 명세가 없어 현재 임대에 묶어 읽는다(contracts §3.2).
     'GET /api/runner/design/jobs/:id',
+    // D1=C(owner 결정, 2026-11-29 m8-45 B-3): job 임대가 없는 입력 PR 표시(agentwbs/int)의 서버 관문(assertExternal + 현재 host·boot).
+    // 계획 문서(contracts §3.1)에 아직 없어 보고서(FIX-C-REPORT)에 반영 문구를 적었다.
+    'GET /api/runner/external-write',
     // M6 통합: M6-07 남은 연결 「브랜치 목록 API 없음」(coordinator 지시). 계획 문서(contracts §2.3 설계)에 아직 없어 보고서에 반영 문구를 적었다.
     'GET /api/projects/:projectId/design/refs'];
   const known = new Set([

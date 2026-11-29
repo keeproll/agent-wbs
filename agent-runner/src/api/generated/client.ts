@@ -1530,6 +1530,19 @@ export interface Operations {
       };
     };
   };
+  /** job 임대가 없는 Runner 외부 쓰기(입력 PR 표시) 직전의 서버 관문. 허용이면 204, 아니면 409 EXTERNAL_WRITE_BLOCKED */
+  checkExternalWrite: {
+    request: {
+      query: {
+        hostId: string;
+        bootId: string;
+      };
+      epoch: number;
+    };
+    responses: {
+      204: undefined;
+    };
+  };
   /** 현재 임대의 계약 반영 대상. 추출을 확인한 원본 커밋·파일·목표만 조회 */
   getDesignApplyJob: {
     request: {
@@ -2971,6 +2984,7 @@ export const OPERATIONS = {
   reportRepoCheck: { method: 'POST', path: '/api/runner/repo-checks/{id}/result', content: 'json', statuses: { 204: false } },
   reportBootstrapProgress: { method: 'POST', path: '/api/runner/bootstrap/{jobId}/progress', content: 'json', statuses: { 204: false } },
   getCiJob: { method: 'GET', path: '/api/runner/ci/jobs/{id}', content: 'none', statuses: { 200: true } },
+  checkExternalWrite: { method: 'GET', path: '/api/runner/external-write', content: 'none', statuses: { 204: false } },
   getDesignApplyJob: { method: 'GET', path: '/api/runner/design/jobs/{id}', content: 'none', statuses: { 200: true } },
   startCiRun: { method: 'POST', path: '/api/runner/ci/runs', content: 'json', statuses: { 201: true } },
   updateCiRun: { method: 'PATCH', path: '/api/runner/ci/runs/{id}', content: 'json', statuses: { 204: false } },

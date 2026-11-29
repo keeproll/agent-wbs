@@ -6,6 +6,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile, chmod, lstat, readlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +22,19 @@ let certs = '';
 let oldSecrets = '';
 // PIN 판 compose(login_pin)는 처음 설치 때 PIN 파일이 있어야 한다. 시험 기본 PIN(값은 시험 전용).
 let defaultPin = '';
+// 설치기 사전 점검은 웹 포트를 실제로 열어 본다. 고정 8443은 이 PC의 운영 서버와 부딪치므로 시험마다 빈 포트를 고른다.
+let webPort = 0;
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => { resolve(port); });
+    });
+  });
+}
 
 interface Run { code: number; out: string }
 
@@ -36,7 +50,7 @@ function sh(cmd: string, args: string[], env: Record<string, string>, input?: st
 
 function baseEnv(state: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
-    PATH: `${join(fixtures, 'fake-bin')}:/usr/local/bin:/usr/bin:/bin`,
+    PATH: `${join(fixtures, 'fake-bin')}:${join(fixtures, 'fake-curl')}:/usr/local/bin:/usr/bin:/bin`,
     HOME: join(root, 'home'),
     LANG: 'C.UTF-8',
     FAKE_STATE: state,
@@ -55,7 +69,7 @@ async function newState(name: string): Promise<string> {
 
 function install(state: string, prefix: string, args: string[] = [], extra: Record<string, string> = {}): Promise<Run> {
   const pin = args.some(a => a.startsWith('--login-pin-file=') || a === '--ask-login-pin') ? [] : [`--login-pin-file=${defaultPin}`];
-  return sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...pin, ...args], baseEnv(state, extra));
+  return sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--web-port=${String(webPort)}`, `--tls-from=${certs}`, `--import-secrets=${oldSecrets}`, ...pin, ...args], baseEnv(state, extra));
 }
 
 function awbs(state: string, prefix: string, args: string[], extra: Record<string, string> = {}, input?: string): Promise<Run> {
@@ -73,6 +87,8 @@ function makeCerts(out: string, env: Record<string, string> = {}): void {
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'awbs-W2-inst-'));
+  webPort = await freePort();
+  if (webPort === 8443 || webPort === 0) throw new Error(`빈 포트를 고르지 못함: ${String(webPort)}`);
   await mkdir(join(root, 'home'), { recursive: true });
   // 시험용 저장소: 지금 작업 트리의 설치기·deploy·계약·문서만 복사해 커밋한다(작업 트리가 더러워도 시험할 수 있게).
   repo = join(root, 'repo');
@@ -129,7 +145,7 @@ describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', (
     expect(env).toContain(`AWBS_IMAGE_TAG=${head}`);
     expect(env).toContain(`AWBS_PROD_HOME=${P}/etc`);
     expect(env).toContain(`AWBS_SECRET_GID=${myGid}`);
-    expect(env).toContain('AWBS_WEB_PORT=8443');
+    expect(env).toContain(`AWBS_WEB_PORT=${String(webPort)}`);
     // FIX-S 리뷰 2: 서버 Effort 상한도 설치 설정에 둔다(Runner와 같은 기본 high).
     expect(env).toMatch(/^AWBS_AGENT_MAX_EFFORT=high$/m);
     expect(await readlink(join(P, 'current'))).toBe(`releases/${head}`);
@@ -285,7 +301,7 @@ describe('T-16 설치기 안전장치', () => {
     await cp(join(oldSecrets, 'secrets/db-password'), join(partial, 'secrets/db-password'));
     await cp(join(oldSecrets, 'secrets/secret-key'), join(partial, 'secrets/secret-key'));
     const prefix = join(root, 'p16');
-    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
     expect(r.code).toBe(3);
     expect(r.out).toContain('가져올 비밀이 없습니다');
     expect(r.out).toContain('아무것도 바꾸지 않았습니다');
@@ -293,7 +309,7 @@ describe('T-16 설치기 안전장치', () => {
     expect(await readdir(join(partial, 'secrets'))).toHaveLength(2);
     // 형식이 틀린 비밀(값은 출력하지 않음)
     await writeFile(join(partial, 'secrets/db-app-password'), 'short\n');
-    const bad = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
+    const bad = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${prefix}`, `--tls-from=${certs}`, `--import-secrets=${partial}`], baseEnv(state));
     expect(bad.code).toBe(3);
     expect(bad.out).toContain('형식이 맞지 않습니다');
     expect(bad.out).not.toContain('short');
@@ -345,7 +361,7 @@ describe('T-16 설치기 안전장치', () => {
     await writeFile(composeFile, `${await readFile(composeFile, 'utf8')}\n# login_pin 시험 표식\n`);
     execFileSync('git', ['-C', repo2, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'pin compose']);
     const prefix = join(root, 'ppinneed');
-    const run2 = (extra: string[]) => sh('bash', [join(repo2, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', ...extra], baseEnv(state));
+    const run2 = (extra: string[]) => sh('bash', [join(repo2, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', ...extra], baseEnv(state));
     const no = await run2([]);
     expect(no.code).toBe(3);
     expect(no.out).toContain('--ask-login-pin');
@@ -374,7 +390,7 @@ describe('T-16 설치기 안전장치', () => {
     const bad = join(root, 'certs-badkey');
     makeCerts(bad, { BAD_KEY: 'api' });
     const prefix = join(root, 'pbadtls');
-    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${bad}`, '--new-secrets'], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${prefix}`, `--tls-from=${bad}`, '--new-secrets'], baseEnv(state));
     expect(r.code).toBe(3);
     expect(r.out).toContain('키 짝 불일치: api');
     expect(existsSync(prefix)).toBe(false);
@@ -382,7 +398,7 @@ describe('T-16 설치기 안전장치', () => {
 
   test('시험 모드는 실제 홈의 인증서·운영 비밀 기본 경로를 쓰지 않는다', async () => {
     const state = await newState('nodefault');
-    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${join(root, 'pnd')}`], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${join(root, 'pnd')}`], baseEnv(state));
     expect(r.code).toBe(2);
     expect(r.out).toContain('--tls-from');
   });
@@ -472,7 +488,7 @@ describe('T-19 만료 경고 · 갱신 거부(T-11 일부) · CA 교체 거부(T
     const prefix = join(root, `p-${name}`);
     const dir = join(root, `certs-${name}`);
     makeCerts(dir, certEnv);
-    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets', `--login-pin-file=${defaultPin}`], baseEnv(state));
+    const r = await sh('bash', [join(repo, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${prefix}`, `--tls-from=${dir}`, '--new-secrets', `--login-pin-file=${defaultPin}`], baseEnv(state));
     expect(r.code, r.out).toBe(0);
     return { state, prefix, dir };
   };
@@ -713,6 +729,8 @@ describe('리뷰 P1-3 업그레이드 적용 실패 뒤 재실행은 적용을 �
     expect(second.code).not.toBe(0);
     expect(second.out).toContain('적용');
     expect(second.out).toContain('health 확인 실패');
+    // health 확인은 가짜 curl로 시험 포트만 불렀다(실제 로컬 서비스·8443에 닿지 않음).
+    expect(await readFile(join(state, 'curl-calls'), 'utf8')).toContain(`https://127.0.0.1:${String(webPort)}/health/db`);
     expect(second.out).not.toContain('완료: 바뀐 것 0 개');
     expect(await reloads()).toBe(2);
     expect(existsSync(join(P, 'var/apply-pending'))).toBe(true);
@@ -720,7 +738,7 @@ describe('리뷰 P1-3 업그레이드 적용 실패 뒤 재실행은 적용을 �
     const okBin = join(root, 'curl-ok-bin');
     await mkdir(okBin, { recursive: true });
     await writeFile(join(okBin, 'curl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const okEnv = { PATH: `${okBin}:${join(fixtures, 'fake-bin')}:/usr/local/bin:/usr/bin:/bin` };
+    const okEnv = { PATH: `${okBin}:${join(fixtures, 'fake-bin')}:${join(fixtures, 'fake-curl')}:/usr/local/bin:/usr/bin:/bin` };
     const third = await install(state, prefix, ['--skip-backup'], okEnv);
     expect(third.code, third.out).toBe(0);
     expect(third.out).toContain('새 판 적용');
@@ -960,7 +978,7 @@ describe('2차 리뷰 P2 PIN 파일은 원래 바이트로 서버와 같은 규�
     const good = join(root, 'pinbytes-good');
     await writeFile(good, '480215\n', { mode: 0o600 });
     const prefix = join(root, 'p-pinbytes-pre');
-    const r = await sh('bash', [join(repo2, 'install.sh'), '--only=server', `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', `--login-pin-file=${good}`], baseEnv(state));
+    const r = await sh('bash', [join(repo2, 'install.sh'), '--only=server', `--web-port=${String(webPort)}`, `--prefix=${prefix}`, `--tls-from=${certs}`, '--new-secrets', `--login-pin-file=${good}`], baseEnv(state));
     expect(r.code, r.out).toBe(0);
     const pin = join(prefix, 'agent-wbs/etc/secrets/login-pin');
     expect((await awbs(state, prefix, ['preflight'])).code).toBe(0);
