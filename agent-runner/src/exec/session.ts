@@ -71,6 +71,7 @@ export interface ExecutionOptions {
 }
 interface Resume { cwd: string; agent: Agent; model: string; effort: string; sessionId: string }
 class ResourceUnavailableError extends Error {}
+export class CliReportError extends Error { override name = 'CliReportError'; }
 const subagentCreated = (event: CliEvent) => event.type === 'agent_call' || event.type === 'subagent' || event.type === 'subagent_unlinked' || (event.type === 'task' && (event.taskType === 'agent' || event.taskType === 'local_agent'));
 export type AttemptOutput = Awaited<ReturnType<typeof runProcess>> & {
   attemptId: string; cwd: string; headSha: string; notes?: string; ok: boolean; text: string;
@@ -241,7 +242,12 @@ export class Execution {
     const agent = job.payload.agent;
     const isolation = await this.#currentIsolation();
     const launch = buildLaunch(agent, this.#d.binaries[agent], { ...output.grade, cwd: output.cwd, prompt, resume: output.sessionId }, { env: this.#d.env, isolation });
-    const result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, { ...output.grade, options: sessionOptions(agent, isolation, 'resume') }, output.attemptId);
+    let result;
+    try { result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, { ...output.grade, options: sessionOptions(agent, isolation, 'resume') }, output.attemptId); }
+    catch (error) {
+      if (!(error instanceof CliReportError)) throw error;
+      return { ok: false, code: null, text: output.text };
+    }
     const decoder = new JsonlDecoder(), parse = createParser(agent);
     let ok = false, text = '', resultText: string | undefined;
     for (const record of [...decoder.push(Buffer.from(result.stdout)), ...decoder.end()]) for (const event of parse(record)) {
@@ -343,22 +349,29 @@ export class Execution {
   async #run(job: AttemptJob, options: AttemptOptions): Promise<AttemptOutput> {
     const epoch = this.#d.epoch();
     const gate = this.#d.updater?.tryClaim();
+    let output: AttemptOutput | undefined;
     try {
       if (this.#d.updater && !gate) throw new ResourceUnavailableError('CLI 업데이트 중에는 시도를 시작하지 않습니다.');
-      return await this.#execute(job, options);
+      output = await this.#execute(job, options);
+      return output;
     }
     catch (error) {
-      if (error instanceof ResourceUnavailableError) await this.#returnUnstarted(job,epoch);
+      if (error instanceof CliReportError) await this.#returnUnstarted(job,epoch,'cli_report');
+      else if (error instanceof ResourceUnavailableError) await this.#returnUnstarted(job,epoch);
       else await this.#finishUnstarted(job, epoch);
       throw error;
-    } finally { gate?.(); await this.#d.updater?.applyPending(); }
+    } finally {
+      gate?.();
+      // 완료한 호출의 결과·장부는 조합 보고 경고로 덮어쓰지 않는다.
+      await this.#d.updater?.applyPending().catch((error: unknown) => { if (!(error instanceof CliReportError) || !output) throw error; });
+    }
   }
 
-  async #returnUnstarted(job: AttemptJob, epoch: number): Promise<void> {
+  async #returnUnstarted(job: AttemptJob, epoch: number, reason: ApiRequest<'returnJob'>['body']['reason'] = 'resources'): Promise<void> {
     if (this.#d.epoch() !== epoch) return;
     const hold = (await this.#call('getExecutionHolds',{ epoch },AbortSignal.timeout(10_000))).body.holds.find(h => h.job === job.id && h.fence === job.fence && h.host_id === this.#d.identity.hostId && h.boot_id === this.#d.identity.bootId);
     if (!hold || hold.attempt !== null || hold.pgid !== null || hold.cgroup !== null || hold.closed_at !== null) return;
-    await this.#report('returnJob',{ epoch,params:{ id:job.id },body:{ fence:job.fence,...this.#d.identity,reason:'resources' } });
+    await this.#report('returnJob',{ epoch,params:{ id:job.id },body:{ fence:job.fence,...this.#d.identity,reason } });
     await this.#completeJob({ id:job.id,epoch,fence:job.fence });
   }
 

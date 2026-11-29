@@ -100,7 +100,7 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     return { leaseUntil: (await repo.renew(job.id)).toISOString() };
   });
   route('returnJob', async (repo, r) => {
-    const b = body<{ fence:number;hostId:string;bootId:string;reason:'resources' }>(r);
+    const b = body<{ fence:number;hostId:string;bootId:string;reason:'resources'|'cli_report' }>(r);
     const job = await checkedJob(repo,params(r).id,b.fence,principal(r));
     const h = await repo.hold(job.id), host = await repo.host();
     if (job.kind !== 'attempt' || job.state !== 'leased' || !h || h.lock_state !== 'held' || h.closed_at || h.fence !== b.fence || h.host_id !== b.hostId || h.boot_id !== b.bootId ||
@@ -110,7 +110,7 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     const returns = Math.min(job.resource_returns+1,4), waitSeconds = returns > 3 ? 300 : 2**(returns-1);
     await repo.client.query("update runner_jobs set state='queued',lease_owner=null,lease_until=null,attempts=attempts-1,resource_returns=$2,resource_retry_at=clock_timestamp()+make_interval(secs=>$3) where id=$1",[job.id,returns,waitSeconds]);
     await repo.event(job,'returned',null,{ reason:b.reason,returns,waitSeconds });
-    if (returns > 3) await repo.alert(job.project_id,`runner:resources:${job.id}`,'로컬 자원 부족으로 작업을 5분 보류합니다.',{ jobId:job.id,taskKey:job.payload.taskKey });
+    if (returns > 3) await repo.alert(job.project_id,`runner:resources:${job.id}`,b.reason === 'cli_report' ? 'CLI 실행 조합 보고 실패로 작업을 5분 보류합니다. Runner 준비 점검의 보고 경고를 확인하세요.' : '로컬 자원 부족으로 작업을 5분 보류합니다.',{ jobId:job.id,taskKey:job.payload.taskKey });
   },204);
   route('startJob', async (repo, r) => {
     const b = body<Parameters<typeof start>[2] & { fence: number }>(r);

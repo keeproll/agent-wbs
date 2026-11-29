@@ -897,6 +897,16 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect(claimedNext.statusCode).toBe(variant === 'verified' ? 200 : 204);
   });
 
+  test('조합 보고 실패 반환은 시도·실패 횟수 없이 같은 job을 대기열로 돌리고 이유를 기록한다', async () => {
+    const { job } = await claimed();
+    expect((await post(`jobs/${job.id}/return`, { fence: job.fence, hostId: 'host-a', bootId: 'boot-a', reason: 'cli_report' })).statusCode).toBe(204);
+    expect((await owner.query('select state,attempts from runner_jobs where id=$1', [job.id])).rows).toEqual([{ state: 'queued', attempts: 0 }]);
+    expect((await owner.query('select count(*)::int n from task_attempts')).rows).toEqual([{ n: 0 }]);
+    expect((await owner.query("select detail->>'reason' reason from runner_job_events where job=$1 and kind='returned'", [job.id])).rows).toEqual([{ reason: 'cli_report' }]);
+    await owner.query("update runner_jobs set resource_retry_at=clock_timestamp()-interval '1 second' where id=$1", [job.id]);
+    expect((await claim()).json().job).toMatchObject({ id: job.id, fence: job.fence + 1 });
+  });
+
   test('관측 미확인은 보유량을 줄이지 않고 새 시작을 막으며 정책과 상태는 계약 필드를 반환한다', async () => {
     const { job }=await claimed();
     const s=await start(job),attemptId=s.json().attemptId;

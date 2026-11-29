@@ -230,7 +230,10 @@ export class RunnerRepository {
     if (h.slot_state !== 'none') await this.client.query("update execution_holds set slots=$2,slot_state=case when $3='unconfirmed' then 'unconfirmed' else slot_state end where id=$1", [h.id,1+reserved,state]);
   }
   async observationConfig(agent: string) { return (await this.client.query<{ conditions: object }>("select report->'cli' as conditions from agent_models where agent=$1 and report->'cli' is not null limit 1", [agent])).rows[0]; }
-  async saveObservationConfig(agent: string, detail: object) { await this.client.query("update agent_models set report=jsonb_set(coalesce(report,'{}'),'{cli}',$2::jsonb) where agent=$1", [agent,JSON.stringify(detail)]); }
+  async saveObservationConfig(agent: string, detail: object) {
+    const saved = await this.client.query("update agent_models set report=jsonb_set(coalesce(report,'{}'),'{cli}',$2::jsonb) where agent=$1", [agent,JSON.stringify(detail)]);
+    if (!saved.rowCount) throw new PlatformError('UNAVAILABLE', { reason: 'cli_models_missing', agent });
+  }
   async saveInstalled(task: Task, attemptId: string, defs: { id: string; version: number; hash: string }[]) {
     for (const d of defs) await this.client.query("insert into attempt_subagents(project_id,attempt,subagent,designated,installed,version,def_hash) values($1,$2,$3,true,true,$4,$5)", [task.project_id,attemptId,d.id,d.version,d.hash]);
   }

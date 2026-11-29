@@ -26,13 +26,15 @@ test('조합 보고는 중복·동시 호출을 합치고 실패·epoch 변경 �
   const home = await mkdtemp(join(tmpdir(), 'cli-report-')); roots.push(home);
   const state = await State.open(home); states.push(state);
   const sent: unknown[] = [];
+  const warnings: string[] = [];
   let fail = false;
   const api = (async (_operation: string, request: { body: unknown }) => {
     sent.push(request.body);
-    if (fail) throw new Error('temporary');
+    const body = request.body as { cli?: unknown; items: { key: string }[] };
+    if (fail && (body.cli || body.items.some(item => item.key === 'codex'))) throw new Error('temporary');
     return { status: 204, headers: new Headers() };
   }) as unknown as ApiClient;
-  const app = new RunnerApp({ home, state, api, version: 'fake', env: {}, warn: () => undefined, hostSources: nodeHostSources(),
+  const app = new RunnerApp({ home, state, api, version: 'fake', env: {}, warn: message => warnings.push(message), hostSources: nodeHostSources(),
     cliRegistry: { latest: async () => '1.0.0', install: async () => undefined, probe: async () => undefined } });
   const body = { at: new Date().toISOString(), items: [], cli: [{ agent: 'Codex' as const, version: '0.172.0', model: 'gpt-6.2-sol', options: 'exec --json' }] };
   await Promise.all([app.reportReadiness(body), app.reportReadiness(body)]);
@@ -40,9 +42,18 @@ test('조합 보고는 중복·동시 호출을 합치고 실패·epoch 변경 �
   const changed = { ...body, cli: body.cli.map(c => ({ ...c, model: 'other' })) };
   fail = true;
   await expect(app.reportReadiness(changed)).rejects.toThrow('temporary');
+  expect(warnings).toEqual([expect.stringContaining('실행 조합 보고 실패')]);
+  expect(sent[2]).toMatchObject({ items: [expect.objectContaining({ key: 'reports', status: 'warn', detail: expect.stringContaining('temporary') })] });
   fail = false; await app.reportReadiness(changed);
-  expect(sent).toHaveLength(3);
+  expect(sent).toHaveLength(4);
+  expect(sent[3]).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ key: 'reports', status: 'ok' })]) });
   await state.update(draft => { draft.epoch++; });
   await app.reportReadiness(changed);
-  expect(sent).toHaveLength(4);
+  expect(sent).toHaveLength(5);
+  fail = true;
+  await expect(app.reportReadiness({ ...changed, items: [{ key: 'codex', status: 'ok', detail: 'same combination' }] })).rejects.toMatchObject({ name: 'CliReportError' });
+  fail = false;
+  await app.reportReadiness(changed);
+  expect(sent).toHaveLength(8);
+  expect(sent[7]).toMatchObject({ cli: changed.cli });
 });

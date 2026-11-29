@@ -31991,7 +31991,7 @@
     "/api/runner/jobs/{id}/return": {
       "post": {
         "operationId": "returnJob",
-        "summary": "시작 전 자원 부족 attempt job을 재대기열에 반환. 시도 없이 잠금·fence 유지",
+        "summary": "시작 전 자원 부족·실행 조합 보고 실패 attempt job을 재대기열에 반환. 시도 없이 잠금·fence 유지",
         "tags": [
           "runner"
         ],
@@ -32046,7 +32046,8 @@
                   },
                   "reason": {
                     "enum": [
-                      "resources"
+                      "resources",
+                      "cli_report"
                     ]
                   }
                 },
@@ -32057,7 +32058,7 @@
         },
         "responses": {
           "204": {
-            "description": "시작 전 자원 부족 attempt job을 재대기열에 반환. 시도 없이 잠금·fence 유지",
+            "description": "시작 전 자원 부족·실행 조합 보고 실패 attempt job을 재대기열에 반환. 시도 없이 잠금·fence 유지",
             "headers": {
               "Idempotency-Replayed": {
                 "schema": {

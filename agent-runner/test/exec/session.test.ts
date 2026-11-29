@@ -11,7 +11,7 @@ import { ApiError, ApiTransportError, createApiClient } from '../../src/api/clie
 import { Outbox } from '../../src/api/outbox.ts';
 import { Secret } from '../../src/security/secret.ts';
 import { State } from '../../src/state/state.ts';
-import { Execution } from '../../src/exec/session.ts';
+import { CliReportError, Execution } from '../../src/exec/session.ts';
 import { PaidCalls } from '../../src/exec/paid-calls.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import { ResourceReporter } from '../../src/resources/reporter.ts';
@@ -85,7 +85,7 @@ async function setup({ installBad = false, installGood = false, isolation = true
   const options: ExecutionOptions = { home, identity: { hostId: 'host', bootId: 'boot' }, api, outbox, epoch: () => state.snapshot.epoch, ready: () => true, env: { PATH: process.env.PATH }, binaries: { Codex: fake.path, Claude: cliAgent === 'Claude' ? fake.path : '/never-claude' }, prepare: async () => { await prepare?.(); return { cwd: home, headSha: 'a'.repeat(40) }; }, budget: () => 2, sessions, heavy, canStart: (agent, slots, local) => reporter.canStart(agent, slots, local), ...(isolation ? { isolation: { name: 'fake', flags: () => [], wrap: l => l } } : {}) };
   const exec = new Execution(options);
   if (recovered) await exec.recover();
-  return { home, exec, requests, fake, sessions, outbox, heavy, options, remote, state, api };
+  return { home, exec, requests, fake, sessions, outbox, heavy, options, remote, state, api, reserve };
 }
 
 test.each(['verified', 'partial', 'unverified', 'missing', 'agent', 'version', 'model', 'options', 'unknown'] as const)('운영 앱 조립: 실제 조합 보고·%s 등급 대조·슬롯 계산(verified 주입 없음)', async mismatch => {
@@ -128,12 +128,43 @@ test.each(['verified', 'partial', 'unverified', 'missing', 'agent', 'version', '
   }
 });
 
-test('실행 조합 보고 실패는 시도 생성·CLI 호출 전에 멈춘다', async () => {
+test('실행 조합 보고 실패는 유료 호출·시도 없이 같은 job을 재대기열로 돌려주고 재시도할 수 있다', async () => {
   const t = await setup();
-  t.options.verified = async () => { throw new Error('report failed'); };
+  t.reserve(job.id, job.fence);
+  const ledger = new PaidCalls(t.home, 30, 'high'); t.options.paidCalls = ledger;
+  t.options.verified = async () => { throw new CliReportError('report failed'); };
   await expect(t.exec.run(job)).rejects.toThrow('report failed');
   expect(t.requests.some(r => r.path.endsWith('/start'))).toBe(false);
+  expect(t.requests.some(r => r.path.endsWith('/finish'))).toBe(false);
+  expect(t.requests.find(r => r.path.endsWith('/return'))?.body).toMatchObject({ reason: 'cli_report', fence: job.fence });
   expect(t.fake.calls()).toEqual([]);
+  expect(await ledger.used()).toBe(0);
+  t.options.verified = () => true;
+  expect((await t.exec.run(job)).ok).toBe(true);
+  expect(await ledger.used()).toBe(1);
+});
+
+test('유료 호출 완료 뒤 updater의 조합 보고 실패는 결과와 정확한 장부를 보존한다', async () => {
+  const t = await setup();
+  const ledger = new PaidCalls(t.home, 30, 'high'); t.options.paidCalls = ledger;
+  t.options.updater = { tryClaim: () => () => undefined, applyPending: async () => { throw new CliReportError('report failed after paid call'); } };
+  let collected = false;
+  const result = await t.exec.run(job, { complete: async output => { expect(output.ok).toBe(true); collected = true; } });
+  expect(result.ok).toBe(true); expect(collected).toBe(true);
+  expect(t.fake.calls()).toHaveLength(1);
+  expect((await ledger.snapshot()).calls).toMatchObject([{ number: 1, result: 'succeeded', exitCode: 0 }]);
+  expect(t.requests.some(r => r.path.endsWith('/interrupt') || r.path.endsWith('/return'))).toBe(false);
+});
+
+test('수정 요청 전 조합 보고 실패는 추가 호출 없이 원래 출력과 장부를 보존한다', async () => {
+  const t = await setup({ lines: [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'item.completed', item: { type: 'agent_message', text: 'original result' } }, { type: 'turn.completed' }] });
+  const ledger = new PaidCalls(t.home, 30, 'high'); t.options.paidCalls = ledger;
+  const output = await t.exec.run(job);
+  expect(output.text).toBe('original result');
+  t.options.verified = async () => { throw new CliReportError('resume report failed'); };
+  expect(await t.exec.followUp(job, t.state.snapshot.epoch, output, 'repair')).toEqual({ ok: false, code: null, text: output.text });
+  expect(t.fake.calls()).toHaveLength(1);
+  expect((await ledger.snapshot()).calls).toMatchObject([{ number: 1, result: 'succeeded' }]);
 });
 
 test('버전 대조부터 실행 종료까지 업데이트를 막고 gate 반환 뒤 대기 업데이트를 적용한다', async () => {

@@ -93,6 +93,19 @@ describe('B-2 관측 등급 관리 명령(agent-wbs grades → auth grades)', ()
   });
 });
 
+test('보고 버전 unknown은 --current verified 등록을 거부하며 DB·이력에 쓰지 않는다', async () => {
+  const before = (await h.owner.query("select report from agent_models where agent='Codex'")).rows[0]?.report;
+  const history = (await h.owner.query('select count(*)::int n from task_history')).rows[0]?.n;
+  try {
+    expect((await h.runner('POST', '/api/runner/readiness', { at: new Date().toISOString(), items: [], cli: [{ agent: 'Codex', version: 'unknown', model: 'gpt-6.2-sol', options: CODEX_OPTIONS }] })).status).toBe(204);
+    const result = cli('set', '--current', 'Codex', '--grade', 'verified');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('unknown 조합은 verified로 등록할 수 없습니다');
+    expect((await h.owner.query("select count(*)::int n from cli_observation_grades where version='unknown'")).rows[0]?.n).toBe(0);
+    expect((await h.owner.query('select count(*)::int n from task_history')).rows[0]?.n).toBe(history);
+  } finally { await h.owner.query("update agent_models set report=$1 where agent='Codex'", [before]); }
+});
+
 describe('B-2 동시 최초 등록(FIX-S 리뷰 3)', () => {
   const run = (...args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
     const child = spawn(process.execPath, ['--conditions=awbs-source', new URL('../src/platform/auth-cli.ts', import.meta.url).pathname, 'grades', ...args],

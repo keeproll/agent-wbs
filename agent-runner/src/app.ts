@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { ApiClient } from './api/client.ts';
+import { ApiError, type ApiClient } from './api/client.ts';
 import type { Agent } from './api/generated/client.ts';
 import { Runner } from './api/runner.ts';
 import { authenticationFailed } from './api/outbox.ts';
@@ -31,7 +31,7 @@ import { collectModels } from './resources/models.ts';
 import { ResourceReporter, type SessionState } from './resources/reporter.ts';
 import { UsageTracker } from './resources/usage.ts';
 import type { State } from './state/state.ts';
-import { Execution, type ExecutionOptions } from './exec/session.ts';
+import { CliReportError, Execution, type ExecutionOptions } from './exec/session.ts';
 import { Launches } from './exec/launches.ts';
 import { CiJobs, type CiJobsOptions } from './ci/jobs.ts';
 import { InputPrChecker } from './ci/integration/input-pr.ts';
@@ -185,6 +185,7 @@ export class RunnerApp {
   readonly #cli = new Map<Agent, NonNullable<ReadinessReport['cli']>[number]>();
   #cliEpoch: number | undefined;
   #readinessTail: Promise<void> = Promise.resolve();
+  readonly #cliReportWarnings = new Map<Agent, string>();
 
   constructor(d: RunnerAppDeps) {
     if (d.attemptAuto && d.github) d = { ...d, ...attemptWiring({ home: d.home, agentRoot: d.agentRoot ?? null,
@@ -473,14 +474,27 @@ export class RunnerApp {
 
   async #sendReadiness(body: ReadinessReport): Promise<void> {
     if (this.#cliEpoch !== this.#d.state.snapshot.epoch) { this.#cli.clear(); this.#cliEpoch = this.#d.state.snapshot.epoch; }
-    const cli = body.cli?.filter(c => !isDeepStrictEqual(this.#cli.get(c.agent), c));
+    const cli = body.cli?.filter(c => this.#cliReportWarnings.has(c.agent) || !isDeepStrictEqual(this.#cli.get(c.agent), c));
     if (body.items.length === 0 && !cli?.length) return;
     const paid = await this.#paidItem();
     const report = { ...body, items: [...body.items.filter(item => item.key !== 'paid_calls'), paid] };
     delete report.cli;
     if (cli?.length) report.cli = cli;
-    await this.reporter.reportReadiness(withRejectionWarnings(report, this.runner.outbox.readinessWarnings));
-    for (const c of cli ?? []) this.#cli.set(c.agent, c);
+    try {
+      const retained = [...this.#cliReportWarnings].filter(([agent]) => !cli?.some(c => c.agent === agent)).map(([, warning]) => warning);
+      await this.reporter.reportReadiness(withRejectionWarnings(report, [...this.runner.outbox.readinessWarnings, ...retained]));
+    } catch (error) {
+      if (!body.cli?.length || authenticationFailed(error)) throw error;
+      const reason = error instanceof ApiError && error.error?.details?.reason === 'cli_models_missing'
+        ? '모델 보고가 없어 실행 조합을 저장하지 못했습니다. 모델 보고 뒤 다시 시도하세요.' : `실행 조합 보고 실패: ${message(error)}`;
+      const affected = cli?.length ? cli : body.cli;
+      const detail = `${affected.map(c => c.agent).join('·')} ${reason} — 새 유료 호출 없이 재시도합니다.`;
+      for (const c of affected) this.#cliReportWarnings.set(c.agent, detail);
+      this.#d.warn(detail);
+      await this.reporter.reportReadiness(withRejectionWarnings({ at: body.at, items: [] }, [...this.runner.outbox.readinessWarnings, ...this.#cliReportWarnings.values()])).catch((failure: unknown) => { if (authenticationFailed(failure)) throw failure; });
+      throw new CliReportError(detail, { cause: error });
+    }
+    for (const c of cli ?? []) { this.#cli.set(c.agent, c); this.#cliReportWarnings.delete(c.agent); }
   }
 
   #profiles() {
