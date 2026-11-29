@@ -70,7 +70,7 @@ export interface ExecutionOptions {
 }
 interface Resume { cwd: string; agent: Agent; model: string; effort: string; sessionId: string }
 class ResourceUnavailableError extends Error {}
-const subagentCreated = (event: CliEvent) => event.type === 'agent_call' || event.type === 'subagent' || event.type === 'subagent_unlinked' || (event.type === 'task' && event.taskType === 'agent');
+const subagentCreated = (event: CliEvent) => event.type === 'agent_call' || event.type === 'subagent' || event.type === 'subagent_unlinked' || (event.type === 'task' && (event.taskType === 'agent' || event.taskType === 'local_agent'));
 export type AttemptOutput = Awaited<ReturnType<typeof runProcess>> & {
   attemptId: string; cwd: string; headSha: string; notes?: string; ok: boolean; text: string;
   /** 이 실행의 CLI 세션 ID(Claude session_id, Codex thread_id). 형식 수정 요청(`followUp`)이 같은 세션을 잇는다. */

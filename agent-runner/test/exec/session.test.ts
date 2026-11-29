@@ -632,17 +632,17 @@ test('Planning이 금지된 생성을 내고 즉시 정상 종료해도 성공 �
   expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 1, calls: [{ result: 'cancelled' }] });
 });
 
-test('Claude task_started만 있고 Agent 도구 이벤트가 빠져도 하위 Agent 실행을 중단한다', async () => {
+test.each(['agent', 'local_agent', 'local_bash'])('Claude task_started(%s)만 있으면 하위 Agent만 중단하고 Bash는 계속한다', async taskType => {
   const t = await setup({ cliAgent: 'Claude', lines: [
     { type: 'system', subtype: 'init', session_id: 'session-1' },
-    { type: 'system', subtype: 'task_started', task_id: 'child', task_type: 'agent', tool_use_id: 'missing' },
+    { type: 'system', subtype: 'task_started', task_id: 'child', task_type: taskType, tool_use_id: 'missing' },
     { type: 'result', subtype: 'success', is_error: false, result: '완료' },
   ] });
   const result = await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
-  expect(result.ok).toBe(false);
-  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+  expect(result.ok).toBe(taskType === 'local_bash');
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(taskType !== 'local_bash');
   const planning = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Claude', { cwd: t.home, model: 'fake-claude', effort: 'high', prompt: 'fake' });
-  expect(planning.code).not.toBe(0);
+  expect(planning.code === 0).toBe(taskType === 'local_bash');
 });
 
 test('시도 준비 실패·시작 전 취소는 유료 호출을 차감하지 않는다', async () => {
