@@ -138,15 +138,16 @@ export async function putWorkflow(client: PoolClient, body: WorkflowPut) {
 
 /* ───────────── 모델 ───────────── */
 
-interface AgentModelRow { id: string; agent: Agent; model_id: string; allowed: boolean; is_new: boolean; report: { label?: string; efforts?: string[] | null } | null; updated_at: string }
+interface AgentModelRow { id: string; agent: Agent; model_id: string; allowed: boolean; is_new: boolean; report: { label?: string; efforts?: string[] | null; available?: boolean } | null; updated_at: string }
 
 async function modelRows(client: PoolClient, lock = false): Promise<AgentModelRow[]> {
   return (await client.query<AgentModelRow>(`select id,agent,model_id,allowed,is_new,report,${iso('updated_at')} as updated_at from agent_models order by id${lock ? ' for update' : ''}`)).rows;
 }
 
-const toModel = (row: AgentModelRow): ModelRow => ({
+const toModel = (row: AgentModelRow): ModelRow & { available: boolean } => ({
   agent: row.agent, modelId: row.model_id, label: typeof row.report?.label === 'string' ? row.report.label : row.model_id,
   allowed: row.allowed, isNew: row.is_new, efforts: Array.isArray(row.report?.efforts) ? row.report.efforts : null,
+  available: row.report?.available !== false,
 });
 
 function modelsView(app: AppRow, rows: readonly AgentModelRow[]) {
@@ -159,6 +160,7 @@ function modelsView(app: AppRow, rows: readonly AgentModelRow[]) {
     models: models
       .map((m) => ({
         agent: m.agent, id: m.modelId, label: m.label, rank: ranks.get(modelKey(m.agent, m.modelId)) ?? 0, allowed: m.allowed, isNew: m.isNew,
+        available: m.available,
         efforts: m.efforts === null ? null : m.efforts.map((key) => ({ key, level: effortLevel(m.agent, m.modelId, key) })),
       }))
       .sort((a, b) => a.agent.localeCompare(b.agent) || b.rank - a.rank),

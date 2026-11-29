@@ -221,7 +221,7 @@ function ExecPolicyCard() {
                               </span>
                             )}
                           </span>
-                          <span className="gc"><span className={st.c}>{st.l}</span></span>
+                          <span className="gc"><span className={st.c}>{st.l}</span>{m.reported?.available === false && <span className="sc sc-warn">목록에서 사라짐</span>}</span>
                           {/* 원본 m.used(P L6764): 허용 모델만 「사용 중 Task n건」(완료·취소 제외, 서버 집계) */}
                           <span className="gc muted">{allowed && usage.query.data ? `사용 중 Task ${String(usage.query.data.models.find((u) => String(u.agent) === agent && u.modelId === m.id)?.taskKeys.length ?? 0)}건` : '—'}</span>
                           <span className="gc">

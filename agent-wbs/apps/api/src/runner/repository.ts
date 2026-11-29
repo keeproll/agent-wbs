@@ -214,14 +214,18 @@ export class RunnerRepository {
   }
   async saveModels(agent: Agent, models: { id: string; label: string; efforts: string[] | null }[]) {
     const added: string[] = [];
-    const settings = (await this.appSettings()).model_settings as unknown as ModelSettings;
+    // 새 모델 추가와 팀장의 순서 저장이 같은 설정 행을 잠가 서로 덮어쓰지 않게 한다.
+    const settings = required((await this.client.query<{ model_settings: ModelSettings }>('select model_settings from app_settings where singleton for update')).rows[0]).model_settings;
     let order = [...settings.rankOrder[agent]];
     for (const model of models) order = placeModel(order,model.id,agent,settings.codexFamilyOrder);
     const ranks = modelRanks(order);
+    // 목록에서 빠져도 팀장이 정한 허용·순서를 지우지 않는다. 다시 보고되면 그대로 쓴다.
+    await this.client.query(`update agent_models set report=coalesce(report,'{}')||'{"available":false}'::jsonb
+      where agent=$1 and not(model_id=any($2::text[])) and report->'available' is distinct from 'false'::jsonb`, [agent, models.map(m => m.id)]);
     for (const model of models) {
       const exists = (await this.client.query('select 1 from agent_models where agent=$1 and model_id=$2', [agent, model.id])).rowCount;
       await this.client.query(`insert into agent_models(agent,model_id,rank,report) values($1,$2,$3,$4)
-        on conflict(agent,model_id) do update set rank=excluded.rank,report=agent_models.report||excluded.report`, [agent,model.id,ranks.get(model.id),model]);
+        on conflict(agent,model_id) do update set rank=excluded.rank,report=coalesce(agent_models.report,'{}')||excluded.report`, [agent,model.id,ranks.get(model.id),{ ...model, available: true }]);
       if (!exists) added.push(model.id);
     }
     if (JSON.stringify(order) !== JSON.stringify(settings.rankOrder[agent])) {

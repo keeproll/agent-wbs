@@ -515,6 +515,8 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - models 보고에는 **`rank`를 싣지 않는다**. 보내면 400 VALIDATION_FAILED다(owner 2026-11-26 아이템 8).
     - 모델 순서는 서버가 가진 설정값(`rankOrder`, §2.1)이다. Runner는 무엇이 있는지만 알린다.
     - 설정에 없는 새 모델은 「미허용」으로 등록하고, 서버가 순서 안에 자리를 정해 넣는다(data-model §6.2).
+    - 기존 모델의 허용·순서는 재보고나 설정 유지 초기화로 바꾸지 않는다. 마지막 목록에서 빠진 모델은 설정 조회의 `available=false`로 표시하며, 다시 보고되면 true로 바꾼다. `allowed`와 `isNew`는 팀장 설정을 유지한다.
+    - 이 허용 목록은 Task의 개발·검증 등급에 적용한다. Planning 자신의 실행 모델은 허용 목록과 별개로 owner가 Runner 환경 변수 `AWBS_PLANNING_CODEX_MODEL`·`AWBS_PLANNING_CLAUDE_MODEL`로 정한다.
     - Claude CLI는 모델 목록을 알려 주지 않는다. 그래서 Runner는 `GET /runner/policy`의 `claudeModels`를 보고 대상으로 쓴다.
     - 왜: 순서를 Runner마다 따로 정하면 등급 상향(rank가 큰 모델로 올림)이 PC마다 달라진다. 순서는 판정의 재료이므로 서버 한 곳에 둔다.
 - GET `/runner/tasks/:taskKey/run-grade?role=`

@@ -28,7 +28,7 @@ describe('Runner 모델 보고: rank는 서버 설정값', () => {
 describe('모델 설정: 순서·Codex 계열 순서·Claude 목록', () => {
   const read = {
     updatedAt: null,
-    models: [{ agent: 'Claude', id: 'claude-opus-5-5', label: 'claude-opus-5-5', rank: 3, allowed: true, isNew: false, efforts: null }],
+    models: [{ agent: 'Claude', id: 'claude-opus-5-5', label: 'claude-opus-5-5', rank: 3, allowed: true, isNew: false, available: true, efforts: null }],
     rankOrder: DEFAULT_MODEL_SETTINGS.rankOrder,
     codexFamilyOrder: DEFAULT_MODEL_SETTINGS.codexFamilyOrder,
     claudeModels: DEFAULT_MODEL_SETTINGS.claudeModels,

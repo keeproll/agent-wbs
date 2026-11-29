@@ -544,7 +544,7 @@ job 하나에 열린 보유 행 하나를 둔다. 닫힌 행은 과거 이력으
   - agent, remain_pct(0~100), reset_at, tokens_used
   - 근거: §6.2
 - `agent_models` / `agent_efforts`
-  - `agent_models`: 보고값, rank, allowed(신규=false), is_new
+  - `agent_models`: 보고값, rank, allowed(신규=false), is_new. `report.available`은 마지막 Runner 목록 포함 여부다. 빠진 모델도 행·허용·순서를 보존하고, 재등장하면 포함 여부만 복구한다. 옛 보고에 이 값이 없으면 포함된 것으로 본다.
     - rank는 Runner 보고값이 아니다. 서버가 `app_settings.model_settings`의 순서(`rankOrder`)에서 계산해 넣는다(owner 2026-11-26 아이템 8, §6.2).
     - 순서 설정이 바뀌면 rank도 다시 계산한다.
   - `agent_efforts`: **CLI×모델별** 값→공통 1~5 명시 매핑(owner Q-06 승인표, ultra·미확인은 미매핑=사용 안 함)
@@ -958,6 +958,7 @@ claim은 Runner가 「이 일을 제가 하겠습니다」 하고 job을 예약�
    - payload의 정확한 필드와 공용 고정 예시는 contracts §3.2 「정리 명령 `reset-cleanup`의 payload」에 있다.
    - 왜: 프로젝트 데이터를 지운 뒤에는 어떤 PR·브랜치를 시스템이 만들었는지 다시 알 수 없다.
 3. 프로젝트 데이터 삭제. `keepSettings=false`면 설정·환경·Runner 가동 기록·메일/Telegram 설정도 삭제. **GitHub 연결은 항상 유지**(§4.2 L258), 전송 이력은 항상 삭제.
+   - `keepSettings=true`면 `agent_models`의 허용·신규 여부와 `app_settings.model_settings`의 사용자 순서도 보존한다. 정리 완료·새 epoch 세션·모델 재보고는 이를 초기화하지 않는다.
    - GitHub 연결과 함께 `external_write_authority`의 generation·차단 상태도 항상 유지한다(§2.5).
    - `keepSettings=false`여도 빈 설정으로 두지 않는다. 사용자 설정을 지우고 승인된 `system` 기본값을 같은 트랜잭션에서 다시 넣는다(§6).
      - `agent_efforts`와 검토를 마친 하위 Agent 정의는 보존하고, demo 하위 Agent 정의만 지운다.
