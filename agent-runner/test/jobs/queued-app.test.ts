@@ -154,6 +154,10 @@ test('기본 조회 작업은 자동 분석이 꺼져 있고 예산이 0이어�
   expect(app.execution.isolation).toBeUndefined();
   expect(logs.some(line => line.includes('유료 호출 한도 0: AI 실행 꺼짐'))).toBe(true);
   expect(server.calls.filter(call => call.operation === 'reportReadiness').some(call => JSON.stringify(call.body).includes('유료 호출 한도 0: AI 실행 꺼짐'))).toBe(true);
+  const readiness = JSON.stringify(server.calls.filter(call => call.operation === 'reportReadiness'));
+  expect(readiness).toContain('Claude 하위 Agent 꺼짐');
+  expect(readiness).toContain('Codex 하위 Agent 꺼짐');
+  expect(readiness).toContain('유효 상한은 0');
   expect(server.calls.filter(call => call.operation === 'claimJob').every(call => (call.body.kinds as string[]).every(kind => ['repo_check', 'github_check'].includes(kind)))).toBe(true);
 });
 

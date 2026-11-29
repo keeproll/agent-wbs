@@ -223,11 +223,22 @@ describe('하위 Agent /api/settings/subagents', () => {
     await h.owner.query("insert into task_subagents(project_id,task,role,subagent_id,basis) values($1,$2,'dev',$3,'BE 구현')", [f.project, f.tasks['TASK-0002'], a]);
   });
 
-  test('조회: 사용 켜짐(기본)과 정의 목록(도구는 · 로 이음)', async () => {
+  test('조회: 사용 꺼짐(기본)과 정의 목록(도구는 · 로 이음)', async () => {
     const res = await h.lead('GET', '/api/settings/subagents');
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body.enabled).toBe(true);
+    expect(res.body.enabled).toBe(false);
     expect(res.body.defs.find((d: { id: string }) => d.id === a)).toMatchObject({ version: 1, agent: 'Claude', role: '구현', tools: 'Read · Write', allowed: true, ref: null });
+  });
+
+  test('owner가 명시적으로 켜고 끈 값을 저장하며 기본값으로 켜지 않는다', async () => {
+    const current = (await h.lead('GET', '/api/settings/subagents')).body;
+    const on = await h.lead('PUT', '/api/settings/subagents', { updatedAt: current.updatedAt, enabled: true, allowed: [] });
+    expect(on.status, JSON.stringify(on.body)).toBe(200);
+    expect(on.body.enabled).toBe(true);
+    expect((await h.lead('GET', '/api/settings/subagents')).body.enabled).toBe(true);
+    const off = await h.lead('PUT', '/api/settings/subagents', { updatedAt: on.body.updatedAt, enabled: false, allowed: [] });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    expect(off.body.enabled).toBe(false);
   });
 
   test('정의 허용 해제 → 그 정의를 지정한 진행 전·중 Task를 Planning이 다시 판단, 사용 끄기 저장', async () => {

@@ -11,6 +11,7 @@ import { CliUpdater, cliBinary, type CliRegistry } from './cli-update/manager.ts
 import { cliAwareRun, cliEnvironment } from './cli-update/registry.ts';
 import { AGENT_USER, agentIsolationConfig, agentLoginRun, selectIsolation } from './cli/dedicated-user.ts';
 import type { IsolationLayer } from './cli/isolation.ts';
+import { SUBAGENT_BLOCK_REASON } from './cli/args.ts';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { repositoryIdFor } from './git/identity.ts';
@@ -431,10 +432,10 @@ export class RunnerApp {
 
   async #paidItem(): Promise<ReadinessReport['items'][number]> {
     let detail: string, status: 'ok' | 'warn' = 'warn';
-    try { const state = await this.paidCalls.snapshot(); detail = paidCallDetail(state); if (state.used < state.limit) status = 'ok'; }
+    try { const state = await this.paidCalls.snapshot(); detail = `${paidCallDetail(state)}\n${Object.values(SUBAGENT_BLOCK_REASON).join('\n')}\n개발·검증 하위 Agent 설정 예산은 기본 0, 현재 두 CLI의 유효 상한은 0이며 생성이 관측되면 실행 그룹을 중단합니다.`; if (state.used < state.limit) status = 'ok'; }
     catch { detail = '유료 호출 장부 확인 불가: AI 실행 꺼짐. 원본 장부를 보존하고 확인하세요.'; }
     if (detail !== this.#paidMessage) { this.#d.info?.(detail); this.#paidMessage = detail; }
-    return { key: 'paid_calls', status, detail, fix: status === 'warn' ? 'M8 검증은 owner가 AWBS_CALL_LIMIT=30·최대 high를 정합니다. 한도 0·소진 시 시도와 Planning을 받지 않습니다. 내장 하위 Agent는 owner 정책을 따르며 부모 호출 1회에 포함됩니다.' : '' };
+    return { key: 'paid_calls', status, detail, fix: 'M8 검증은 owner가 AWBS_CALL_LIMIT=30·최대 high를 정합니다. 하위 Agent 사용은 기본 꺼짐이며 owner가 켜도 CLI의 정의·모델·Effort 강제 경계를 검증하기 전에는 열리지 않습니다.' };
   }
 
   async reportPaidCalls(): Promise<void> {

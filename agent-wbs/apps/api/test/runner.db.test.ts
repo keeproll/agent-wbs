@@ -72,6 +72,7 @@ describe('runner 실제 PostgreSQL 검증', () => {
     csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
   });
   beforeEach(async () => {
+    await owner.query('update app_settings set workflow=null where singleton');
     await owner.query("insert into github_settings(mode,status,scopes) values('gh','ok',$1) on conflict(singleton) do nothing", [{ contents: 'verified', pulls: 'verified', statuses: 'verified', metadata: 'verified' }]);
     // 초기화 서비스 대신 전용 DB의 시험 자료만 비운다. 불변 기록 트리거도 이 시험 연결에서만 우회한다.
     await owner.query("set session_replication_role=replica");
@@ -945,6 +946,7 @@ describe('runner 실제 PostgreSQL 검증', () => {
   });
 
   test('할당한 하위 Agent 설치와 hash가 일치해야 start하고 설치 목록을 보존한다', async () => {
+    await owner.query("update app_settings set workflow=coalesce(workflow,'{}'::jsonb) || '{\"subagentsEnabled\":true}'::jsonb where singleton");
     const { t,job }=await claimed();
     const def=(await owner.query("insert into subagent_defs(def_key,version,agent,role,tools,sandbox,text,hash,allowed) values('시험 도우미',1,'Codex','dev','{}','read-only','시험 지침',$1,true) returning id",['b'.repeat(64)])).rows[0] as { id:string };
     await owner.query("insert into task_subagents(project_id,task,role,subagent_id,basis) values($1,$2,'dev',$3,'시험')",[project,t.id,def.id]);
@@ -962,6 +964,9 @@ describe('runner 실제 PostgreSQL 검증', () => {
     const get = () => app.inject({ url: `/api/runner/tasks/${t.key}/subagents?role=dev`, headers: headers() });
     const previous = (await owner.query('select workflow from app_settings where singleton')).rows[0] as { workflow: object };
     try {
+      expect((await get()).json()).toEqual({ enabled: false, items: [] });
+      await owner.query("update app_settings set workflow='{}'::jsonb where singleton");
+      expect((await get()).json()).toEqual({ enabled: false, items: [] });
       await owner.query("update app_settings set workflow=coalesce(workflow, '{}'::jsonb) || '{\"subagentsEnabled\":true}'::jsonb where singleton");
       expect((await get()).json()).toMatchObject({ enabled: true, items: [{ id: def.id }] });
       await owner.query('update subagent_defs set allowed=false where id=$1', [def.id]);
@@ -1228,6 +1233,7 @@ describe('runner 실제 PostgreSQL 검증', () => {
   const usage = (attemptId: string, body: object, auth = bearer) =>
     app.inject({ method: 'POST', url: `/api/runner/attempts/${attemptId}/subagent-usage`, headers: { ...headers(), authorization: `Bearer ${auth}` }, payload: body });
   async function designatedStart(keys: { key: string; version: number }[]) {
+    await owner.query("update app_settings set workflow=coalesce(workflow,'{}'::jsonb) || '{\"subagentsEnabled\":true}'::jsonb where singleton");
     const { t, job } = await claimed();
     const defs: { id: string; key: string; version: number; hash: string }[] = [];
     for (const k of keys) {

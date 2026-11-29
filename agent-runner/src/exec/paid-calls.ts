@@ -66,6 +66,6 @@ export class PaidCalls {
 export function paidCallDetail(state: Awaited<ReturnType<PaidCalls['snapshot']>>): string {
   const remaining = Math.max(0, state.limit - state.used);
   const status = state.limit === 0 ? '유료 호출 한도 0: AI 실행 꺼짐' : remaining === 0 ? '유료 호출 한도 도달: AI 실행 꺼짐' : 'AI 실행 예산 있음';
-  return [`${status} · ${state.used}/${state.limit}회 사용 · 남은 ${remaining}회 · 최대 ${state.maxEffort} · 내장 하위 Agent는 부모 호출에 포함(owner 정책 적용)`,
+  return [`${status} · ${state.used}/${state.limit}회 사용 · 남은 ${remaining}회 · 최대 ${state.maxEffort} · 하위 Agent 꺼짐(안전 경계 미검증, 유효 상한 0)`,
     ...state.calls.map(call => `#${call.number} ${call.at} job=${call.job.id} ${call.agent} ${call.model} ${call.effort} 결과=${call.result}${call.exitCode !== undefined ? ` 종료=${String(call.exitCode)}` : ''}`)].join('\n');
 }

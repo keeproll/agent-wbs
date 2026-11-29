@@ -144,7 +144,7 @@ test('start→process 순서를 지키고 예산을 지시문에 넣으며 같�
   const first = await t.exec.run(job);
   expect(first.observation.state).toBe('ok');
   expect(first.reserved).toBe(3);
-  expect(t.fake.calls()[0]?.stdin).toContain('동시 하위 Agent 예산: 2');
+  expect(t.fake.calls()[0]?.stdin).toContain('동시 하위 Agent 예산: 0 (설정 예산 2');
   expect(t.requests.findIndex(r => r.path.endsWith('/start'))).toBeLessThan(t.requests.findIndex(r => r.path.endsWith('/process')));
   expect(t.sessions).toHaveLength(0);
   expect((await t.exec.launches.list()).every(r => r.completedAt)).toBe(true);
@@ -556,10 +556,9 @@ test('시도 유료 호출은 실행 직전 차감하고 장부·실제 CLI 횟�
   expect(await t.options.paidCalls.used()).toBe(1);
 });
 
-test.each((['Codex', 'Claude'] as const).flatMap(agent => [false, true].map(enabled => ({ agent, enabled }))))('유료 장부가 있어도 $agent 허용 정의($enabled)에 따라 내장 하위 Agent를 켜고 부모 호출 한 번만 차감한다', async ({ agent, enabled }) => {
+test.each((['Codex', 'Claude'] as const).flatMap(agent => [false, true].map(enabled => ({ agent, enabled }))))('owner 설정 $enabled·$agent 지정 정의가 있어도 안전 경계 검증 전에는 하위 Agent를 차단한다', async ({ agent, enabled }) => {
   const lines = agent === 'Claude' ? [{ type: 'result', subtype: 'success', is_error: false, result: '완료' }] : [
     { type: 'thread.started', thread_id: 'thread-1' },
-    ...(enabled ? [{ type: 'item.completed', item: { type: 'collab_tool_call', tool: 'spawn_agent', sender_thread_id: 'thread-1', receiver_thread_ids: ['child-1'], status: 'completed' } }] : []),
     { type: 'turn.completed' },
   ];
   const t = await setup({ installGood: enabled, cliAgent: agent, lines });
@@ -567,7 +566,11 @@ test.each((['Codex', 'Claude'] as const).flatMap(agent => [false, true].map(enab
   const result = await t.exec.run({ ...job, payload: { ...job.payload, agent } });
   expect(result.ok).toBe(true);
   expect(t.fake.calls()).toHaveLength(1);
-  expect(t.fake.calls()[0]?.argv.includes(agent === 'Codex' ? 'features.multi_agent=false' : 'Agent,Task')).toBe(!enabled);
+  expect(t.fake.calls()[0]?.argv.includes(agent === 'Codex' ? 'features.multi_agent=false' : 'Agent,Task')).toBe(true);
+  if (agent === 'Codex') {
+    expect(t.fake.calls()[0]?.argv).toContain('features.multi_agent_v2=false');
+    expect(t.fake.calls()[0]?.argv).toContain('agents.enabled=false');
+  }
   expect(await t.options.paidCalls.used()).toBe(1);
   expect(t.requests.find(r => r.path.endsWith('/start'))?.body.installedSubagents).toHaveLength(enabled ? 1 : 0);
 });
@@ -576,7 +579,7 @@ test('Planning 명령도 가린 실행 기록과 호출 메타데이터를 남�
   const secret = 'known-secret-value-123456';
   const t = await setup({ lines: [
     { type: 'thread.started', thread_id: 'thread-1' },
-    { type: 'item.completed', item: { type: 'agent_message', text: `token=${secret}` } },
+    { type: 'item.completed', item: { type: 'agent_message', text: `맨 값 ${secret} 끝` } },
     { type: 'turn.failed', error: { message: '실패' } },
   ] });
   t.options.env.AWBS_TOKEN = secret;
@@ -591,6 +594,55 @@ test('Planning 명령도 가린 실행 기록과 호출 메타데이터를 남�
   expect(saved).toContain('turn.failed');
   expect(saved).toContain('[REDACTED]');
   expect(saved).not.toContain(secret);
+});
+
+test.each(['Codex', 'Claude'] as const)('%s: 예산을 설정해도 현재 유효 상한 0을 넘는 생성이 보이면 그룹을 중단하고 성공하지 않는다', async agent => {
+  const lines = agent === 'Codex' ? [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'item.completed', item: { type: 'collab_tool_call', tool: 'spawn_agent', sender_thread_id: 'thread-1', receiver_thread_ids: ['child-1'], status: 'completed' } },
+  ] : [
+    { type: 'system', subtype: 'init', session_id: 'session-1' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Agent', input: { subagent_type: 'rogue', model: 'unapproved', effort: 'max', prompt: '금지' } }] } },
+  ];
+  const t = await setup({ cliAgent: agent, installGood: true, lines, hang: true });
+  t.options.budget = () => 1;
+  t.options.paidCalls = new PaidCalls(t.home, 2);
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent } });
+  expect(result.ok).toBe(false);
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+  expect(t.sessions).toEqual([]);
+  expect(t.remote.size).toBe(0);
+  expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 1, calls: [{ result: 'cancelled' }] });
+  const planning = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, agent, { cwd: t.home, model: 'gpt-6.2-sol', effort: 'high', prompt: 'fake' });
+  expect(planning.code).not.toBe(0);
+  expect(t.remote.get('analysis')?.slot_state).toBe('none');
+  expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 2, calls: [{ result: 'cancelled' }, { result: 'cancelled' }] });
+});
+
+test('Planning이 금지된 생성을 내고 즉시 정상 종료해도 성공 코드로 돌려주지 않는다', async () => {
+  const t = await setup({ lines: [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'item.completed', item: { type: 'collab_tool_call', tool: 'spawn_agent', sender_thread_id: 'thread-1', receiver_thread_ids: ['child-1'], status: 'completed' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: '{"summary":"금지","items":[]}' } },
+    { type: 'turn.completed' },
+  ] });
+  t.options.paidCalls = new PaidCalls(t.home, 1);
+  const result = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Codex', { cwd: t.home, model: 'gpt-6.2-sol', effort: 'high', prompt: 'fake' });
+  expect(result.code).not.toBe(0);
+  expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 1, calls: [{ result: 'cancelled' }] });
+});
+
+test('Claude task_started만 있고 Agent 도구 이벤트가 빠져도 하위 Agent 실행을 중단한다', async () => {
+  const t = await setup({ cliAgent: 'Claude', lines: [
+    { type: 'system', subtype: 'init', session_id: 'session-1' },
+    { type: 'system', subtype: 'task_started', task_id: 'child', task_type: 'agent', tool_use_id: 'missing' },
+    { type: 'result', subtype: 'success', is_error: false, result: '완료' },
+  ] });
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  expect(result.ok).toBe(false);
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+  const planning = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Claude', { cwd: t.home, model: 'fake-claude', effort: 'high', prompt: 'fake' });
+  expect(planning.code).not.toBe(0);
 });
 
 test('시도 준비 실패·시작 전 취소는 유료 호출을 차감하지 않는다', async () => {

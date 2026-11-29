@@ -70,6 +70,7 @@ export interface ExecutionOptions {
 }
 interface Resume { cwd: string; agent: Agent; model: string; effort: string; sessionId: string }
 class ResourceUnavailableError extends Error {}
+const subagentCreated = (event: CliEvent) => event.type === 'agent_call' || event.type === 'subagent' || event.type === 'subagent_unlinked' || (event.type === 'task' && event.taskType === 'agent');
 export type AttemptOutput = Awaited<ReturnType<typeof runProcess>> & {
   attemptId: string; cwd: string; headSha: string; notes?: string; ok: boolean; text: string;
   /** 이 실행의 CLI 세션 ID(Claude session_id, Codex thread_id). 형식 수정 요청(`followUp`)이 같은 세션을 잇는다. */
@@ -213,7 +214,7 @@ export class Execution {
   /** Planning도 시도와 같은 격리·슬롯·launch·임대·유료 호출 경계를 쓴다. */
   async agent(job: LaunchJob, agent: Agent, spec: RunSpec, signal?: AbortSignal) {
     const isolation = await this.#currentIsolation();
-    const launch = buildLaunch(agent, this.#d.binaries[agent], { ...spec, noSubagents: true }, { env: this.#d.env, isolation });
+    const launch = buildLaunch(agent, this.#d.binaries[agent], spec, { env: this.#d.env, isolation });
     const task = this.#command(job, agent, launch, signal, false, true, spec);
     this.#tasks.add(task);
     try { return await task; } finally { this.#tasks.delete(task); }
@@ -238,7 +239,7 @@ export class Execution {
     if (!output.sessionId) throw new Error('이어 갈 CLI 세션 ID가 없어 형식 수정 요청을 보낼 수 없습니다.');
     const agent = job.payload.agent;
     const isolation = await this.#currentIsolation();
-    const launch = buildLaunch(agent, this.#d.binaries[agent], { ...output.grade, cwd: output.cwd, prompt, resume: output.sessionId, noSubagents: true }, { env: this.#d.env, isolation });
+    const launch = buildLaunch(agent, this.#d.binaries[agent], { ...output.grade, cwd: output.cwd, prompt, resume: output.sessionId }, { env: this.#d.env, isolation });
     const result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, output.grade, output.attemptId);
     const decoder = new JsonlDecoder(), parse = createParser(agent);
     let ok = false, text = '', resultText: string | undefined;
@@ -292,8 +293,13 @@ export class Execution {
         if (kept.length) { logs[stream].push(kept); sizes[stream] += kept.length; }
       };
       if (paid) transcript = await openTranscript(d.home, transcriptId ?? `planning:${job.id}:${job.fence}:${randomUUID()}`, this.#secrets());
+      const decoder = new JsonlDecoder(), parse = createParser(agent);
+      const guardSubagents = (records: ReturnType<JsonlDecoder['end']>) => {
+        if (paid && records.flatMap(parse).some(subagentCreated)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
+      };
       const result = await runProcess({ launches: this.launches, job, launch: wrapped, signal: stopped,
-        stdout: async bytes => { capture('stdout', bytes); await transcript?.write(bytes); },
+        stdout: async bytes => { capture('stdout', bytes); await transcript?.write(bytes); if (paid) guardSubagents(decoder.push(bytes)); },
+        stdoutEnd: () => { if (paid) guardSubagents(decoder.end()); },
         stderr: async bytes => { capture('stderr', bytes); await transcript?.write(bytes, 'stderr'); }, register: async record => {
         launchId = record.launchId;
         await transcript?.write(Buffer.from(`${JSON.stringify({ type: 'runner_call', job, agent, ...paid, question: /^Planning 질문: (\w+)/.exec(launch.stdin)?.[1], at: new Date().toISOString(), launchId })}\n`));
@@ -304,7 +310,7 @@ export class Execution {
       } });
       proof = result.proof;
       if (paidCall !== undefined) { await d.paidCalls?.finish(paidCall, stopped.aborted ? 'cancelled' : result.code === 0 ? 'succeeded' : 'failed', result.code); paidFinished = true; }
-      return { ...result, stdout: Buffer.concat(logs.stdout).toString('utf8'), stderr: Buffer.concat(logs.stderr).toString('utf8') };
+      return { ...result, code: stopped.aborted ? 125 : result.code, stdout: Buffer.concat(logs.stdout).toString('utf8'), stderr: Buffer.concat(logs.stderr).toString('utf8') };
     } finally {
       try {
         // 종료 기록이 실패하면 시작 시 저장한 unknown과 원래 실행 오류를 보존한다.
@@ -395,10 +401,9 @@ export class Execution {
       }
       const resume = previous && previous.cwd === work.cwd && previous.agent === job.payload.agent && previous.model === grade.model && previous.effort === grade.effort ? previous.sessionId : undefined;
       const definitions = (await this.#call('getTaskSubagents', { epoch, params: { taskKey: job.payload.taskKey }, query: { role } }, signal)).body;
-      const prompt = `${JSON.stringify(job.payload.instructions)}\n\n동시 하위 Agent 예산: ${budget}\n지정 하위 Agent: ${definitions.enabled ? definitions.items.map(i => i.key).join(', ') : '없음'}\n모델: ${grade.model}, Effort: ${grade.effort}\n입력 버전: ${job.payload.inputVersion}\n${options.prompt ?? ''}${work.notes ? `\n${work.notes}` : ''}`;
+      const prompt = `${JSON.stringify(job.payload.instructions)}\n\n동시 하위 Agent 예산: 0 (설정 예산 ${budget}, CLI 안전 경계 검증 전 사용 금지)\n지정 하위 Agent: ${definitions.enabled ? definitions.items.map(i => i.key).join(', ') : '없음'}\n모델: ${grade.model}, Effort: ${grade.effort}\n입력 버전: ${job.payload.inputVersion}\n${options.prompt ?? ''}${work.notes ? `\n${work.notes}` : ''}`;
       const isolation = await this.#currentIsolation();
-      const noSubagents = !definitions.enabled || definitions.items.length === 0;
-      const launch = buildLaunch(job.payload.agent, d.binaries[job.payload.agent], { ...grade, cwd: work.cwd, prompt, ...(resume && { resume }), noSubagents }, { env: d.env, isolation });
+      const launch = buildLaunch(job.payload.agent, d.binaries[job.payload.agent], { ...grade, cwd: work.cwd, prompt, ...(resume && { resume }) }, { env: d.env, isolation });
       const installedSubagents = await installSubagents(work.cwd, job.payload.agent, definitions, grade, this.agentFiles);
       signal.throwIfAborted();
       this.#assertStart(job.payload.agent, slots, reservation);
@@ -416,11 +421,13 @@ export class Execution {
       d.sessions.push(session);
       this.#reservations.delete(reservation);
       const active = session;
-      const verified = d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new', noSubagents)) ?? false;
+      const verified = d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new')) ?? false;
       const apply = (records: ReturnType<JsonlDecoder['end']>) => {
         for (const record of records) for (const event of parse(record)) {
           observer.apply(event);
           usage.apply(event);
+          // 현재 두 CLI의 유효 상한은 0이다. 관측 불가 생성도 성공으로 넘기지 않고 그룹 전체를 중단한다.
+          if (subagentCreated(event)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
           if (event.type === 'result') { ok = event.ok; resultEvent = event; }
           if (event.type === 'session') sessionId = event.sessionId;
           if (event.type === 'message') text = event.text;
