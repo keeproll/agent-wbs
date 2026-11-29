@@ -33,6 +33,7 @@ import type { State } from './state/state.ts';
 import { Execution, type ExecutionOptions } from './exec/session.ts';
 import { Launches } from './exec/launches.ts';
 import { CiJobs, type CiJobsOptions } from './ci/jobs.ts';
+import { InputPrChecker } from './ci/integration/input-pr.ts';
 import { AttemptFlow, type AttemptFlowOptions } from './jobs/attempt-flow.ts';
 import { bindTaskCheck, type TaskCheckSources } from './jobs/task-check.ts';
 import { bindCollect, type CollectSources } from './jobs/collect.ts';
@@ -101,6 +102,13 @@ export interface RunnerAppDeps {
    * - 격리 계층이 없으면(전용 계정 미설치·점검 실패) CI job을 받지 않는다.
    */
   ciAuto?: boolean;
+  /**
+   * 입력 PR 표시(D1=C): `prototype/`만 바꾼 owner PR에 무료 검사 뒤 `agentwbs/int`를 붙인다. GitHub 설정과 로컬 clone이 있으면 기본으로 켠다.
+   * false면 끈다(시험). 유료 호출·명령 실행이 없고, 쓰기는 status뿐이며 서버 관문(checkExternalWrite)을 지난다.
+   */
+  inputPrCheck?: boolean;
+  /** 입력 PR 확인 주기(시험용 덮어쓰기). 기본 1분. */
+  inputPrIntervalMs?: number;
   attemptAuto?: boolean;
   planningAuto?: boolean;
   agentCallLimit?: number;
@@ -128,6 +136,7 @@ export interface RunnerAppDeps {
 
 /** 서버 정책을 받기 전 입력 확인 기본 주기(5분, 서버 정책 inputCheckMinutes의 기본값과 같음). */
 export const INPUT_INTERVAL_MS = 5 * 60_000;
+export const INPUT_PR_INTERVAL_MS = 60_000;
 
 /**
  * Runner 구성 요소를 하나로 잇는다(main.ts의 조립 근거).
@@ -155,6 +164,7 @@ export class RunnerApp {
   #repo: Promise<GitRepository> | undefined;
   #paidMessage: string | undefined;
   #ci:CiJobs|undefined;
+  #inputPr: InputPrChecker | undefined;
   /** CI 처리기. 시험 주입이면 생성 때, 실제 실행기(ciAuto)면 로컬 clone이 생긴 뒤 만든다. */
   get ci():CiJobs|undefined { return this.#ci; }
   #identity: { hostId: string; bootId: string } | undefined;
@@ -394,6 +404,31 @@ export class RunnerApp {
   }
 
   /**
+   * 입력 PR 검사기를 준비한다(D1=C). GitHub 설정의 로컬 clone이 아직 없으면 undefined(다음 주기에 다시 본다).
+   * 관문: status 전송 바로 앞에서 서버 `checkExternalWrite`(assertExternal + 현재 host·boot 대조)를 부른다. 그다음 클라이언트의 M4 관문.
+   * 서버와 동기화하기 전(epoch 미확정)·식별자를 읽기 전에는 쓰지 않는다.
+   */
+  async #ensureInputPr(signal?: AbortSignal): Promise<InputPrChecker | undefined> {
+    if (this.#inputPr || this.#d.inputPrCheck === false || !this.github) return this.#inputPr;
+    const repo = this.#d.github?.repo;
+    if (!repo) return undefined;
+    if (!this.#d.repository) {
+      const repositoryId = repositoryIdFor(`https://github.com/${repo.owner}/${repo.repo}`);
+      if (!await lstat(join(this.#d.home, 'repos', repositoryId)).then(() => true, () => false)) return undefined;
+    }
+    const git = await this.openRepository();
+    const d = this.#d;
+    this.#inputPr = new InputPrChecker({ github: this.github.client, repo: git, warn: d.warn, ...(signal && { signal }),
+      guard: async () => {
+        signal?.throwIfAborted();
+        if (!this.runner.ready || !this.#identity) throw new Error('서버와 동기화하기 전에는 입력 PR 표시를 쓰지 않습니다.');
+        await d.api('checkExternalWrite', { epoch: d.state.snapshot.epoch, query: { ...this.#identity } });
+        signal?.throwIfAborted();
+      } });
+    return this.#inputPr;
+  }
+
+  /**
    * Agent 실행 격리 계층을 고른다(Q-08). 준비 점검 뒤와 실행 직전마다 부른다.
    * - 전용 계정(`agentRoot`)이 없으면 지금 계층을 그대로 둔다. 기본은 실행 거부다.
    * - 있으면 `selectIsolation`(래퍼 check + 사용자 scope 시험)을 돌려, 통과하면 「전용 계정 + 사용자 scope」, 아니면 거부로 바꾼다.
@@ -603,6 +638,17 @@ export class RunnerApp {
         await this.#d.jobs.release([outcome.result.branch]).catch((error: unknown) => { this.#d.warn(`병합 뒤 작업 폴더 정리 실패: ${message(error)}`); });
       }
     },{ intervalMs:1000,onError:onError('통합·CI 재실행') }));
+    // 입력 PR 표시(D1=C): 열린 PR 중 prototype/만 바꾼 owner PR에 무료 검사 결과를 agentwbs/int로 붙인다.
+    // 같은 실패(연결 끊김·관문 거부)는 매분 다시 경고하지 않는다. WBS 인증 실패는 그대로 올려 앱을 멈춘다.
+    let inputPrError: string | undefined;
+    if (this.github && this.#d.inputPrCheck !== false) this.#timers.push(scheduleDaily(async () => {
+      if (!this.runner.ready) return;
+      try { await (await this.#ensureInputPr(signal))?.run(); inputPrError = undefined; }
+      catch (error) {
+        if (authenticationFailed(error) || signal?.aborted) throw error;
+        if (message(error) !== inputPrError) { inputPrError = message(error); this.#d.warn(`입력 PR 표시: ${inputPrError}`); }
+      }
+    }, { intervalMs: this.#d.inputPrIntervalMs ?? INPUT_PR_INTERVAL_MS, onError: onError('입력 PR 표시') }));
     // 끝난 Task(done·취소)의 작업 폴더 정리: 서버 정책의 closedBranches 전체를 주기마다 다시 본다(병합 뒤 정리와 같은 함수).
     // 왜 「이미 정리함」을 기억하지 않나(방어 점검 P3-2): 취소와 준비(prepare)가 엇갈리면, 정리한 뒤에 폴더가 생길 수 있다.
     //   매번 생성 기록을 한 번 읽어 목록 브랜치의 폴더만 지우므로 가볍다. 없는 폴더는 바로 넘어간다.
