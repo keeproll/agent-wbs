@@ -22,10 +22,10 @@ export const MODELS: ResponseOf<'getModelSettings'> = {
   codexFamilyOrder: ['mini', 'base'],
   claudeModels: ['claude-sonnet-4-6', 'claude-opus-4-7'],
   models: [
-    { agent: 'Claude', id: 'claude-opus-4-7', label: 'Opus 4.7', rank: 2, allowed: true, isNew: false, efforts: effort(['low', 'medium', 'high', 'xhigh', 'max']) },
-    { agent: 'Claude', id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', rank: 1, allowed: false, isNew: true, efforts: effort(['low', 'medium', 'high', 'xhigh', 'max']) },
-    { agent: 'Codex', id: 'gpt-5.5', label: 'GPT-5.5', rank: 2, allowed: true, isNew: false, efforts: effort(['low', 'medium', 'high', 'xhigh']) },
-    { agent: 'Codex', id: 'gpt-5.4-mini', label: 'GPT-5.4 mini', rank: 1, allowed: true, isNew: false, efforts: effort(['low', 'medium', 'high', 'xhigh']) },
+    { agent: 'Claude', id: 'claude-opus-4-7', label: 'Opus 4.7', rank: 2, allowed: true, isNew: false, available: true, efforts: effort(['low', 'medium', 'high', 'xhigh', 'max']) },
+    { agent: 'Claude', id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', rank: 1, allowed: false, isNew: true, available: true, efforts: effort(['low', 'medium', 'high', 'xhigh', 'max']) },
+    { agent: 'Codex', id: 'gpt-5.5', label: 'GPT-5.5', rank: 2, allowed: true, isNew: false, available: true, efforts: effort(['low', 'medium', 'high', 'xhigh']) },
+    { agent: 'Codex', id: 'gpt-5.4-mini', label: 'GPT-5.4 mini', rank: 1, allowed: true, isNew: false, available: true, efforts: effort(['low', 'medium', 'high', 'xhigh']) },
   ],
 };
 export const SUBAGENTS: ResponseOf<'getSubagentSettings'> = {

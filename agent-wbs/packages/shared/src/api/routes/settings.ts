@@ -116,6 +116,7 @@ const settings = [
           rank: Type.Integer(),
           allowed: Type.Boolean(),
           isNew: Type.Boolean(),
+          available: Type.Boolean({ description: '마지막 Runner 모델 목록에 포함됐는지. 목록에서 빠져도 허용·순서는 보존한다.' }),
           // 지원 값 미확인이면 null. 공통 단계가 없으면(ultra 등) level이 null
           efforts: Nullable(
             List(Type.Object({ key: Type.String(), level: Nullable(Type.Integer({ minimum: 1, maximum: 5 })) })),

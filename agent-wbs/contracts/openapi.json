@@ -16721,6 +16721,7 @@
                           "rank",
                           "allowed",
                           "isNew",
+                          "available",
                           "efforts"
                         ],
                         "properties": {
@@ -16741,6 +16742,10 @@
                           },
                           "isNew": {
                             "type": "boolean"
+                          },
+                          "available": {
+                            "type": "boolean",
+                            "description": "마지막 Runner 모델 목록에 포함됐는지. 목록에서 빠져도 허용·순서는 보존한다."
                           },
                           "efforts": {
                             "anyOf": [
@@ -17013,6 +17018,7 @@
                           "rank",
                           "allowed",
                           "isNew",
+                          "available",
                           "efforts"
                         ],
                         "properties": {
@@ -17033,6 +17039,10 @@
                           },
                           "isNew": {
                             "type": "boolean"
+                          },
+                          "available": {
+                            "type": "boolean",
+                            "description": "마지막 Runner 모델 목록에 포함됐는지. 목록에서 빠져도 허용·순서는 보존한다."
                           },
                           "efforts": {
                             "anyOf": [

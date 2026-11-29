@@ -3,7 +3,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { fakeApi, json } from './support/fake-api.ts';
-import { settingsApi } from './support/settings-fixtures.ts';
+import { MODELS, settingsApi } from './support/settings-fixtures.ts';
 
 test('UAT-POLICY-01 b: 기본 담당=검증 Agent 경고, 새 Task에만 적용 안내, Workflow 단계', async ({ page }) => {
   const s = settingsApi(await fakeApi(page));
@@ -49,6 +49,20 @@ test('UAT-POLICY-01 a: 마지막 허용 모델 해제는 거부하고, 허용 �
     rankOrder: { Claude: ['claude-opus-4-7', 'claude-sonnet-4-6'], Codex: ['gpt-5.4-mini', 'gpt-5.5'] },
     models: expect.arrayContaining([{ agent: 'Claude', id: 'claude-sonnet-4-6', allowed: true }]) as unknown,
   });
+});
+
+test('목록에서 사라진 모델도 허용·순위를 그대로 표시한다', async ({ page }) => {
+  const api = await fakeApi(page);
+  settingsApi(api);
+  api.on('GET /api/settings/models', route => json(route, 200, { ...MODELS,
+    models: MODELS.models.map(m => ({ ...m, available: m.id !== 'claude-opus-4-7' })),
+  }));
+  await page.goto('/settings/agent');
+  const row = page.getByRole('region', { name: 'Claude 모델 표' }).locator('.gtr').filter({ hasText: 'Opus 4.7' });
+  await expect(row.getByText('목록에서 사라짐', { exact: true })).toBeVisible();
+  await expect(row.getByText('허용', { exact: true })).toBeVisible();
+  await expect(row.locator('.gc.mono')).toContainText('순위 2');
+  await expect(row.getByRole('button', { name: '허용 해제', exact: true })).toBeVisible();
 });
 
 test('UAT-POLICY-01: 실행 정책 기본값(낮춤 기준 20%)과 변경 저장, 반복 재작업 알림의 Task 링크', async ({ page }) => {
