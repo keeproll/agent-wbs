@@ -488,6 +488,9 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - concurrency는 세션별 `{attemptId,observed,reserved,state}`★ 포함.
   - host에 `bootId`★(해제 증거 대조).
   - readiness에 `cli[{agent,version,model,options}]`★ — 관측 등급은 서버가 조합으로 판정.
+    - Runner는 실행 직전 실제 CLI 버전(무료 `--version`)·선택된 모델·`sessionOptions`를 보고한다. 새 실행/재개와 Planning 읽기 전용 옵션은 별도 조합이다. Effort·지시문·세션 ID·인증 정보는 옵션 문자열에 넣지 않는다.
+    - 같은 조합은 재보고하지 않는다. 변경·Runner 재시작·epoch 변경 때 다시 보고하고, 보고 실패는 성공으로 캐시하지 않는다. 모델 등록을 먼저 보고해 첫 준비 점검의 조합도 저장할 수 있게 한다.
+    - 해당 Agent의 모델 행이 없으면 조합 보고는 503 `UNAVAILABLE`, `details.reason='cli_models_missing'`으로 거부한다. Runner는 경고 로그·준비 점검 `reports`에 이유를 남기고, 모델 보고 후 같은 조합을 다시 저장할 수 있다.
   - models는 `models[{id,label,efforts}]`로 **모델별** CLI 값(낮은 순, 미확인 null)을 보고하고 P의 Agent 단위 `efforts`는 쓰지 않음(owner Q-06)
   - models 보고에는 **`rank`를 싣지 않는다**. 보내면 400 VALIDATION_FAILED다(owner 2026-11-26 아이템 8).
     - 모델 순서는 서버가 가진 설정값(`rankOrder`, §2.1)이다. Runner는 무엇이 있는지만 알린다.
@@ -658,8 +661,11 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
     - Runner는 이력 재작성으로 입력 보고를 멈춘 뒤 이 값이 바뀌었을 때만 다시 관측한다. epoch가 바뀌면(초기화) 이전 보고 상태를 모두 버린다.
   - `claudeModels`: Runner가 보고할 Claude 모델 목록(설정값, §2.1).
   - `cliGrades[{agent,version,model,options,grade}]`: 서버에 등록된 CLI 조합별 관측 등급이다. `grade`는 `verified`·`partial`·`unverified`다.
+    - 관리 명령은 `--current` 및 직접 키 모두 버전 `unknown`의 `verified` 등록을 거부한다. CLI 버전 확인·조합 보고를 먼저 완료해야 한다.
     - Runner 준비 점검 `obs`는 실행할 조합(CLI·버전·모델·옵션)이 여기에 `verified`로 있는지 대조한다(G§6.7-8).
     - 없거나 다르면 `obs`는 warn이다. 실행은 계속하고 보수 계산(1 + 하위 Agent 예산)을 쓴다. 구버전으로 내리라고 안내하지 않는다(Q-12).
+    - Execution도 실제 네 키가 모두 `verified`와 일치하는지 대조한다. 정상 관측은 `1 + 관측 수`, 미검증·일부 관측·버전 확인 불가는 기존 보수 계산이다. 최초 claim/실행 준비 예약은 관측 전이므로 `1 + 예산`을 유지한다. 줄어든 실행 중 보유는 다음 claim의 여유에 반영된다.
+    - 서버 동시 실행 대조는 Runner가 보고한 보유보다 작게 줄이지 않는다. Agent별 최신 보고가 다른 동시 실행의 조합일 수 있으므로 모델을 바꿔 끼워 검증 등급을 인정하지 않는다.
     - 왜: 「검증된 버전인가」를 Runner가 확인하려면 서버가 가진 등록 목록을 알아야 한다. 판정 근거는 서버에 있으므로 서버가 내려 준다.
   - ★ `closedBranches?[]`(collect-prepare, 2026-11-28): 끝난 Task(`done`·`cancelled`)의 브랜치 중 그 Task에 열린 실행 보유가 없는 것이다. 최근 것부터 최대 500개.
     - 브랜치는 시도 기록과, 시도가 생기기 전에 Runner가 받은 attempt job 둘 다에서 모은다(취소는 시작 전 Task만 되는데, 작업 폴더는 start 전에 준비되기 때문이다).
@@ -675,7 +681,7 @@ GET  /api/runner/commands                → {currentEpoch, commands:[{id,kind:"
 POST /api/runner/commands/:id/result {status, items:[{name,ok,detail}], holds[]} → 204
 POST /api/runner/jobs/claim {kinds[],capacity} → 200 {job:{id,kind,payload,leaseUntil,fence}} | 204
 POST /api/runner/jobs/:id/renew {fence}  → {leaseUntil}         409 LEASE_LOST
-POST /api/runner/jobs/:id/return {fence,hostId,bootId,reason:'resources'} → 204
+POST /api/runner/jobs/:id/return {fence,hostId,bootId,reason:'resources'|'cli_report'} → 204
 POST /api/runner/jobs/:id/start {fence,hostId,bootId,headSha?,installedSubagents[]} → {attemptId?}
 POST /api/runner/jobs/:id/process {fence,processGroup,cgroup}      → 프로세스 생성 직후 기록: slot_state reserved→active
 POST /api/runner/jobs/:id/slots/release {fence,hostId,proof,at}      → 물리 슬롯만 반환, 논리 잠금 유지
@@ -908,6 +914,7 @@ Planning Agent(계획을 세우는 Agent)가 결과를 보고하는 API다.
    - ① 명령도 그룹·cgroup을 등록하고 무거운 작업 슬롯을 쓴다.
    - 슬롯을 다시 못 잡으면 잠금을 유지한 채 대기하고 사유를 표시한다.
    - claim 직후 로컬 자원이 부족하면 짧게 기다린다. 계속 부족하면 `POST /api/runner/jobs/:id/return`으로 같은 job을 서버 대기열에 돌려준다.
+   - 유료 호출 전 실행 조합 보고 실패도 `reason='cli_report'`로 반환한다. 시도·유료 호출·실패 횟수를 만들지 않고 같은 job을 재시도한다. 보고 실패는 로그·준비 점검에 남긴다. 이미 끝난 유료 호출 뒤 updater의 조합 보고 실패는 완료 결과와 장부를 덮어쓰지 않는다. 수정 요청 전 보고 실패는 추가 호출 없이 원래 출력을 유지하고 수정 요청을 실행하지 못했음을 반환한다.
    - 반환은 `start` 전이고 프로세스를 만들지 않은 `attempt` job(dev·qa·rework·reverify)의 예약에만 허용한다. `fence`, `hostId`, `bootId`, `reason: 'resources'`를 보낸다.
    - 서버는 시도를 만들지 않는다. 임대 횟수(`attempts`)는 claim 전 값으로 되돌린다. 자동 재시도와 자동 재작업 횟수에도 세지 않는다.
    - 물리 슬롯은 `no_process`로 반환한다. Task·충돌 묶음의 논리 잠금과 현재 fence(낡은 Runner의 보고를 막는 번호표)는 유지한다.

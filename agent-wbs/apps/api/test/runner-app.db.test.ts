@@ -11,6 +11,7 @@ import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { chromium, type Browser } from 'playwright-core';
 import { buildApp, TEST_PIN } from './pin-fixture.ts';
 import { installRunner } from '../src/runner/routes.ts';
+import { gradesCommand } from '../src/platform/grades-cli.ts';
 import { installProjectRunner } from '../src/project/runner-routes.ts';
 import { registerRunnerMessageRoutes } from '../src/messages/routes.ts';
 import { issueRunnerToken } from '../src/platform/credentials.ts';
@@ -95,6 +96,29 @@ test('화면: 저장소 접근 확인 → 연결 확인 → 등록 → 초기 �
   let runner = createRunner(0);
   running = runner.run(stop.signal); void running.catch(() => undefined);
   await expect.poll(async () => (await owner.query("select status from github_settings where singleton")).rows[0]?.status, { timeout: 15_000 }).toBe('ok');
+  stop.abort(); await running; await runner.runner.stop('manual');
+  // 모델 보고 실패 상황: 조합을 조용히 버리지 않고 로그·준비 점검에 알린 뒤 같은 조합을 다시 저장한다.
+  const fixture = await owner.connect();
+  try {
+    await fixture.query('begin');
+    await fixture.query('set local session_replication_role=replica');
+    await fixture.query("delete from agent_models where agent='Codex'");
+    await fixture.query('commit');
+  } catch (error) { await fixture.query('rollback'); throw error; }
+  finally { fixture.release(); }
+  const combo = { at: new Date().toISOString(), items: [], cli: [{ agent: 'Codex' as const, version: '26.13.0', model: 'gpt-6.2-sol', options: 'exec --json' }] };
+  await expect(runner.reportReadiness(combo)).rejects.toThrow('모델 보고가 없어');
+  const missingModelWarning = warnings.find(message => message.includes('모델 보고가 없어'));
+  expect(missingModelWarning).toContain('모델 보고가 없어');
+  expect((await owner.query("select status,detail from runner_readiness where key='reports'")).rows).toMatchObject([{ status: 'warn', detail: expect.stringContaining('모델 보고가 없어') }]);
+  await expect(gradesCommand(pool, ['set', '--current', 'Codex', '--grade', 'verified'], () => undefined)).rejects.toThrow('실행 조합이 없습니다');
+  await runner.reportModels();
+  await runner.reportReadiness(combo);
+  expect((await owner.query("select report->'cli'->>'version' version from agent_models where agent='Codex'")).rows).toEqual([{ version: '26.13.0' }]);
+  expect((await owner.query("select status from runner_readiness where key='reports'")).rows).toEqual([{ status: 'ok' }]);
+  stop = new AbortController(); runner = createRunner(0);
+  running = runner.run(stop.signal); void running.catch(() => undefined);
+  await expect.poll(() => runner.runner.ready && runner.reporter.caps !== null, { timeout: 15_000 }).toBe(true);
   await owner.query("update external_write_authority set host_id=$1,state='granted' where singleton", [runner.identity.hostId]);
   const webRoot = resolve(import.meta.dirname, '../../web');
   web = await createViteServer({ root: webRoot, configFile: join(webRoot, 'vite.config.ts'), server: { host: '127.0.0.1', port: webPort, strictPort: true, proxy: { '/api': apiUrl } }, logLevel: 'error' });
@@ -154,7 +178,17 @@ test('화면: 저장소 접근 확인 → 연결 확인 → 등록 → 초기 �
   expect((await runner.paidCalls.snapshot()).calls.every(call => call.result === 'succeeded')).toBe(true);
   expect(logs.filter(line => line.startsWith('유료 호출 기록 '))).toHaveLength(16);
   expect((await owner.query("select count(*)::int n from execution_holds where closed_at is null")).rows[0]?.n).toBe(0);
-  expect(warnings.filter(message => message !== 'getRunnerPolicy: 409 CLAIM_REJECTED')).toEqual([]);
+  expect(warnings.filter(message => message !== missingModelWarning && message !== 'getRunnerPolicy: 409 CLAIM_REJECTED')).toEqual([]);
+  // 운영 앱의 실제 Planning 실행이 보고한 조합으로 관리 명령을 쓴다(키 수동 주입 없음).
+  for (const agent of ['Claude', 'Codex']) {
+    const current = (await owner.query<{ cli: { version: string; model: string; options: string } }>("select report->'cli' cli from agent_models where agent=$1 limit 1", [agent])).rows[0]?.cli;
+    expect(current).toMatchObject({ version: '26.13.0', model: agent === 'Claude' ? 'claude-sonnet-5-5' : 'gpt-6.2-sol' });
+    expect(current?.options).toContain(agent === 'Claude' ? '--tools Read,Glob,Grep' : 'sandbox_mode="read-only"');
+    const output: string[] = [];
+    await gradesCommand(pool, ['set', '--current', agent, '--grade', 'verified', '--notes', 'fake CLI integration'], text => output.push(text));
+    expect(output.join('')).toContain('verified');
+    expect((await owner.query('select version,model,options,grade from cli_observation_grades where cli=$1', [agent])).rows).toEqual([{ version: current?.version, model: current?.model, options: current?.options, grade: 'ok' }]);
+  }
   await writeFile(join(out, 'e2e.json'), JSON.stringify({ repoCheck: 'done', githubCheck: 'done', initialAnalysis: 'done', draft: 1, paidCalls: 8, realPaidCalls: 0, paidDisabledScreen: true, paidAuditScreen: true, warnings }, null, 2));
   await context.close();
 });

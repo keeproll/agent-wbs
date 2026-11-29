@@ -2320,7 +2320,7 @@ export interface Operations {
       };
     };
   };
-  /** 시작 전 자원 부족 attempt job을 재대기열에 반환. 시도 없이 잠금·fence 유지 */
+  /** 시작 전 자원 부족·실행 조합 보고 실패 attempt job을 재대기열에 반환. 시도 없이 잠금·fence 유지 */
   returnJob: {
     request: {
       params: {
@@ -2330,7 +2330,7 @@ export interface Operations {
         fence: number;
         hostId: string;
         bootId: string;
-        reason: "resources";
+        reason: "resources" | "cli_report";
       };
       epoch: number;
       idempotencyKey: string;

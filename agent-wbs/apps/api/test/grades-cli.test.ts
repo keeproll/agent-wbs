@@ -7,6 +7,12 @@ const unusedPool = {} as Pool;
 const OPTIONS = '-p --output-format stream-json --verbose --disallowedTools Agent,Task';
 const full = ['--cli', 'Claude', '--version', '3.2.1', '--model', 'claude-opus-5-5', '--options', OPTIONS];
 
+test('unknown 버전은 --current와 직접 키 모두 verified 등록 전에 이유와 함께 거부한다', async () => {
+  const pool = { query: async () => ({ rows: [{ agent: 'Claude', cli: { version: 'unknown', model: 'claude-opus-5-5', options: OPTIONS } }] }) } as unknown as Pool;
+  await expect(gradesCommand(pool, ['set', '--current', 'Claude', '--grade', 'verified'], () => undefined)).rejects.toThrow('unknown 조합은 verified로 등록할 수 없습니다');
+  await expect(gradesCommand(unusedPool, ['set', ...full.map(value => value === '3.2.1' ? 'unknown' : value), '--grade', 'verified'], () => undefined)).rejects.toThrow('unknown 조합은 verified로 등록할 수 없습니다');
+});
+
 test.each([
   [], ['show'], ['list', '--grade', 'verified'], ['set'], ['set', '--grade', 'verified'],
   ['set', '--current', 'Claude'], ['set', '--current', 'claude', '--grade', 'verified'],

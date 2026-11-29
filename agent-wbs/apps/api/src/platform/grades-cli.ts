@@ -108,6 +108,7 @@ export async function gradesCommand(pool: Pool, args: readonly string[], write: 
   }
   const key = parsed.key as GradeKey | undefined ?? (await currentKeys(pool)).find((k) => k.cli === parsed.current);
   if (!key) throw new JobsError(`Runner가 보고한 ${String(parsed.current)} 실행 조합이 없습니다. Runner 준비 점검 뒤 다시 하거나 네 키를 직접 지정하세요.`);
+  if (parsed.command === 'set' && parsed.grade === 'verified' && key.version === 'unknown') throw new JobsError('CLI 버전을 확인하지 못한 unknown 조합은 verified로 등록할 수 없습니다. Runner의 버전 확인과 조합 보고를 먼저 완료하세요.');
   const client = await pool.connect();
   try {
     await client.query('begin');

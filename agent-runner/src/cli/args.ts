@@ -114,11 +114,12 @@ export type RunKind = 'new' | 'resume';
  * - 실행 종류(`kind`)는 넣는다. 새 실행만 검증된 조합에 재개가 검증됨으로 붙지 않게 하기 위해서다(리뷰 4).
  *   예: Codex 새 실행 `exec --json …`, 재개 `exec resume --json …`. Claude 재개는 끝에 `--resume`.
  * - 격리 옵션이 바뀌면 조합도 바뀐다(G §6.7 검증 조건).
+ * - Planning의 읽기 전용 옵션도 실제 인자와 같이 넣는다. 작업 실행과 검증 조건을 섞지 않는다.
  */
-export function sessionOptions(agent: Agent, isolation: IsolationLayer, kind: RunKind): string {
+export function sessionOptions(agent: Agent, isolation: IsolationLayer, kind: RunKind, readOnly = false): string {
   const iso = isolation.flags(agent);
   const words = agent === 'Claude'
-    ? [...CLAUDE_FIXED, ...iso, ...(kind === 'resume' ? ['--resume'] : [])]
-    : ['exec', ...(kind === 'resume' ? ['resume'] : []), ...CODEX_FIXED, ...iso];
+    ? [...CLAUDE_FIXED, ...iso, ...(readOnly ? ['--tools', 'Read,Glob,Grep'] : []), ...(kind === 'resume' ? ['--resume'] : [])]
+    : ['exec', ...(kind === 'resume' ? ['resume'] : []), ...CODEX_FIXED, ...iso, ...(readOnly ? ['-c', 'sandbox_mode="read-only"'] : [])];
   return words.join(' ');
 }

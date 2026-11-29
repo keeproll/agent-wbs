@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { ApiClient } from './api/client.ts';
+import { ApiError, type ApiClient } from './api/client.ts';
 import type { Agent } from './api/generated/client.ts';
 import { Runner } from './api/runner.ts';
 import { authenticationFailed } from './api/outbox.ts';
@@ -30,7 +31,7 @@ import { collectModels } from './resources/models.ts';
 import { ResourceReporter, type SessionState } from './resources/reporter.ts';
 import { UsageTracker } from './resources/usage.ts';
 import type { State } from './state/state.ts';
-import { Execution, type ExecutionOptions } from './exec/session.ts';
+import { CliReportError, Execution, type ExecutionOptions } from './exec/session.ts';
 import { Launches } from './exec/launches.ts';
 import { CiJobs, type CiJobsOptions } from './ci/jobs.ts';
 import { InputPrChecker } from './ci/integration/input-pr.ts';
@@ -68,8 +69,8 @@ export interface RunnerAppDeps {
   /** 전용 설치 CLI 실행기(실제: cliEnvironment로 만든 실행기) */
   cliRun?: RunCommand;
   cliRegistry: CliRegistry;
-  /** 세션 실행에 쓸 CLI 조합(모델·옵션). M5 설정이 정한다. 비어 있으면 obs는 확인 불가 warn. */
-  cliProfiles?: () => { agent: Agent; model: string; options: string }[];
+  /** 첫 준비 점검의 CLI 조합. 실행 후에는 실제로 보고한 Agent별 마지막 조합을 쓴다. */
+  cliProfiles?: (isolation: IsolationLayer | undefined) => { agent: Agent; model: string; options: string }[];
   pg?: ReadinessDeps['pg'];
   github?: GithubSettings;
   githubFetch?: typeof fetch;
@@ -181,6 +182,10 @@ export class RunnerApp {
   #tokenSource: TokenSource | undefined;
   /** 마지막으로 알린 격리 보류 이유. 같은 이유를 매번 다시 경고하지 않는다. */
   #isolationReason: string | null | undefined;
+  readonly #cli = new Map<Agent, NonNullable<ReadinessReport['cli']>[number]>();
+  #cliEpoch: number | undefined;
+  #readinessTail: Promise<void> = Promise.resolve();
+  readonly #cliReportWarnings = new Map<Agent, string>();
 
   constructor(d: RunnerAppDeps) {
     if (d.attemptAuto && d.github) d = { ...d, ...attemptWiring({ home: d.home, agentRoot: d.agentRoot ?? null,
@@ -283,7 +288,7 @@ export class RunnerApp {
         const held = holds.filter(h => h.host_id === this.identity.hostId && h.boot_id === this.identity.bootId).length;
         return [{ ...this.owner, children: this.sessions.reduce((n, s) => n + s.children, 0), held: held + this.sessions.reduce((n, s) => n + s.reserved, 0) }];
       },
-      profiles: () => d.cliProfiles?.() ?? [],
+      profiles: () => this.#profiles(),
       verified: () => verifiedFromPolicy(this.runner.policy?.cliGrades),
       report: (body) => this.reportReadiness(body),
       obsNote: () => cgroupNote((path) => d.hostSources.readFile(path)),
@@ -299,6 +304,7 @@ export class RunnerApp {
       budget: role => this.runner.policy?.subagentBudget[role] ?? 0,
       updater: this.updater,
       prepare: () => Promise.reject(new Error('작업 폴더 준비 공급원이 연결되지 않았습니다.')),
+      verified: (agent, model, options) => this.#verifyCli(agent, model, options),
       // 전용 계정 격리(Q-08)면 실행 직전마다 래퍼 check와 사용자 scope를 다시 확인한다. 시험이 격리 계층을 직접 주면 그대로 쓴다.
       ...(d.agentRoot && !d.execution?.isolation && { recheckIsolation: () => this.refreshIsolation() }),
       // 전용 계정 배치: 하위 Agent 정의 파일은 Agent 계정(래퍼 agent-file)으로만 쓴다(fix2 추가).
@@ -460,9 +466,49 @@ export class RunnerApp {
    * readiness 보고 단일 통로. M4-01의 보고 거부 기록 경고를 함께 싣는다.
    * 왜: 거부 기록은 contracts §1.2 「다른 4xx는 rejected로 보존하고 readiness 경고로 올린다」의 대상이다.
    */
-  async reportReadiness(body: ReadinessReport): Promise<void> {
+  reportReadiness(body: ReadinessReport): Promise<void> {
+    const run = this.#readinessTail.then(() => this.#sendReadiness(body));
+    this.#readinessTail = run.catch(() => undefined);
+    return run;
+  }
+
+  async #sendReadiness(body: ReadinessReport): Promise<void> {
+    if (this.#cliEpoch !== this.#d.state.snapshot.epoch) { this.#cli.clear(); this.#cliEpoch = this.#d.state.snapshot.epoch; }
+    const cli = body.cli?.filter(c => this.#cliReportWarnings.has(c.agent) || !isDeepStrictEqual(this.#cli.get(c.agent), c));
+    if (body.items.length === 0 && !cli?.length) return;
     const paid = await this.#paidItem();
-    await this.reporter.reportReadiness(withRejectionWarnings({ ...body, items: [...body.items.filter(item => item.key !== 'paid_calls'), paid] }, this.runner.outbox.readinessWarnings));
+    const report = { ...body, items: [...body.items.filter(item => item.key !== 'paid_calls'), paid] };
+    delete report.cli;
+    if (cli?.length) report.cli = cli;
+    try {
+      const retained = [...this.#cliReportWarnings].filter(([agent]) => !cli?.some(c => c.agent === agent)).map(([, warning]) => warning);
+      await this.reporter.reportReadiness(withRejectionWarnings(report, [...this.runner.outbox.readinessWarnings, ...retained]));
+    } catch (error) {
+      if (!body.cli?.length || authenticationFailed(error)) throw error;
+      const reason = error instanceof ApiError && error.error?.details?.reason === 'cli_models_missing'
+        ? '모델 보고가 없어 실행 조합을 저장하지 못했습니다. 모델 보고 뒤 다시 시도하세요.' : `실행 조합 보고 실패: ${message(error)}`;
+      const affected = cli?.length ? cli : body.cli;
+      const detail = `${affected.map(c => c.agent).join('·')} ${reason} — 새 유료 호출 없이 재시도합니다.`;
+      for (const c of affected) this.#cliReportWarnings.set(c.agent, detail);
+      this.#d.warn(detail);
+      await this.reporter.reportReadiness(withRejectionWarnings({ at: body.at, items: [] }, [...this.runner.outbox.readinessWarnings, ...this.#cliReportWarnings.values()])).catch((failure: unknown) => { if (authenticationFailed(failure)) throw failure; });
+      throw new CliReportError(detail, { cause: error });
+    }
+    for (const c of cli ?? []) { this.#cli.set(c.agent, c); this.#cliReportWarnings.delete(c.agent); }
+  }
+
+  #profiles() {
+    return [...new Map([...(this.#d.cliProfiles?.(this.execution.isolation) ?? []), ...this.#cli.values()].map(p => [p.agent, p])).values()];
+  }
+
+  /** 실행 직전 무료 버전 질의와 실제 모델·고정 옵션만 보고한다. 실패한 보고는 다음 실행 때 재시도한다. */
+  async #verifyCli(agent: Agent, model: string, options: string): Promise<boolean> {
+    const result = await this.#run(this.bins[agent === 'Claude' ? 'claude' : 'codex'], ['--version']);
+    const version = (result.code === 0 ? /(\d+\.\d+\.\d+[\w.+-]*)/.exec(result.stdout)?.[1] : undefined) ?? 'unknown';
+    const current = { agent, version, model, options };
+    await this.reportReadiness({ at: new Date().toISOString(), items: [], cli: [current] });
+    if (version === 'unknown') return false;
+    return verifiedFromPolicy(this.runner.policy?.cliGrades)?.some(c => c.agent === agent && c.version === version && c.model === model && c.options === options) ?? false;
   }
 
   async #paidItem(): Promise<ReadinessReport['items'][number]> {
@@ -488,7 +534,7 @@ export class RunnerApp {
       readFile: (path) => d.hostSources.readFile(path),
       pg: d.pg ?? null,
       probes: { repo: () => checkGitHost(this.#run, (path) => d.hostSources.readFile(path)) },
-      cliProfiles: d.cliProfiles?.() ?? [],
+      cliProfiles: this.#profiles(),
       verifiedObservations: verifiedFromPolicy(this.runner.policy?.cliGrades),
     }, new Date((d.now ?? Date.now)()));
     await this.reportReadiness(report);
@@ -591,9 +637,9 @@ export class RunnerApp {
     await this.runner.outbox.flush();
     if (!await this.execution.recover(undefined, signal)) throw new Error('launch 대조 실패: unconfirmed 보유가 있어 새 실행을 보류합니다.');
     await this.updater.recover();
-    await this.checkReadiness();
     await this.refreshIsolation();
     await this.reportModels();
+    await this.checkReadiness();
     await this.checkGithub(signal).catch((error: unknown) => {
       if (signal?.aborted) throw error;
       // 키 등록·봉인 조회의 WBS 인증 실패는 Runner 토큰 문제이므로 위로 올려 앱을 멈춘다(P1-3).
