@@ -146,6 +146,8 @@ describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', (
     expect(env).toContain(`AWBS_PROD_HOME=${P}/etc`);
     expect(env).toContain(`AWBS_SECRET_GID=${myGid}`);
     expect(env).toContain(`AWBS_WEB_PORT=${String(webPort)}`);
+    // FIX-S 리뷰 2: 서버 Effort 상한도 설치 설정에 둔다(Runner와 같은 기본 high).
+    expect(env).toMatch(/^AWBS_AGENT_MAX_EFFORT=high$/m);
     expect(await readlink(join(P, 'current'))).toBe(`releases/${head}`);
     expect(existsSync(join(P, 'current/contracts.sha256'))).toBe(true);
     expect(existsSync(join(P, 'current/deploy/compose.prod.yaml'))).toBe(true);
@@ -173,6 +175,37 @@ describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', (
     // 두 번째는 다시 빌드하지 않는다
     expect((await calls(state)).match(/docker build .*awbs-app/g)?.length).toBe(1);
   });
+
+  test('옛 설치 설정에 Effort 상한이 없으면 high를 한 번만 덧붙이고, owner 값은 그대로 두며, 잘못된 값은 거부한다(FIX-S 리뷰 2)', async () => {
+    const state = await newState('effort');
+    const prefix = join(root, 'p-effort');
+    const envFile = join(prefix, 'agent-wbs/etc/agent-wbs.env');
+    expect((await install(state, prefix)).code).toBe(0);
+    const original = await readFile(envFile, 'utf8');
+    // 옛 설정: Effort 상한 줄이 없고 마지막 줄바꿈도 없다(FIX-S 리뷰 2차 재현 조건).
+    const legacy = original.split('\n').filter((l) => !l.includes('AWBS_AGENT_MAX_EFFORT') && !l.includes('최대 Effort') && l !== '').join('\n');
+    expect(legacy.endsWith('\n')).toBe(false);
+    await writeFile(envFile, legacy);
+    const upgraded = await install(state, prefix);
+    expect(upgraded.code, upgraded.out).toBe(0);
+    expect(upgraded.out).toContain('AWBS_AGENT_MAX_EFFORT=high 추가');
+    const merged = await readFile(envFile, 'utf8');
+    expect(merged.startsWith(legacy)).toBe(true);
+    // 기존 값(마지막 AWBS_DB_NAME 포함)은 한 글자도 바뀌지 않는다.
+    const keyLines = (text: string) => text.split('\n').filter((l) => /^[A-Z_]+=/.test(l) && !l.startsWith('AWBS_AGENT_MAX_EFFORT='));
+    expect(keyLines(merged)).toEqual(keyLines(legacy));
+    expect(merged).toMatch(/^AWBS_DB_NAME=awbs$/m);
+    expect((await readFile(envFile, 'utf8')).match(/^AWBS_AGENT_MAX_EFFORT=/gm)).toEqual(['AWBS_AGENT_MAX_EFFORT=']);
+    const again = await install(state, prefix);
+    expect(again.out).toContain('완료: 바뀐 것 0 개');
+    await writeFile(envFile, (await readFile(envFile, 'utf8')).replace('AWBS_AGENT_MAX_EFFORT=high', 'AWBS_AGENT_MAX_EFFORT=medium'));
+    expect((await install(state, prefix)).code).toBe(0);
+    expect(await readFile(envFile, 'utf8')).toMatch(/^AWBS_AGENT_MAX_EFFORT=medium$/m);
+    await writeFile(envFile, (await readFile(envFile, 'utf8')).replace('AWBS_AGENT_MAX_EFFORT=medium', 'AWBS_AGENT_MAX_EFFORT=max'));
+    const bad = await install(state, prefix);
+    expect(bad.code).not.toBe(0);
+    expect(bad.out).toContain('AWBS_AGENT_MAX_EFFORT는 low·medium·high');
+  }, 120_000);
 
   test('계약이 바뀐 판은 --contract-change-checked 없이 멈추고, 붙이면 진행 → use로 되돌리기 → 제거', async () => {
     const state = await newState('t17u');
@@ -1005,6 +1038,27 @@ describe('PIN 잠금 해제 명령(PIN 브랜치 w2-unlock-login.patch 적용)',
     const help = (await awbs(state, prefix, ['help'])).out;
     expect(help).toContain('agent-wbs unlock-login [--forget-devices]');
     expect(help).toContain('agent-wbs devices list|revoke');
+  }, 60_000);
+
+  test('grades list|set|unset(B-2)은 인수를 그대로 api 컨테이너 auth grades에 넘기고 도움말에 있다', async () => {
+    const state = await newState('grades');
+    const prefix = join(root, 'p-grades');
+    expect((await install(state, prefix, ['--new-secrets'])).code).toBe(0);
+    const cases: [string[], string][] = [
+      [['grades', 'list'], 'auth grades list'],
+      [['grades', 'set', '--current', 'Codex', '--grade', 'verified', '--notes', 'M8-04'], 'auth grades set --current Codex --grade verified --notes M8-04'],
+      [['grades', 'unset', '--current', 'Claude'], 'auth grades unset --current Claude'],
+    ];
+    for (const [args, want] of cases) {
+      await rm(join(state, 'calls'), { force: true });
+      const r = await awbs(state, prefix, args);
+      expect(r.code, r.out).toBe(0);
+      const c = await calls(state);
+      expect(c).toContain(`exec -T api awbs-entrypoint ${want}\n`);
+      expect(c.match(/docker compose/g)?.length).toBe(1);
+      expect(c).not.toContain('psql');
+    }
+    expect((await awbs(state, prefix, ['help'])).out).toContain('agent-wbs grades list|set|unset');
   }, 60_000);
 });
 

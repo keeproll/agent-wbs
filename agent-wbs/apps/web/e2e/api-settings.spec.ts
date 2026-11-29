@@ -84,14 +84,21 @@ test('실행 정책: seed 기본값 표시 → 변경 저장 → 새로고침해
   await expect(card.getByRole('group', { name: '낮춤 기준' }).getByRole('button', { name: '20%' })).toHaveAttribute('aria-pressed', 'true');
   await card.getByRole('group', { name: '낮춤 기준' }).getByRole('button', { name: '30%' }).click();
   await card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '최상위로 상향' }).click();
+  // B-6: 자동 재시도·재작업 한도도 화면에서 바꿔 저장한다(전에는 기존 값을 다시 보냈다). seed 기본값 2·3.
+  await expect(card.getByRole('group', { name: '실행 실패 자동 재시도' }).getByRole('button', { name: '2회' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('group', { name: '검증 실패 자동 재작업' }).getByRole('button', { name: '3회' })).toHaveAttribute('aria-pressed', 'true');
+  await card.getByRole('group', { name: '실행 실패 자동 재시도' }).getByRole('button', { name: '하지 않음' }).click();
+  await card.getByRole('group', { name: '검증 실패 자동 재작업' }).getByRole('button', { name: '1회' }).click();
   await card.getByRole('button', { name: '저장', exact: true }).last().click();
   await expect(page.getByText('설정을 저장했습니다.')).toBeVisible();
-  const after = await page.evaluate(() => fetch('/api/settings/exec-policy').then((r) => r.json() as Promise<{ lowPct: number; onRework: string; onUsage: string; updatedAt: string | null }>));
-  expect(after).toMatchObject({ lowPct: 30, onRework: 'top', onUsage: 'down' });
+  const after = await page.evaluate(() => fetch('/api/settings/exec-policy').then((r) => r.json() as Promise<{ lowPct: number; onRework: string; onUsage: string; autoRetryLimit: number; autoReworkLimit: number; updatedAt: string | null }>));
+  expect(after).toMatchObject({ lowPct: 30, onRework: 'top', onUsage: 'down', autoRetryLimit: 0, autoReworkLimit: 1 });
   expect(after.updatedAt).not.toBe(before.updatedAt);
   await page.reload();
   await expect(card.getByRole('group', { name: '낮춤 기준' }).getByRole('button', { name: '30%' })).toHaveAttribute('aria-pressed', 'true');
   await expect(card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '최상위로 상향' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('group', { name: '실행 실패 자동 재시도' }).getByRole('button', { name: '하지 않음' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('group', { name: '검증 실패 자동 재작업' }).getByRole('button', { name: '1회' })).toHaveAttribute('aria-pressed', 'true');
 
   // 다른 탭(같은 세션)이 먼저 저장한 것처럼 서버 값을 바꾼 뒤, 화면이 가진 옛 버전으로 저장하면 충돌 창이 뜬다.
   await card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '같은 등급 유지' }).click();
@@ -116,16 +123,25 @@ test('실행 정책: seed 기본값 표시 → 변경 저장 → 새로고침해
   await expect(card.getByRole('group', { name: '재작업 시' }).getByRole('button', { name: '최상위로 상향' })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('모델 순서·하위 Agent: seed 값이 보이고 하위 Agent 전체 끄기를 저장한다', async ({ page }) => {
+test('모델 순서·하위 Agent: seed 값(꺼짐)이 보이고 켜기·끄기를 저장한다', async ({ page }) => {
   await login(page, '/settings/agent');
   const models = await page.evaluate(() => fetch('/api/settings/models').then((r) => r.json() as Promise<{ rankOrder: { Claude: string[]; Codex: string[] } }>));
   console.log(`[seed 모델 순서] ${JSON.stringify(models.rankOrder)}`);
   const sa = page.getByRole('region', { name: '하위 Agent', exact: true });
   const group = sa.getByRole('group', { name: '하위 Agent 사용' });
   await expect(group).toBeVisible();
-  await group.getByRole('button', { name: '사용 안 함 (기본 Agent로 실행)' }).click();
+  // seed 기본값은 꺼짐이다(Runner 기본 꺼짐과 같다, FIX-S 리뷰 1). 같은 값을 다시 누르면 저장할 변경이 없으므로 먼저 켜서 저장한 뒤 끈다.
+  const off = group.getByRole('button', { name: '사용 안 함 (기본 Agent로 실행)' });
+  await expect(off).toHaveAttribute('aria-pressed', 'true');
+  await group.getByRole('button', { name: '사용 (Planning Agent가 Task별 지정)' }).click();
   await sa.getByRole('button', { name: '저장', exact: true }).click();
   await expect(page.getByText(/하위 Agent 설정을 저장했습니다/)).toBeVisible();
+  expect((await page.evaluate(() => fetch('/api/settings/subagents').then((r) => r.json() as Promise<{ enabled: boolean }>))).enabled).toBe(true);
+  await off.click();
+  // 첫 저장 안내가 아직 보일 수 있으므로 안내 대신 서버 값으로 두 번째 저장을 기다린다.
+  const saving = page.waitForResponse((r) => r.url().endsWith('/api/settings/subagents') && r.request().method() === 'PUT');
+  await sa.getByRole('button', { name: '저장', exact: true }).click();
+  expect((await saving).status()).toBe(200);
   const saved = await page.evaluate(() => fetch('/api/settings/subagents').then((r) => r.json() as Promise<{ enabled: boolean }>));
   expect(saved.enabled).toBe(false);
 });

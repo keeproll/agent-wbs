@@ -10,6 +10,7 @@ import type {
 } from './policy.ts';
 
 import type { AttemptStatus } from '../vocabulary.ts';
+import { capCatalog, effortCapLevel, overEffortCap, type EffortCap } from './cap.ts';
 
 export interface PastAttempt extends Grade {
   kind: AttemptKind;
@@ -27,6 +28,11 @@ export interface ResolveInput {
   policy: ExecPolicy;
   /** 남은 사용량(%). 미보고는 null. */
   remainPct: number | null;
+  /**
+   * 최대 Effort 상한(B-5). 주면 상한 밖 Effort는 카탈로그에서 빼고(상향·하향이 고르지 않음),
+   * 저장 등급·이어 쓸 직전 등급이 상한을 넘으면 `EFFORT_LIMIT`으로 거절한다(Runner 거부와 같은 판단을 차감·임대 전에 한다).
+   */
+  effortCap?: EffortCap | undefined;
 }
 
 /** 판정 결과. 저장·API의 `adjust`(GradeAdjust)로는 api/adapters.ts가 바꾼다. */
@@ -52,12 +58,15 @@ export type ResolveResult =
       /** 최상위 등급 재작업 알림. 알리지 않으면 null. */
       notify: { count: number } | null;
     }
-  | { ok: false; code: 'USAGE_EXHAUSTED' | 'BELOW_FLOOR' | 'FLOOR_UNDETERMINED' | 'PREVIOUS_DEV_MISSING' | GradeError };
+  | { ok: false; code: 'USAGE_EXHAUSTED' | 'BELOW_FLOOR' | 'FLOOR_UNDETERMINED' | 'PREVIOUS_DEV_MISSING' | 'EFFORT_LIMIT' | GradeError };
 
 /** 시도를 시작할 때 쓸 등급을 정한다(G §7.3, §6.5). 정책의 단일 출처다(§9.3-3). */
 export function resolveRunGrade(input: ResolveInput): ResolveResult {
-  const { kind, taskGrade, catalog, policy, remainPct } = input;
+  const { kind, taskGrade, policy, remainPct, effortCap } = input;
   const role = roleOf(kind);
+  const catalog = effortCap ? capCatalog(input.catalog, effortCap) : input.catalog;
+  const maxLevel = effortCap ? effortCapLevel(effortCap) : 5;
+  const overCap = (grade: Grade) => effortCap !== undefined && overEffortCap(catalog.agent, grade, effortCap);
 
   // 사용량 0%는 정책과 무관하게 대기한다.
   if (remainPct !== null && remainPct <= 0) return { ok: false, code: 'USAGE_EXHAUSTED' };
@@ -72,12 +81,15 @@ export function resolveRunGrade(input: ResolveInput): ResolveResult {
   if (kind === 'rework' && !prev) return { ok: false, code: 'PREVIOUS_DEV_MISSING' };
   if (prev && (resuming || kind === 'rework')) {
     const grade = { modelId: prev.modelId, effort: prev.effort };
+    // 상한을 낮춘 뒤 이어 쓸 직전 등급이 상한 밖이면 다른 등급으로 몰래 바꾸지 않고 거절한다.
+    if (overCap(grade)) return { ok: false, code: 'EFFORT_LIMIT' };
     const reason = gradeError(catalog, grade);
     if (reason === null) base = grade;
     // 재개의 등급 대체는 허용 해제일 때만 한다(D-29). 그 외에는 같은 등급을 쓸 수 있을 때까지 거절한다.
     else if (resuming && reason !== 'MODEL_NOT_ALLOWED') return { ok: false, code: reason };
     else replaced = { grade, reason };
   }
+  if (base === stored && overCap(stored)) return { ok: false, code: 'EFFORT_LIMIT' };
   if (base === stored && taskError) return { ok: false, code: taskError };
 
   const adjust: ResolvedAdjust = { kind: 'none', from: base, steps: [], alreadyTop: false, replaced };
@@ -104,7 +116,7 @@ export function resolveRunGrade(input: ResolveInput): ResolveResult {
     const steps: GradeStep[] = [];
     const limit = policy.onRework === 'top' ? Infinity : 1;
     while (steps.length < limit) {
-      const up = escalate(catalog, grade);
+      const up = escalate(catalog, grade, maxLevel);
       if (!up) break;
       grade = up.grade;
       steps.push(up.step);

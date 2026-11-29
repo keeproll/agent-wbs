@@ -74,6 +74,24 @@ say() { printf '%s\n' "$*"; }
 die() { printf '실패: %s\n' "$*" >&2; exit "${2:-1}"; }
 changes=0
 changed() { changes=$((changes + 1)); say "  바꿈: $*"; }
+
+# 설정 파일(KEY=VALUE 줄)에 줄을 덧붙인다. 왜 따로: 마지막 줄바꿈이 없는 파일에 그냥 덧붙이면 기존 마지막 값 뒤에 붙어 값이 바뀐다(FIX-S 리뷰 2차).
+# 1) 끝이 줄바꿈이 아니면(CRLF의 \r로 끝나는 경우 포함) 줄바꿈부터 넣는다. 2) 덧붙인 뒤 기존 KEY=VALUE 줄이 바이트 그대로인지 확인하고, 다르면 원본으로 되돌리고 멈춘다.
+ends_without_newline() { [[ -s "$1" && "$(tail -c1 "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]]; }
+env_pairs() { grep -aE '^[A-Za-z_][A-Za-z0-9_]*=' "$1" || true; }
+append_env_lines() { # $1 파일, 나머지: 덧붙일 줄(주석·KEY=VALUE)
+  local f="$1" backup before after; shift
+  backup="$(mktemp "$f.bak.XXXXXX")" || die "설정 파일 보관본을 만들지 못했습니다: $f"
+  cp -p "$f" "$backup" || { rm -f "$backup"; die "설정 파일 보관본을 만들지 못했습니다: $f"; }
+  before="$(env_pairs "$f")"
+  { if ends_without_newline "$f"; then printf '\n'; fi; printf '%s\n' "$@"; } >> "$f"
+  after="$(env_pairs "$f" | grep -avxF -f <(printf '%s\n' "$@") || true)"
+  if [[ "$before" != "$after" ]] || ! cmp -s <(head -c "$(stat -c %s "$backup")" "$f") "$backup"; then
+    cp -p "$backup" "$f"; rm -f "$backup"
+    die "설정 파일 $f 에 줄을 덧붙이다 기존 값이 달라졌습니다. 원본으로 되돌렸습니다. 손으로 확인하세요."
+  fi
+  rm -f "$backup"
+}
 kept() { say "  그대로: $*"; }
 
 test_mode=0
@@ -440,6 +458,8 @@ AWBS_WEB_PORT=$web_port
 AWBS_PROD_HOME=$P/etc
 AWBS_SECRET_GID=$gid
 AWBS_DB_NAME=awbs
+# 최대 Effort 상한(low·medium·high). Runner 설정(<prefix>/agent-runner/etc/runner.env)의 AWBS_AGENT_MAX_EFFORT와 같은 값을 둔다.
+AWBS_AGENT_MAX_EFFORT=high
 EOF
   install -o "$OWNER" -g "$OWNER_GROUP" -m 0644 "$t" "$ENV_FILE"; rm -f "$t"
   changed "etc/agent-wbs.env"
@@ -447,7 +467,13 @@ else
   kept "etc/agent-wbs.env"
   grep -qx "AWBS_SECRET_GID=$gid" "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_SECRET_GID가 그룹 $SECRET_GROUP($gid)과 다릅니다. 손으로 확인하세요."
   grep -qx "AWBS_STACK=$stack" "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_STACK이 --stack=$stack 과 다릅니다."
+  # 옛 설치 설정에는 Effort 상한 줄이 없다. 기본 high를 한 번만 덧붙인다(있으면 owner 값을 그대로 둔다).
+  if ! grep -q '^AWBS_AGENT_MAX_EFFORT=' "$ENV_FILE"; then
+    append_env_lines "$ENV_FILE" '# 최대 Effort 상한(low·medium·high). Runner 설정(<prefix>/agent-runner/etc/runner.env)의 AWBS_AGENT_MAX_EFFORT와 같은 값을 둔다.' 'AWBS_AGENT_MAX_EFFORT=high'
+    changed "etc/agent-wbs.env: AWBS_AGENT_MAX_EFFORT=high 추가"
+  fi
 fi
+grep -Eq '^AWBS_AGENT_MAX_EFFORT=(low|medium|high)$' "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_AGENT_MAX_EFFORT는 low·medium·high 중 하나여야 합니다(Runner와 같은 규칙)." 
 
 say "6. 이미지"
 if [[ -n "$image_tag" ]]; then kept "이미지 awbs-app:$tag·awbs-web:$tag (--image-tag)"

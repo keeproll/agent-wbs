@@ -14,6 +14,11 @@ import { installRunner } from '../src/runner/routes.ts';
 import { required, RunnerRepository } from '../src/runner/repository.ts';
 import { attemptFor } from './m208-fixture.ts';
 
+// 이 파일은 상한 없는 등급 정책(G§7.3 xhigh·max 상향·재개)을 본다. 최대 Effort 상한(B-5, 기본 high)은 fix-s.db.test.ts가 따로 본다.
+const savedEffortCap = process.env.AWBS_AGENT_MAX_EFFORT;
+beforeAll(() => { process.env.AWBS_AGENT_MAX_EFFORT = 'max'; });
+afterAll(() => { if (savedEffortCap === undefined) delete process.env.AWBS_AGENT_MAX_EFFORT; else process.env.AWBS_AGENT_MAX_EFFORT = savedEffortCap; });
+
 // test:db가 안전성을 확인한 주소에서 이 파일 전용 DB를 만든다. 주소가 없으면 준비 단계에서 실패한다.
 describe('runner 실제 PostgreSQL 검증', () => {
   const dbUrl = new URL(inject('testDatabaseUrl'));

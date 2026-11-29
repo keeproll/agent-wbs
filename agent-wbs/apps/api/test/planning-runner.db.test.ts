@@ -41,7 +41,7 @@ let bearer = '';
 let home = '';
 let cleanupHome: () => Promise<void> = () => Promise.resolve();
 
-function lead(method: 'GET' | 'POST', url: string, payload?: unknown) {
+function lead(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) {
   return app.inject({ method, url, headers: { cookie, origin, 'x-csrf-token': csrf }, ...(payload === undefined ? {} : { payload: payload as object }) });
 }
 async function epoch() { return (await ownerPool.query<{ epoch: number }>('select epoch from system_state where id=1')).rows[0]?.epoch ?? 0; }
@@ -157,6 +157,12 @@ describe('실제 서버 + Runner Planning orchestration', () => {
     expect(s.bootstrap.steps.filter((x) => ['check', 'unzip', 'repo', 'codex', 'claude', 'cross'].includes(x.key)).every((x) => x.status === 'done')).toBe(true);
     expect(s.bootstrap.steps.find((x) => x.key === 'tech')?.status).toBe('run');
 
+    // B-4: 하위 Agent 사용을 끄면 초안 job(확정 뒤 followUpJob)에 정의를 넘기지 않는다.
+    const sub = (await lead('GET', '/api/settings/subagents')).json<{ updatedAt: string; defs: { id: string; allowed: boolean }[] }>();
+    expect(sub.defs.some((d) => d.allowed)).toBe(true);
+    const off = await lead('PUT', '/api/settings/subagents', { updatedAt: sub.updatedAt, enabled: false, allowed: sub.defs.map((d) => ({ id: d.id, allowed: d.allowed })) });
+    expect(off.statusCode, off.body).toBe(200);
+
     // 팀장: Redis 제안은 반려, 나머지 승인
     const pending = s.bootstrap.decisions.filter((d) => d.status === 'pending');
     const confirm = await lead('POST', `/api/projects/${s.id}/boot/tech/confirm`, {
@@ -166,7 +172,16 @@ describe('실제 서버 + Runner Planning orchestration', () => {
     // 2회차(resumeStep=draft): 확정 결정 스냅샷을 받아 초안 작성 → 서버가 결정 버전 대조 후 저장
     const second = await claim('bootstrap');
     expect(second.kind === 'bootstrap' && second.payload.resumeStep).toBe('draft');
+    expect(second.kind === 'bootstrap' && second.payload.subagentDefs).toEqual([]);
     const two = await context();
+    // B-5: Planning 초안이 최대 Effort 상한(high)을 넘는 등급을 내면 서버가 상한으로 맞추고 근거·로그에 이유를 남긴다.
+    const draft = two.agents.Claude.draft.bind(two.agents.Claude);
+    two.agents.Claude.draft = async (request) => {
+      const content = await draft(request);
+      const [first] = content.tasks;
+      if (first) first.grades = { ...first.grades, dev: { modelId: 'claude-opus-5-5', effort: 'max', reason: '어려운 구현' } };
+      return content;
+    };
     const outcome2 = await runPlanningJob(second, two.ctx);
     expect(outcome2).toMatchObject({ status: 'done', result: { revision: 1, disagreements: [] } });
     await finish(second, outcome2);
@@ -182,6 +197,10 @@ describe('실제 서버 + Runner Planning orchestration', () => {
       "select content from wbs_drafts where status='pending' order by revision desc limit 1")).rows[0]?.content.tasks ?? [];
     expect(stored.length).toBeGreaterThan(0);
     for (const t of stored) expect(t.judgedRules.items.every((i) => refFingerprint(i.sourceRef) === t.subjectHash)).toBe(true);
+    const capped = (await ownerPool.query<{ content: { tasks: { ref: string; grades: { dev: { modelId: string; effort: string; reason: string } } }[] } }>(
+      "select content from wbs_drafts where status='pending' order by revision desc limit 1")).rows[0]?.content.tasks.find((t) => t.ref === 'T1')?.grades.dev;
+    expect(capped).toEqual({ modelId: 'claude-opus-5-5', effort: 'high', reason: '어려운 구현 · 최대 Effort 상한 high에 맞춤(제안 max)' });
+    expect((await ownerPool.query("select text from planning_job_logs where text like '최대 Effort 상한%'")).rows).toEqual([{ text: '최대 Effort 상한 high에 맞춘 등급 1개 — T1 dev max→high' }]);
     const approve = await lead('POST', '/api/project/bootstrap/approve', { revision: 1 });
     expect(approve.statusCode, approve.body).toBe(200);
     expect((await project()).state).toBe('active');

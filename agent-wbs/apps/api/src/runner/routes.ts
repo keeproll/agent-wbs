@@ -17,6 +17,7 @@ import { currentRunnerJob, steps } from '../project/jobs.ts';
 import { waitingForLead } from '../project/steps.ts';
 import { designApplyContext } from '../design/service.ts';
 import { deferChange } from '../changes/events.ts';
+import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 
 const params = (r: FastifyRequest) => r.params as { id: string; taskKey: string; attemptId: string };
 const body = <T>(r: FastifyRequest) => r.body as T;
@@ -82,6 +83,8 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
   route('getTaskSubagents', async (repo, r) => {
     const task = await repo.task(params(r).taskKey);
     if (!task) throw new PlatformError('TASK_NOT_FOUND');
+    // 하위 Agent 사용을 끄면(B-4) 지정 정의를 주지 않는다. Runner는 아무것도 설치하지 않고 기본 Agent만으로 시도한다.
+    if (!await subagentsEnabled(repo.client)) return { enabled: false, items: [] };
     const defs = await repo.subagents(task.id, (r.query as { role: string }).role);
     if (defs.some(d => !d.allowed)) throw new PlatformError('CLAIM_REJECTED', { reasons: ['지정한 하위 Agent의 재판단이 필요합니다.'] });
     return { enabled: defs.length > 0, items: defs.map(d => ({ id: d.id, key: d.def_key, agent: d.agent, version: d.version, hash: d.hash, file: d.text, sandbox: d.sandbox })) };

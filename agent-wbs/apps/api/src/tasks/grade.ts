@@ -1,5 +1,6 @@
 import type { PoolClient } from '@awbs/db';
-import { gradeError } from '@awbs/shared';
+import { gradeError, overEffortCap } from '@awbs/shared';
+import { effortCap } from '../policy/effort-cap.ts';
 import { getModels } from '../policy/service.ts';
 import { requestEstimate } from '../planning/estimate.ts';
 import { TaskError } from './errors.ts';
@@ -18,6 +19,9 @@ export async function changeGrade(client: PoolClient, task: LockedTask, role: 'd
     const model = models.models.find(m => m.agent === agent && m.id === grade.modelId);
     const problem = !model ? 'MODEL_UNKNOWN' : gradeError({ agent: model.agent, models: [{ modelId: model.id, rank: model.rank, allowed: model.allowed, efforts: model.efforts?.map(e => e.key) ?? [] }] }, grade);
     if (problem) throw new TaskError('VALIDATION_FAILED', {}, [{ path: problem.startsWith('MODEL') ? 'modelId' : 'effort', rule: problem, message: '허용된 모델과 확인된 Effort(작업 노력 단계)를 고르세요.' }]);
+    // 최대 Effort 상한(B-5): 팀장 고정은 최저선 예외지만 상한 예외는 아니다. Runner가 실행 때 거부하므로 저장 단계에서 막는다.
+    const cap = effortCap();
+    if (model && overEffortCap(model.agent, grade, cap)) throw new TaskError('VALIDATION_FAILED', {}, [{ path: 'effort', rule: 'EFFORT_LIMIT', message: `최대 Effort 상한(${cap}) 이하를 고르세요.` }]);
     if (old?.locked && old.modelId === grade.modelId && old.effort === grade.effort) return [];
   }
   const next = grade ? { ...grade, reason: '팀장 지정', locked: true } : old ? { ...old, locked: false } : null;

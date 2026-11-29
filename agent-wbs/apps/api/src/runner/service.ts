@@ -9,6 +9,8 @@ import { gradeAdjust } from '@awbs/shared/api';
 import { PlatformError } from '../platform/errors.ts';
 import { writeResumeRegrade } from '../policy/resume.ts';
 import { RunnerRepository, required, type Job, type Task, type Attempt } from './repository.ts';
+import { effortCap } from '../policy/effort-cap.ts';
+import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
@@ -52,8 +54,9 @@ export async function resolveGrade(repo: RunnerRepository, task: Task, kind: Att
   const floorTask = { primaryDomain: task.primary_domain, relatedDomains: task.related_domains, devLevel: dev ? effortLevel(task.assignee_agent, dev.model_id, dev.effort) : null };
   const usage = await repo.usage(agent);
   if (!usage && options.requireUsage) return { missing: 'usage' as const };
+  // 최대 Effort 상한(B-5): 상향·하향은 상한 안에서만 하고, 상한 밖 등급은 Runner가 차감 전에 거부하기 전에 여기서 거절한다.
   const result = resolveRunGrade({ kind, taskGrade: { modelId: stored.model_id, effort: stored.effort, locked: stored.locked }, task: floorTask,
-    history: domainHistory(history), catalog, policy, remainPct: usage ? Number(usage.remain_pct) : null });
+    history: domainHistory(history), catalog, policy, remainPct: usage ? Number(usage.remain_pct) : null, effortCap: effortCap() });
   return { result, history, agent, stored, policy, catalog, floorTask, role };
 }
 
@@ -61,7 +64,7 @@ export async function runGrade(repo: RunnerRepository, task: Task, kind: Attempt
   const resolved = await resolveGrade(repo, task, kind, { requireUsage: true });
   if ('missing' in resolved) rejection([resolved.missing === 'grade' ? 'Planning의 실행 등급 판단이 필요합니다.' : '사용량 보고가 필요합니다.']);
   const { result, history, agent, stored, policy, catalog, floorTask, role } = resolved;
-  if (!result.ok) rejection([result.code]);
+  if (!result.ok) rejection([result.code === 'EFFORT_LIMIT' ? `EFFORT_LIMIT: 최대 Effort 상한(${effortCap()})을 넘는 등급입니다. Task 등급을 상한 이하로 고치세요.` : result.code]);
   const adjust = gradeAdjust(result, stored.reason);
   const floor = floorOf(role, floorTask, policy.floors);
   const floorEffort = catalog.models.find(m => m.modelId === result.grade.modelId)?.efforts.find(e => effortLevel(agent, result.grade.modelId, e) === floor?.level) ?? result.grade.effort;
@@ -202,7 +205,8 @@ export async function start(repo: RunnerRepository, job: Job, body: { hostId: st
   const existing = (await repo.history(task.id)).find(a => a.job === job.id);
   if (existing) return { attemptId: existing.id };
   const check = await checkAttempt(repo, job, task);
-  const defs = await repo.subagents(task.id, roleOf(kindOf(job)));
+  // 하위 Agent 사용을 끄면(B-4) getTaskSubagents가 빈 목록을 주므로, 설치 보고도 빈 목록이어야 한다.
+  const defs = await subagentsEnabled(repo.client) ? await repo.subagents(task.id, roleOf(kindOf(job))) : [];
   const installed = defs.length === body.installedSubagents.length && new Set(body.installedSubagents.map(i => i.id)).size === defs.length && defs.every(d => d.allowed && body.installedSubagents.some(i => i.id === d.id && i.version === d.version && i.hash === d.hash));
   if (!installed) throw new PlatformError('SUBAGENT_INSTALL_FAILED');
   startAttempt(check.input, true);
