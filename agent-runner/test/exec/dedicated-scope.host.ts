@@ -266,13 +266,29 @@ test.runIf(installed && wrapperCurrent)(mismatch('작업 폴더 삭제: Agent가
     // 옛 래퍼 갈래(bwrap run)는 보통 작업 폴더에서 돈다. 어느 쪽이든 같은 removeWorktree 경로로 지운다.
     const work = wrapperCurrent ? await repo.createTaskCheckWorktree('task-1', base) : await repo.createWorktree('task-1', 'agent/TASK-1', base);
     // 입력 EACCES와 Codex sandbox 초기화 실패를 모델 호출 없이 구분한다.
-    const sandbox = layer.wrap({ file: join(AGENT_ROOT, 'cli/codex/current/bin/codex'), args: ['-c', 'check_for_update_on_startup=false', '-c', 'sandbox_mode="read-only"', 'sandbox', '--', 'sh', '-c', 'test -r "$1" && cat "$1"', '_', guide], cwd: work, env: {}, stdin: '' }, 'Codex');
+    // Runner가 실제 Planning(읽기 전용)에 넘기는 권한 옵션 그대로 쓴다: 계층 옵션 → sandbox_mode="read-only" → 읽기 전용 프로필(args.ts `codexReadOnly`).
+    // bwrap 2026-11-29: 옛 옵션(sandbox_mode만)은 여기서 「Can't mkdir parents for /mnt/wslg/distro」로 실패했다. 수정 뒤에는 입력을 읽고,
+    // Windows 드라이브(/mnt/c)·WSLg 중복 루트·Windows 실행 통로(/run/WSL)는 sandbox 안에서 보이지 않아야 한다.
+    const sandboxFlags = [...layer.flags('Codex'), '-c', 'sandbox_mode="read-only"', ...(layer.readOnlyFlags?.('Codex') ?? [])];
+    const probe = 'test -r "$1" && cat "$1" && echo'
+      + '; ls /mnt/c >/dev/null 2>&1 && echo MNT_C_OPEN || echo MNT_C_DENIED'
+      + '; ls /mnt/wslg/distro >/dev/null 2>&1 && echo WSLG_OPEN || echo WSLG_DENIED'
+      + '; test -e /mnt/c/Windows/System32/cmd.exe && echo CMD_EXE_VISIBLE || echo CMD_EXE_HIDDEN'
+      + '; echo "WSL_SOCKETS=$(ls -A /run/WSL 2>/dev/null | wc -l)"';
+    const sandbox = layer.wrap({ file: join(AGENT_ROOT, 'cli/codex/current/bin/codex'), args: ['-c', 'check_for_update_on_startup=false', ...sandboxFlags, 'sandbox', '--', 'sh', '-c', probe, '_', guide], cwd: work, env: {}, stdin: '' }, 'Codex');
     const sandboxOut: Buffer[] = [], sandboxErr: Buffer[] = [];
     const sandboxResult = await runProcess({ launches, job: { id: 'input-sandbox', fence: 1, epoch: 0 }, launch: sandbox, register: async () => undefined, graceMs: 200,
       stdout: bytes => { sandboxOut.push(bytes); }, stderr: bytes => { sandboxErr.push(bytes); } });
-    facts.inputSandbox = { code: sandboxResult.code, stderr: Buffer.concat(sandboxErr).toString('utf8') };
+    facts.inputSandbox = { code: sandboxResult.code, flags: sandboxFlags, stdout: Buffer.concat(sandboxOut).toString('utf8'), stderr: Buffer.concat(sandboxErr).toString('utf8') };
+    expect(Buffer.concat(sandboxErr).toString('utf8')).not.toContain('bwrap:');
     expect(sandboxResult.code).toBe(0);
-    expect(Buffer.concat(sandboxOut).toString('utf8')).toBe('host input');
+    expect(Buffer.concat(sandboxOut).toString('utf8')).toBe('host input\nMNT_C_DENIED\nWSLG_DENIED\nCMD_EXE_HIDDEN\nWSL_SOCKETS=0\n');
+    // OS 권한(격리 설치의 /mnt 차단)도 그대로인지 sandbox 밖(ci-run)에서 본다. Codex 설정은 두 번째 울타리일 뿐이다.
+    const osProbe = agentCommand(layer, work, ['sh', '-c', 'ls /mnt/c >/dev/null 2>&1 && echo OS_MNT_C_OPEN || echo OS_MNT_C_DENIED; ls /run/WSL >/dev/null 2>&1 && echo OS_WSL_OPEN || echo OS_WSL_DENIED']);
+    const osOut: Buffer[] = [];
+    const osResult = await runProcess({ launches, job: { id: 'os-mnt', fence: 1, epoch: 0 }, launch: osProbe, register: async () => undefined, graceMs: 200, stdout: bytes => { osOut.push(bytes); } });
+    facts.osMnt = { code: osResult.code, stdout: Buffer.concat(osOut).toString('utf8') };
+    expect(Buffer.concat(osOut).toString('utf8')).toBe('OS_MNT_C_DENIED\nOS_WSL_DENIED\n');
     const launch = agentCommand(layer, work, ['sh', '-c', 'test "$(id -u)" = "$3" && test -r "$1" && test ! -w "$1" && test ! -w "$2" && cat "$1" && mkdir -p locked/inner && echo x > locked/inner/f && chmod 000 locked/inner locked && echo done', '_', guide, input, String(agentUid)]);
     const out: Buffer[] = [];
     const result = await runProcess({ launches, job: { id: 'perms', fence: 1, epoch: 0 }, launch, register: async () => undefined, graceMs: 200, stdout: bytes => { out.push(bytes); } });

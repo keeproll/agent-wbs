@@ -269,9 +269,17 @@ Agent 계정이 못 읽는 곳(확인 스크립트가 하나씩 시험한다):
 - Claude: `--permission-mode bypassPermissions`
   - 왜: `-p` 실행은 사람이 없어 승인 질문에 답할 수 없다. 승인 없이는 시험·빌드 명령을 못 돌린다.
   - 대신 OS 계정이 실제 경계다.
-- Codex: `-c approval_policy="never" -c sandbox_mode="workspace-write"`
+- Codex: `-c approval_policy="never" -c sandbox_mode="workspace-write"` + 권한 프로필 `awbs-workspace`·`awbs-read-only`(`-c default_permissions="awbs-workspace"`)
   - 승인은 묻지 않는다. CLI sandbox는 켜 둔다(두 번째 울타리).
   - 주의: `workspace-write`는 기본으로 네트워크를 막는다. 패키지 설치가 필요한 Task가 막힐 수 있다. M8 실검증에서 확인한다.
+  - 권한 프로필(bwrap 2026-11-29): Codex 기본 프로필(`:workspace`·`:read-only`)을 이어받고 `/mnt`·`/Docker`만 읽기 금지(`"deny"`)로 더한다(`CODEX_DENIED_PATHS`).
+    - 왜: Codex(0.172.0)는 WSL에서 `/mnt/wslg/distro`(배포판 루트의 중복 보기)를 `--tmpfs`로 가린다. bwrap은 그 자리를 찾으려고 `/mnt`를 지나가야 한다.
+      §4의 WSL 보호가 Agent 계정의 `/mnt` 접근을 막아 두었기 때문에 Agent 계정의 Codex sandbox는 `bwrap: Can't mkdir parents for /mnt/wslg/distro: Permission denied`로 시작부터 실패했다.
+    - 정책이 조상(`/mnt`)을 이미 가리면 Codex는 이 마스크를 만들지 않는다(codex `linux-sandbox/src/bwrap.rs`, 시험 `wslg_mask_is_omitted_when_policy_already_hides_an_ancestor`).
+      대신 `/mnt` 자체를 `--tmpfs`로 덮는다. 이 자리는 `/`만 지나가면 되므로 Agent 계정에서도 된다. Windows 드라이브(`/mnt/c` 등)·WSLg 중복 루트는 sandbox 안에서 함께 사라진다.
+    - §4의 OS 권한 차단(`/mnt`·`/Docker`·`/run/WSL` ACL)은 그대로다. 격리 설치를 다시 할 필요가 없다.
+    - 프로필이 있으면 Codex는 `sandbox_mode`를 보지 않는다(0.172.0 실측). 그래서 Planning 읽기 전용은 `sandbox_mode="read-only"` 뒤에 `-c default_permissions="awbs-read-only"`를 더한다(`IsolationLayer.readOnlyFlags`).
+    - 시험: `test/exec/codex-wsl-sandbox.host.ts`(sudo 없이 재현·수정 확인), `test/exec/dedicated-scope.host.ts`「작업 폴더 삭제」(실제 Agent 계정).
 - 이 값은 owner·조정자가 바꿀 수 있는 정책이다. 결정이 바뀌면 `DEDICATED_FLAGS`만 고친다.
 
 ## 9. 프로세스 정리(프로세스 그룹·cgroup)

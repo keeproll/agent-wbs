@@ -69,6 +69,14 @@ function validate(spec: RunSpec): void {
   if (spec.prompt.trim() === '') throw new CliArgumentError('prompt_empty', '지시문이 비어 있습니다.');
 }
 
+/**
+ * Codex 읽기 전용 옵션. `sandbox_mode="read-only"`는 늘 넣고, 격리 계층이 권한 프로필을 쓰면 읽기 전용 프로필 옵션을 뒤에 더한다.
+ * 왜 둘 다: 프로필(`default_permissions`)이 있으면 Codex는 `sandbox_mode`를 무시한다. 프로필이 없으면 `sandbox_mode`가 그대로 쓰인다.
+ */
+function codexReadOnly(isolation: IsolationLayer): string[] {
+  return ['-c', 'sandbox_mode="read-only"', ...(isolation.readOnlyFlags?.('Codex') ?? [])];
+}
+
 function agentArgs(agent: Agent, spec: RunSpec, isolation: IsolationLayer): string[] {
   const iso = [...isolation.flags(agent)];
   if (agent === 'Claude') {
@@ -78,7 +86,7 @@ function agentArgs(agent: Agent, spec: RunSpec, isolation: IsolationLayer): stri
   // 지시문은 `-`로 표준 입력에서 읽게 한다.
   return [
     'exec', ...(spec.resume ? ['resume'] : []), ...CODEX_FIXED, ...iso,
-    ...(spec.readOnly ? ['-c', 'sandbox_mode="read-only"'] : []),
+    ...(spec.readOnly ? codexReadOnly(isolation) : []),
     '--model', spec.model, '-c', `model_reasoning_effort="${spec.effort}"`,
     ...(spec.resume ? [spec.resume] : []), '-',
   ];
@@ -120,6 +128,6 @@ export function sessionOptions(agent: Agent, isolation: IsolationLayer, kind: Ru
   const iso = isolation.flags(agent);
   const words = agent === 'Claude'
     ? [...CLAUDE_FIXED, ...iso, ...(readOnly ? ['--tools', 'Read,Glob,Grep'] : []), ...(kind === 'resume' ? ['--resume'] : [])]
-    : ['exec', ...(kind === 'resume' ? ['resume'] : []), ...CODEX_FIXED, ...iso, ...(readOnly ? ['-c', 'sandbox_mode="read-only"'] : [])];
+    : ['exec', ...(kind === 'resume' ? ['resume'] : []), ...CODEX_FIXED, ...iso, ...(readOnly ? codexReadOnly(isolation) : [])];
   return words.join(' ');
 }

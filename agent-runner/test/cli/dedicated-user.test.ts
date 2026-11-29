@@ -1,11 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
 import { buildLaunch, sessionOptions, type RunSpec } from '../../src/cli/args.ts';
 import {
-  agentControl, agentIsolationConfig, agentLoginRun, cliEntryPoint, DEDICATED_FLAGS, dedicatedUserIsolation, DedicatedUserError, selectIsolation, type DedicatedUserConfig,
+  agentControl, agentIsolationConfig, agentLoginRun, cliEntryPoint, CODEX_DENIED_PATHS, DEDICATED_FLAGS, dedicatedUserIsolation, DedicatedUserError, selectIsolation, type DedicatedUserConfig,
 } from '../../src/cli/dedicated-user.ts';
 import { IsolationUndecidedError, PENDING_ISOLATION } from '../../src/cli/isolation.ts';
 import type { RunCommand } from '../../src/readiness/command.ts';
 import { scopeProbeReply } from '../helpers/scope-probe.ts';
+import { withUserScope } from '../../src/exec/scope.ts';
 
 /** 「계정이 있다고 가정한」 설정. 실제 계정·sudo는 쓰지 않는다(명령 구성만 본다). */
 const cfg: DedicatedUserConfig = { user: 'awbs-agent', root: '/srv/agentwbs', exec: '/usr/local/libexec/awbs-agent-exec' };
@@ -21,6 +22,22 @@ const links: Record<string, string> = {
   '/srv/agentwbs/worktrees/p1/escape': '/home/keeproll/.agentwbs/state',
 };
 const realpath = (p: string) => links[p] ?? p;
+/**
+ * 전용 계정 Codex 권한 옵션(bwrap 2026-11-29). 글자 그대로 적는다: 이 값이 바뀌면 관측 등급 조합도 바뀌므로 시험이 알려야 한다.
+ * `/mnt`·`/Docker`를 읽기 금지로 둔 권한 프로필을 기본으로 고른다. 그래야 Codex가 `/mnt/wslg/distro` 마스크를 만들지 않는다.
+ */
+const CODEX_DEDICATED = [
+  '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"',
+  '-c', 'permissions.awbs-workspace.extends=":workspace"', '-c', 'permissions.awbs-workspace.filesystem={"/mnt"="deny","/Docker"="deny"}',
+  '-c', 'permissions.awbs-read-only.extends=":read-only"', '-c', 'permissions.awbs-read-only.filesystem={"/mnt"="deny","/Docker"="deny"}',
+  '-c', 'default_permissions="awbs-workspace"',
+];
+/** `-c key=value` 목록에서 key의 마지막 값(Codex는 같은 key를 뒤의 값으로 덮어쓴다). */
+function lastConfig(args: readonly string[], key: string): string | undefined {
+  let found: string | undefined;
+  args.forEach((arg, i) => { if (args[i - 1] === '-c' && arg.startsWith(`${key}=`)) found = arg.slice(key.length + 1); });
+  return found;
+}
 const iso = dedicatedUserIsolation(cfg, { realpath });
 const spec: RunSpec = { model: 'gpt-6.2-sol', effort: 'high', cwd: '/srv/agentwbs/worktrees/p1/attempt-1', prompt: 'TASK-0001 지시문' };
 const hostEnv: NodeJS.ProcessEnv = {
@@ -67,7 +84,7 @@ describe('dedicatedUserIsolation — sudo로 래퍼만 Agent 계정으로 실행
       '-n', '-u', 'awbs-agent', '--', '/usr/local/libexec/awbs-agent-exec', 'run', '--agent', 'codex', '--cwd', spec.cwd, '--env', 'LANG=ko_KR.UTF-8', '--',
       CODEX_REAL, '-c', 'check_for_update_on_startup=false', 'exec', '--json', '--disable', 'hooks',
       '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false', '-c', 'agents.enabled=false',
-      '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"', '--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"', '-',
+      ...CODEX_DEDICATED, '--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"', '-',
     ]);
     expect(l.cwd).toBe(spec.cwd);
     expect(l.stdin).toBe('TASK-0001 지시문');
@@ -136,8 +153,40 @@ describe('dedicatedUserIsolation — sudo로 래퍼만 Agent 계정으로 실행
       .toThrow(expect.objectContaining({ code: 'cwd_outside_agent_root' }));
   });
 
+  test('Codex sandbox: /mnt·/Docker를 읽기 금지한 권한 프로필이 실제로 고른 프로필이다(WSLg 마스크가 /mnt를 지나가지 않게)', () => {
+    expect([...CODEX_DENIED_PATHS]).toEqual(['/mnt', '/Docker']);
+    const l = buildLaunch('Codex', '/srv/agentwbs/cli/codex/current/bin/codex', spec, { env: hostEnv, isolation: iso });
+    const cli = l.args.slice(l.args.indexOf(CODEX_REAL) + 1);
+    expect(lastConfig(cli, 'default_permissions')).toBe('"awbs-workspace"');
+    expect(lastConfig(cli, 'permissions.awbs-workspace.extends')).toBe('":workspace"');
+    expect(lastConfig(cli, 'permissions.awbs-workspace.filesystem')).toBe('{"/mnt"="deny","/Docker"="deny"}');
+    expect(lastConfig(cli, 'approval_policy')).toBe('"never"');
+  });
+
+  test('Planning 읽기 전용: 마지막 default_permissions가 읽기 전용 프로필이다(프로필이 있으면 Codex는 sandbox_mode를 무시한다)', () => {
+    for (const resume of [undefined, '019a7c1e-3b2f-7d40']) {
+      const l = buildLaunch('Codex', '/srv/agentwbs/cli/codex/current/bin/codex', { ...spec, readOnly: true, ...(resume && { resume }) }, { env: hostEnv, isolation: iso });
+      const cli = l.args.slice(l.args.indexOf(CODEX_REAL) + 1);
+      expect(lastConfig(cli, 'default_permissions')).toBe('"awbs-read-only"');
+      expect(lastConfig(cli, 'sandbox_mode')).toBe('"read-only"');
+      expect(lastConfig(cli, 'permissions.awbs-read-only.extends')).toBe('":read-only"');
+      expect(lastConfig(cli, 'permissions.awbs-read-only.filesystem')).toBe('{"/mnt"="deny","/Docker"="deny"}');
+      // 읽기 전용 옵션은 모델 인자 앞(설정 덮어쓰기 순서)에 있다.
+      expect(cli.lastIndexOf('default_permissions="awbs-read-only"')).toBeLessThan(cli.indexOf('--model'));
+    }
+    const write = buildLaunch('Codex', '/srv/agentwbs/cli/codex/current/bin/codex', spec, { env: hostEnv, isolation: iso });
+    expect(lastConfig(write.args, 'default_permissions')).toBe('"awbs-workspace"');
+  });
+
+  test('사용자 scope로 감싸도 읽기 전용 프로필 옵션이 그대로 전해진다', () => {
+    const scoped = withUserScope(iso);
+    expect(scoped.readOnlyFlags?.('Codex')).toEqual(['-c', 'default_permissions="awbs-read-only"']);
+    expect(sessionOptions('Codex', scoped, 'new', true)).toBe(sessionOptions('Codex', iso, 'new', true));
+  });
+
   test('관측 등급 조합의 옵션에 전용 계정 권한 모드가 들어간다(격리가 바뀌면 조합도 바뀜)', () => {
-    expect(sessionOptions('Codex', iso, 'new')).toBe('exec --json --disable hooks -c features.multi_agent=false -c features.multi_agent_v2=false -c agents.enabled=false -c approval_policy="never" -c sandbox_mode="workspace-write"');
+    expect(sessionOptions('Codex', iso, 'new')).toBe(`exec --json --disable hooks -c features.multi_agent=false -c features.multi_agent_v2=false -c agents.enabled=false ${CODEX_DEDICATED.join(' ')}`);
+    expect(sessionOptions('Codex', iso, 'new', true)).toBe(`exec --json --disable hooks -c features.multi_agent=false -c features.multi_agent_v2=false -c agents.enabled=false ${CODEX_DEDICATED.join(' ')} -c sandbox_mode="read-only" -c default_permissions="awbs-read-only"`);
     expect(sessionOptions('Claude', iso, 'resume')).toBe(`-p --output-format stream-json --verbose --settings {"disableAllHooks":true} --disallowedTools Agent,Task ${DEDICATED_FLAGS.Claude.join(' ')} --resume`);
     expect(sessionOptions('Codex', iso, 'new')).not.toBe(sessionOptions('Codex', PENDING_ISOLATION, 'new'));
   });

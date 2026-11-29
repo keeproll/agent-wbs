@@ -25,6 +25,7 @@ test('scope 이름은 awbs-<uuid>만 받고, cgroup 위치는 사용자 systemd�
 test('withUserScope: 안쪽 계층이 거부하면 scope로 감싸지 않고 그 거부를 그대로 올린다', () => {
   const layer = withUserScope(PENDING_ISOLATION);
   expect(layer.flags('Codex')).toEqual([]);
+  expect(layer.readOnlyFlags?.('Codex')).toEqual([]);
   expect(() => layer.wrap({ file: '/bin/true', args: [], env: {}, cwd: '/', stdin: '' }, 'Codex')).toThrow(expect.objectContaining({ code: 'isolation_undecided' }));
 });
 

@@ -26,6 +26,11 @@ export interface Launch {
 export interface IsolationLayer {
   readonly name: string;
   flags(agent: Agent): readonly string[];
+  /**
+   * 읽기 전용 실행(`RunSpec.readOnly`)에 더하는 CLI 옵션. 기본 읽기 전용 옵션(Codex `sandbox_mode="read-only"`) 뒤에 붙는다.
+   * 왜: `flags`가 Codex 권한 프로필(`default_permissions`)을 고르면 Codex는 `sandbox_mode`를 무시한다. 그때는 읽기 전용 프로필로 바꿔야 한다.
+   */
+  readOnlyFlags?(agent: Agent): readonly string[];
   wrap(launch: Launch, agent: Agent): Launch;
   /**
    * ①·CI 검사 명령(Agent 코드의 시험·빌드)을 감싼다(조정자 결정 1). `launch.file`은 명령 이름 또는 작업 폴더 안 경로다.

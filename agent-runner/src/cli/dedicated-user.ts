@@ -32,14 +32,45 @@ export class DedicatedUserError extends Error {
 }
 
 /**
+ * Codex sandbox 안에서 가릴 WSL 경로(bwrap 2026-11-29 조사, docs/isolation.md §8).
+ * - 왜: Codex(0.172.0)는 WSL에서 `/mnt/wslg/distro`(배포판 루트의 중복 보기)를 `--tmpfs`로 가린다. bwrap은 그 자리를 찾으려고
+ *   `/mnt`를 지나가야 하는데, 격리 설치가 Agent 계정의 `/mnt` 접근을 막아 두어 「Can't mkdir parents for /mnt/wslg/distro」로 시작부터 실패했다.
+ * - Codex 정책이 조상(`/mnt`)을 이미 가리면 이 마스크를 생략한다(codex linux-sandbox `bwrap.rs`, 시험 `wslg_mask_is_omitted_when_policy_already_hides_an_ancestor`).
+ *   `/mnt`는 Agent가 지나갈 필요 없는 `--tmpfs /mnt`로 통째로 가려지므로 Windows 드라이브(/mnt/c 등)와 WSLg 중복 루트가 함께 사라진다.
+ * - `/Docker`: Docker Desktop의 Windows 쪽 폴더. 격리 설치가 OS 권한으로도 막는 경로라 sandbox에서도 같이 가린다. 없는 경로는 Codex가 건너뛴다.
+ * - OS 권한(ACL) 차단은 그대로다. 이 설정은 그 위의 두 번째 울타리다.
+ */
+export const CODEX_DENIED_PATHS = ['/mnt', '/Docker'] as const;
+/** 권한 프로필 하나: Codex 기본 프로필(`:workspace`·`:read-only`)을 이어받고 `CODEX_DENIED_PATHS`만 읽기 금지로 더한다. */
+function codexProfile(name: string, parent: ':workspace' | ':read-only'): string[] {
+  const deny = CODEX_DENIED_PATHS.map((path) => `"${path}"="deny"`).join(',');
+  return ['-c', `permissions.${name}.extends="${parent}"`, '-c', `permissions.${name}.filesystem={${deny}}`];
+}
+
+/**
  * 전용 계정 안에서 쓰는 CLI 권한 모드. 이 값도 관측 등급 조합의 「옵션」에 들어간다(`sessionOptions`).
  * - 왜 CLI 승인 창을 끄나: 세션은 사람이 없는 `-p`·`exec` 실행이라 승인을 물으면 명령(시험·빌드)을 못 돌린다.
  *   대신 OS 계정이 실제 경계다(Runner 홈·비밀값·다른 프로젝트를 OS 권한으로 막는다).
  * - Codex는 CLI sandbox(workspace-write)를 함께 켜 둔다. 두 번째 울타리다. 단 네트워크가 막히므로 M8 실검증에서 확인한다.
+ *   실제로는 `default_permissions`의 권한 프로필(`awbs-workspace` = `:workspace` + `CODEX_DENIED_PATHS` 읽기 금지)이 쓰인다.
+ *   `sandbox_mode`는 프로필을 모르는 Codex를 위한 같은 뜻의 값으로 남긴다.
  */
 export const DEDICATED_FLAGS: Readonly<Record<Agent, readonly string[]>> = {
   Claude: ['--permission-mode', 'bypassPermissions'],
-  Codex: ['-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"'],
+  Codex: [
+    '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"',
+    ...codexProfile('awbs-workspace', ':workspace'), ...codexProfile('awbs-read-only', ':read-only'),
+    '-c', 'default_permissions="awbs-workspace"',
+  ],
+};
+
+/**
+ * Planning 같은 읽기 전용 실행. `default_permissions`가 있으면 Codex는 `sandbox_mode`를 보지 않는다(0.172.0 실측).
+ * 그래서 읽기 전용은 반드시 읽기 전용 프로필로 바꿔야 한다. 빠뜨리면 쓰기 가능한 프로필로 돈다.
+ */
+export const DEDICATED_READ_ONLY_FLAGS: Readonly<Record<Agent, readonly string[]>> = {
+  Claude: [],
+  Codex: ['-c', 'default_permissions="awbs-read-only"'],
 };
 
 /**
@@ -137,6 +168,7 @@ export function dedicatedUserIsolation(cfg: DedicatedUserConfig, deps: Dedicated
   return {
     name: 'dedicated-user',
     flags: (agent) => DEDICATED_FLAGS[agent],
+    readOnlyFlags: (agent) => DEDICATED_READ_ONLY_FLAGS[agent],
     wrap(launch: Launch, agent: Agent): Launch {
       const outside = '작업 폴더가 Agent 작업 영역(worktrees) 밖입니다.';
       const cwd = real(launch.cwd, 'cwd_outside_agent_root', outside);

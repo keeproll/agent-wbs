@@ -90,6 +90,7 @@ export function withUserScope(inner: IsolationLayer): IsolationLayer {
   return {
     name: `${inner.name}+user-scope`,
     flags: (agent: Agent) => inner.flags(agent),
+    readOnlyFlags: (agent: Agent) => inner.readOnlyFlags?.(agent) ?? [],
     wrap: (launch: Launch, agent: Agent) => inUserScope(inner.wrap(launch, agent)),
     // ①·CI 명령도 같은 사용자 scope 안에서 돈다. 안쪽 계층에 command가 없으면 scope로 감쌀 대상도 없으므로 거부한다.
     command: (launch: Launch) => {
