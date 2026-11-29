@@ -615,6 +615,21 @@ export const runnerOperations = [
   }),
   operation({
     ...runner,
+    id: 'checkExternalWrite',
+    method: 'GET',
+    path: '/api/runner/external-write',
+    summary: 'job 임대가 없는 Runner 외부 쓰기(입력 PR 표시) 직전의 서버 관문. 허용이면 204, 아니면 409 EXTERNAL_WRITE_BLOCKED',
+    /*
+     * 입력 PR(prototype/만 바꾼 owner PR)의 agentwbs/int 표시는 서버 job 없이 Runner가 주기로 붙인다(D1=C).
+     * 서버는 job 경로와 같은 assertExternal(외부 쓰기 권한 granted·현재 host·GitHub 연결 차단 규칙)을 적용한다.
+     * hostId·bootId가 서버가 아는 현재 host와 다르면(PC 변경 뒤 남은 낡은 Runner) 거부한다. 상태를 바꾸지 않는다.
+     */
+    query: Body({ hostId: Text, bootId: Text }),
+    responses: { 204: null },
+    errors: ['EXTERNAL_WRITE_BLOCKED'],
+  }),
+  operation({
+    ...runner,
     id: 'getDesignApplyJob',
     method: 'GET',
     path: '/api/runner/design/jobs/:id',

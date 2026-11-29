@@ -786,6 +786,26 @@ export function createGitHubClient(options: GitHubClientOptions) {
       throw failure(raw, 'DELETE ref');
     },
 
+    /**
+     * main으로 가는 열린 PR 목록(쓰기 없음). 입력 PR 검사(D1=C)가 후보를 고를 때 쓴다.
+     * `sameRepository`: head가 이 저장소의 브랜치인지(fork PR이 아닌지). 저장소가 지워진 fork는 false다.
+     * status 목록처럼 `Link`를 따라가지 않고 같은 경로에서 page만 올린다. 10페이지(1000개)를 넘으면 잘라 돌려주지 않고 던진다.
+     */
+    async listOpenPullRequests(): Promise<(PullRequest & { baseRef: string | null; sameRepository: boolean })[]> {
+      const out: (PullRequest & { baseRef: string | null; sameRepository: boolean })[] = [];
+      for (let page = 1; ; page += 1) {
+        if (page > 10) throw new GitHubError('열린 PR이 10페이지를 넘어 모두 읽지 못함', -1, false);
+        const raw = await call('GET', `${repoPath}/pulls`, { query: { state: 'open', base: 'main', per_page: '100', page: String(page) } });
+        if (raw.status !== 200) throw failure(raw, 'GET pulls');
+        const items = raw.body as (PullJson & { head: { repo?: { full_name?: string } | null }; base: { ref?: string } })[];
+        for (const item of items) {
+          out.push({ ...toPull(item), baseRef: item.base.ref ?? null, sameRepository: item.head.repo?.full_name?.toLowerCase() === `${repo.owner}/${repo.repo}`.toLowerCase() });
+        }
+        if (!/rel="next"/.test(raw.headers.get('link') ?? '') || items.length === 0) break;
+      }
+      return out;
+    },
+
     /** 원격 main의 SHA. 저장소가 비었으면 null. */
     async mainSha(): Promise<string | null> {
       const raw = await call('GET', `${repoPath}/branches/main`);

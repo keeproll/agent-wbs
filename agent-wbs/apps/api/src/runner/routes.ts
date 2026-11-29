@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { PlatformError } from '../platform/errors.ts';
 import { inEpoch } from '../platform/transaction.ts';
 import { RunnerRepository, required } from './repository.ts';
-import { caps, claim, checkedJob, release, requestRun, runGrade, start, retryFailedAttempt, wireCaps, type Proof } from './service.ts';
+import { assertExternal, caps, claim, checkedJob, release, requestRun, runGrade, start, retryFailedAttempt, wireCaps, type Proof } from './service.ts';
 import { reportConcurrency, reportHost } from './telemetry.ts';
 import { runnerState } from './state.ts';
 import { installResetRunner } from '../reset/routes.ts';
@@ -253,4 +253,13 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
       inputCheckMinutes: 5, inputRecheck: await repo.inputRecheck(), inputCheckRequest: await repo.inputCheckRequest(), readinessCheckRequest: settings.readiness_check_request, githubMode: (await repo.githubSettings())?.mode ?? 'gh', ci: { nightAt: ci.night_at, retry: ci.retry, deployUrl: ci.deploy_url,quarantined:await repo.quarantinedTests() },claudeModels:models.claudeModels,cliGrades,closedBranches:await repo.closedBranches() };
   });
   route('getRunnerState', repo => runnerState(repo));
+  // 입력 PR 표시(D1=C)처럼 job 임대가 없는 Runner 외부 쓰기의 관문. 요청한 Runner가 서버가 아는 현재 host·boot여야 한다.
+  route('checkExternalWrite', async (repo, r) => {
+    const q = r.query as { hostId: string; bootId: string };
+    const host = await repo.host();
+    if (!host || host.host_id !== q.hostId || host.boot_id !== q.bootId) {
+      throw new PlatformError('EXTERNAL_WRITE_BLOCKED', { generation: (await repo.authority())?.generation });
+    }
+    await assertExternal(repo);
+  }, 204);
 }
