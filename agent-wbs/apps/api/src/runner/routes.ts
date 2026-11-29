@@ -260,6 +260,8 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     if (!host || host.host_id !== q.hostId || host.boot_id !== q.bootId) {
       throw new PlatformError('EXTERNAL_WRITE_BLOCKED', { generation: (await repo.authority())?.generation });
     }
+    // job claim과 같이 초기화 정리가 남아 있으면 쓰지 않는다(FIX-C 리뷰 F6).
+    if (await repo.cleanup()) throw new PlatformError('CLEANUP_PENDING');
     await assertExternal(repo);
   }, 204);
 }

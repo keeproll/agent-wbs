@@ -26929,7 +26929,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Error",
-            "description": "EPOCH_MISMATCH, EXTERNAL_WRITE_BLOCKED"
+            "description": "CLEANUP_PENDING, EPOCH_MISMATCH, EXTERNAL_WRITE_BLOCKED"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited",
@@ -26952,6 +26952,7 @@
             "RUNNER_UNAUTHORIZED"
           ],
           "409": [
+            "CLEANUP_PENDING",
             "EPOCH_MISMATCH",
             "EXTERNAL_WRITE_BLOCKED"
           ],

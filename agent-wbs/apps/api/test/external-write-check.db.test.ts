@@ -74,6 +74,16 @@ describe('checkExternalWrite(입력 PR 표시 관문)', () => {
     expect(r.json()).toMatchObject({ error: { code: 'EXTERNAL_WRITE_BLOCKED' } });
   });
 
+  test('초기화 정리가 남아 있으면 409 CLEANUP_PENDING(job claim과 같다)', async () => {
+    await owner.query("update system_state set cleanup_status='pending' where id=1");
+    try {
+      const r = await check('host-a', 'boot-a');
+      expect(r.statusCode, r.body).toBe(409);
+      expect(r.json()).toMatchObject({ error: { code: 'CLEANUP_PENDING' } });
+    } finally { await owner.query("update system_state set cleanup_status='none' where id=1"); }
+    expect((await check('host-a', 'boot-a')).statusCode).toBe(204);
+  });
+
   test('Runner 토큰이 없으면 401이고, 확인은 상태를 바꾸지 않는다', async () => {
     expect((await check('host-a', 'boot-a', false)).statusCode).toBe(401);
     const before = (await owner.query('select * from external_write_authority')).rows;

@@ -155,15 +155,21 @@ PR 병합도 호출하지 않는다.
 4. merge-base diff로 바뀐 경로를 구한다. 이름 변경은 끈다(`checkTask`와 같음).
    하나라도 `prototype/` 밖이면 표시하지 않는다.
 5. 무료 검사를 한다. 유료 호출과 명령 실행은 없다.
-   - head의 `prototype/` 전체: 경로 형식, 일반 파일만(symlink·submodule 금지)
+   - head의 `prototype/` 전체: 항목이 하나 이상(전체 삭제 금지), 경로 형식(`.git`은 대소문자 무시), 일반 파일만(symlink·submodule 금지)
    - 바뀐 파일: 금지 파일 이름(`.env`·키 파일 등), 크기(파일당 20MB, 합계 100MB), Git LFS 포인터 형식, 높은 확신의 비밀 패턴
+     - LFS 포인터는 선언한 실물 크기로 한도를 본다.
+     - 비밀 패턴은 바이너리·큰 파일도 20MB 한도 안이면 모두 본다. NUL을 뺀 글도 본다(UTF-16 등).
+   - PR 중간 커밋이 새로 만든 `prototype/` blob: 비밀 패턴·파일 한도. merge 방식 병합이면 main 기록에 남기 때문이다.
    - 입력 사본(`checkoutInput`)이 거부할 입력은 병합 전에 막는다.
+   - 한계: 비밀 패턴은 오탐을 피하려 좁게 잡았다(로그 마스킹 `security/redact.ts`보다 좁다). 병합 커밋이 직접 만든 내용은 head 트리로만 본다.
 6. 통과하면 `success`를 붙인다. 설명은 「입력 PR: prototype만 변경, Runner 무료 검사 통과」다.
    실패하면 `failure`를 붙이고 설명에 이유를 적는다(140자).
-   같은 SHA의 최신 `agentwbs/int`가 같은 상태·설명이면 쓰지 않는다(멱등).
+   설명은 클라이언트와 같은 순서(비밀값 가리기 → 자르기)로 만든다.
+   같은 SHA의 최신 `agentwbs/int`가 같은 상태·설명이면 쓰지 않는다(멱등). 같은 실행에서는 `main:head` 쌍으로 기억한다.
+   main이 앞으로 가면 같은 head도 다시 판정한다.
 7. 쓰기는 status 하나뿐이다.
-   - 전송 바로 앞에서 서버 `GET /api/runner/external-write`를 부른다. 서버는 job 경로와 같은 `assertExternal`과 현재 host·boot 대조를 한다.
-   - 그다음 클라이언트의 M4 관문(배포 키 검사)을 지난다.
+   - 순서: 클라이언트의 M4 관문(배포 키 검사) → 토큰 준비 → 서버 관문 → 전송.
+   - 서버 관문은 전송 바로 앞에서 부르는 `GET /api/runner/external-write`다. job 경로와 같은 `assertExternal`, 현재 host·boot 대조, 초기화 정리 대기 확인(`CLEANUP_PENDING`)을 한다.
    - 어느 쪽이든 거부하면 쓰지 않는다.
 
 ## 검증

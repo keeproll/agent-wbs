@@ -622,11 +622,12 @@ export const runnerOperations = [
     /*
      * 입력 PR(prototype/만 바꾼 owner PR)의 agentwbs/int 표시는 서버 job 없이 Runner가 주기로 붙인다(D1=C).
      * 서버는 job 경로와 같은 assertExternal(외부 쓰기 권한 granted·현재 host·GitHub 연결 차단 규칙)을 적용한다.
-     * hostId·bootId가 서버가 아는 현재 host와 다르면(PC 변경 뒤 남은 낡은 Runner) 거부한다. 상태를 바꾸지 않는다.
+     * hostId·bootId가 서버가 아는 현재 host와 다르면(PC 변경 뒤 남은 낡은 Runner) 거부한다.
+     * 초기화 정리가 남아 있으면(job claim과 같이) 409 CLEANUP_PENDING. 상태를 바꾸지 않는다.
      */
     query: Body({ hostId: Text, bootId: Text }),
     responses: { 204: null },
-    errors: ['EXTERNAL_WRITE_BLOCKED'],
+    errors: ['EXTERNAL_WRITE_BLOCKED', 'CLEANUP_PENDING'],
   }),
   operation({
     ...runner,

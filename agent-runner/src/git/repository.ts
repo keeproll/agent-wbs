@@ -1119,8 +1119,9 @@ export class GitRepository {
    * 입력 PR 검사 재료. 경로 판정은 Task 검사(`checkTask`)와 같이 merge-base diff에 이름 변경을 끈다(이동은 이전·새 경로 둘 다).
    * - changed: merge-base(base, head)..head에서 바뀐 모든 경로.
    * - entries: head의 `prototype/` 아래 모든 항목(`ls-tree -r -l`). 경로 검사는 호출자가 하므로 여기서 던지지 않는다.
+   * - history: merge-base..head의 PR 커밋들이 `prototype/`에 새로 만든 일반 파일 blob(중복 제거, 크기 포함). 비밀 검사용이다.
    */
-  async inputPullSnapshot(base: string, head: string): Promise<{ changed: string[]; entries: { mode: string; type: string; oid: string; size: number | null; path: string }[] }> {
+  async inputPullSnapshot(base: string, head: string): Promise<{ changed: string[]; entries: { mode: string; type: string; oid: string; size: number | null; path: string }[]; history: { path: string; oid: string; size: number }[] }> {
     const mergeBase = await this.taskBase(base, head);
     const changed = (await this.git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', mergeBase, sha(head), '--'])).toString('utf8').split('\0').filter(Boolean);
     const records = (await this.git(['ls-tree', '-r', '-l', '-z', sha(head), '--', 'prototype/'])).toString('utf8').split('\0').filter(Boolean);
@@ -1130,7 +1131,25 @@ export class GitRepository {
       if (tab < 0 || !mode || !type || !oid || size === undefined) throw new GitSafetyError('git tree 형식이 올바르지 않습니다.');
       return { mode, type, oid, size: /^\d+$/.test(size) ? Number(size) : null, path: record.slice(tab + 1) };
     });
-    return { changed, entries };
+    // 중간 커밋이 넣었다가 지운 내용도 병합(merge 방식)하면 main 기록에 남는다. PR 커밋들이 새로 만든 prototype/ blob을 모은다.
+    // 병합 커밋은 --raw에 나오지 않는다(main 쪽 내용이다). 크기는 cat-file --batch-check로 읽는다.
+    const log = (await this.git(['log', '--raw', '--no-renames', '--no-abbrev', '-z', '--format=', '--diff-filter=AMT', `${mergeBase}..${sha(head)}`, '--', 'prototype/'])).toString('utf8').split('\0').filter(Boolean);
+    const found = new Map<string, string>();
+    for (let i = 0; i + 1 < log.length; i += 2) {
+      const [, newMode, , newBlob] = (log[i] ?? '').replace(/^\s*:/, '').split(' ');
+      const path = log[i + 1] ?? '';
+      if (newBlob && ['100644', '100755'].includes(newMode ?? '') && !found.has(newBlob)) found.set(newBlob, path);
+    }
+    const history: { path: string; oid: string; size: number }[] = [];
+    if (found.size > 0) {
+      const sizes = (await this.git(['cat-file', '--batch-check=%(objectname) %(objectsize)'], `${[...found.keys()].join('\n')}\n`)).toString('utf8').trim().split('\n');
+      for (const line of sizes) {
+        const [oid, size] = line.split(' ');
+        if (!oid || !size || !/^\d+$/.test(size) || !found.has(oid)) throw new GitSafetyError('중간 커밋 blob 크기를 읽지 못했습니다.');
+        history.push({ path: found.get(oid) ?? '', oid, size: Number(size) });
+      }
+    }
+    return { changed, entries, history };
   }
 
   /** 입력 PR 검사: blob 하나의 내용(크기는 호출자가 먼저 확인한다). */

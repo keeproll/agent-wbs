@@ -119,6 +119,49 @@ describe('prototype만 바꾼 PR', () => {
   });
 });
 
+describe('리뷰 FIX-C 수정(git)', () => {
+  test('F1 prototype/을 통째로 지우는 PR은 failure(입력 사본이 거부할 입력)', async () => {
+    git(source, 'checkout', '-B', 'input/wipe', 'main');
+    git(source, 'rm', '-rq', 'prototype');
+    const head = commit(source); git(source, 'checkout', 'main');
+    pulls.push({ number: 20, branch: 'input/wipe' }); publish({ number: 20, branch: 'input/wipe' });
+    expect(await checker().run()).toEqual([{ pr: 20, kind: 'marked', headSha: head, state: 'failure', description: failureDescription(['prototype 입력 없음(prototype/)']) }]);
+  });
+
+  test('F5 중간 커밋에 넣었다가 지운 비밀도 잡는다', async () => {
+    git(source, 'checkout', '-B', 'input/hist', 'main');
+    await file(join(source, 'prototype/docs/guide.md'), `# 실수\nxoxb-${'1'.repeat(20)}\n`); commit(source);
+    await file(join(source, 'prototype/docs/guide.md'), '# 고침\n'); const head = commit(source);
+    git(source, 'checkout', 'main');
+    pulls.push({ number: 21, branch: 'input/hist' }); publish({ number: 21, branch: 'input/hist' });
+    expect(await checker().run()).toEqual([{ pr: 21, kind: 'marked', headSha: head, state: 'failure',
+      description: failureDescription(['중간 커밋 비밀 패턴(Slack 토큰)(prototype/docs/guide.md)']) }]);
+  });
+
+  test('F3 main이 앞으로 가면 같은 head도 다시 판정한다(섞임 → prototype만)', async () => {
+    // main 후보 A(src 변경) 위에서 prototype만 바꾼 PR. main이 A 전이면 섞임, A로 오면 prototype만이다.
+    git(source, 'checkout', '-B', 'next', 'main');
+    await file(join(source, 'src/future.ts'), 'export {};\n'); const a = commit(source);
+    const pr = { number: 22, branch: 'input/ahead' };
+    await branch(pr, { 'prototype/a.md': 'a' }, 'next');
+    const c = checker();
+    expect(await c.run()).toMatchObject([{ pr: 22, kind: 'skipped', reason: 'not_input' }]);
+    expect(await c.run()).toMatchObject([{ pr: 22, kind: 'skipped', reason: 'seen' }]);
+    git(remote, 'update-ref', 'refs/heads/main', a);
+    expect(await c.run()).toMatchObject([{ pr: 22, kind: 'marked', state: 'success' }]);
+  });
+
+  test('F4 가린 설명도 재시작 뒤 멱등(같은 failure를 다시 쓰지 않는다)', async () => {
+    const head = await branch({ number: 23, branch: 'input/masked' }, { 'prototype/password=hunter2.key': 'x' });
+    const [first] = await checker().run();
+    expect(first).toMatchObject({ kind: 'marked', state: 'failure' });
+    expect(posted[0]?.description).not.toContain('hunter2');
+    expect(await checker().run()).toMatchObject([{ pr: 23, kind: 'unchanged', headSha: head }]);
+    expect(await checker().run()).toMatchObject([{ pr: 23, kind: 'unchanged' }]);
+    expect(posted).toHaveLength(1);
+  });
+});
+
 describe('표시하지 않는 PR', () => {
   test('prototype 밖 파일이 하나라도 섞이면 표시하지 않는다(Task 흐름 소관)', async () => {
     await branch({ number: 9, branch: 'input/mixed' }, { 'prototype/docs/guide.md': '# x\n', 'src/app.ts': 'export const a = 1;\n' });
@@ -190,26 +233,71 @@ describe('연결 실패·관문 거부', () => {
 
 describe('judgeInputPr 한도(git 없이)', () => {
   const blob = (path: string, size: number, oid = 'a'.repeat(40)) => ({ mode: '100644', type: 'blob', oid, size, path });
+  const keep = blob('prototype/keep.md', 1, 'b'.repeat(40));
+  type Entry = ReturnType<typeof blob>;
+  const snap = (changed: string[], entries: Entry[], history: { path: string; oid: string; size: number }[] = []) => ({ changed, entries, history });
+  const lfs = (size: number) => `version https://git-lfs.github.com/spec/v1\noid sha256:${'c'.repeat(64)}\nsize ${String(size)}\n`;
   test('파일 크기·합계 한도와 LFS 포인터 형식', async () => {
     const big = INPUT_PR_LIMITS.fileBytes + 1;
-    expect(await judgeInputPr({ changed: ['prototype/big.bin'], entries: [blob('prototype/big.bin', big)] }, async () => Buffer.alloc(0)))
+    expect(await judgeInputPr(snap(['prototype/big.bin'], [blob('prototype/big.bin', big)]), async () => Buffer.alloc(0)))
       .toEqual({ input: true, failures: ['파일 20MB 초과(prototype/big.bin)'] });
     const parts = Array.from({ length: 6 }, (_, i) => blob(`prototype/f${String(i)}.bin`, INPUT_PR_LIMITS.fileBytes));
-    expect(await judgeInputPr({ changed: parts.map((p) => p.path), entries: parts }, async () => Buffer.alloc(0))).toEqual({ input: true, failures: ['합계 100MB 초과(120MB)'] });
-    const lfs = 'version https://git-lfs.github.com/spec/v1\noid sha256:xyz\nsize 1\n';
-    expect(await judgeInputPr({ changed: ['prototype/a.png'], entries: [blob('prototype/a.png', lfs.length)] }, async () => Buffer.from(lfs)))
+    expect(await judgeInputPr(snap(parts.map((p) => p.path), parts), async () => Buffer.alloc(0))).toEqual({ input: true, failures: ['합계 100MB 초과(120MB)'] });
+    const bad = 'version https://git-lfs.github.com/spec/v1\noid sha256:xyz\nsize 1\n';
+    expect(await judgeInputPr(snap(['prototype/a.png'], [blob('prototype/a.png', bad.length)]), async () => Buffer.from(bad)))
       .toEqual({ input: true, failures: ['Git LFS 포인터 형식(prototype/a.png)'] });
   });
-  test('바이너리는 비밀 패턴을 보지 않고, 삭제만 한 PR도 입력 PR이다', async () => {
-    const binary = Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(`ghp_${'a'.repeat(36)}`)]);
-    expect(await judgeInputPr({ changed: ['prototype/font.woff2'], entries: [blob('prototype/font.woff2', binary.length)] }, async () => binary))
-      .toEqual({ input: true, failures: [] });
-    expect(await judgeInputPr({ changed: ['prototype/old.md'], entries: [] }, async () => Buffer.alloc(0))).toEqual({ input: true, failures: [] });
-    expect(await judgeInputPr({ changed: [], entries: [] }, async () => Buffer.alloc(0))).toEqual({ input: false });
+  test('F2 LFS 포인터는 선언한 실물 크기로 파일·합계 한도를 본다', async () => {
+    const tera = lfs(1_000_000_000_000);
+    expect(await judgeInputPr(snap(['prototype/a.png'], [blob('prototype/a.png', tera.length)]), async () => Buffer.from(tera)))
+      .toEqual({ input: true, failures: ['파일 20MB 초과(prototype/a.png)', '합계 100MB 초과(953675MB)'] });
+    const ok = lfs(1024);
+    expect(await judgeInputPr(snap(['prototype/a.png'], [blob('prototype/a.png', ok.length)]), async () => Buffer.from(ok))).toEqual({ input: true, failures: [] });
+    const near = lfs(INPUT_PR_LIMITS.fileBytes);
+    const many = Array.from({ length: 6 }, (_, i) => blob(`prototype/p${String(i)}.png`, near.length));
+    expect(await judgeInputPr(snap(many.map((m) => m.path), many), async () => Buffer.from(near))).toEqual({ input: true, failures: ['합계 100MB 초과(120MB)'] });
   });
-  test('설명은 140자로 잘라 클라이언트가 보내는 값과 같다', () => {
+  test('F5 비밀 검사는 NUL·UTF-16·큰 글·일반 sk- 키로 생략되지 않는다', async () => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    const cases: [string, Buffer, string][] = [
+      ['NUL 앞붙임', Buffer.concat([Buffer.from([0]), Buffer.from(token)]), 'GitHub 토큰'],
+      ['UTF-16', Buffer.from(`\ufeff${token}`, 'utf16le'), 'GitHub 토큰'],
+      ['2MB 넘는 글', Buffer.from(`${'x'.repeat(3 * 1024 * 1024)}\n${token}\n`), 'GitHub 토큰'],
+      ['일반 sk-', Buffer.from(`key=sk-${'Z'.repeat(40)}`), 'API 키'],
+    ];
+    for (const [name, content, label] of cases) {
+      expect(await judgeInputPr(snap(['prototype/f'], [blob('prototype/f', content.length)]), async () => content), name)
+        .toEqual({ input: true, failures: [`비밀 패턴(${label})(prototype/f)`] });
+    }
+  });
+  test('F5 중간 커밋이 넣었다 지운 blob도 비밀 패턴·크기 한도를 본다(head와 같은 blob은 한 번만)', async () => {
+    const head = Buffer.from('ok');
+    const old = Buffer.from(`AKIA${'A'.repeat(16)}`);
+    const read = async (oid: string) => (oid === 'd'.repeat(40) ? old : head);
+    expect(await judgeInputPr(snap(['prototype/a.md'], [blob('prototype/a.md', 2)], [
+      { path: 'prototype/a.md', oid: 'a'.repeat(40), size: 2 },
+      { path: 'prototype/a.md', oid: 'd'.repeat(40), size: old.length },
+      { path: 'prototype/huge.bin', oid: 'e'.repeat(40), size: INPUT_PR_LIMITS.fileBytes + 1 },
+    ]), read)).toEqual({ input: true, failures: ['중간 커밋 비밀 패턴(AWS 키)(prototype/a.md)', '중간 커밋 파일 20MB 초과(prototype/huge.bin)'] });
+  });
+  test('F1 prototype 전체 삭제는 실패, 일부 삭제는 입력 PR이고 통과', async () => {
+    expect(await judgeInputPr(snap(['prototype/old.md'], []), async () => Buffer.alloc(0))).toEqual({ input: true, failures: ['prototype 입력 없음(prototype/)'] });
+    expect(await judgeInputPr(snap(['prototype/old.md'], [keep]), async () => Buffer.alloc(0))).toEqual({ input: true, failures: [] });
+    expect(await judgeInputPr(snap([], []), async () => Buffer.alloc(0))).toEqual({ input: false });
+  });
+  test('F8 경로의 .git은 대소문자와 관계없이 거부한다', async () => {
+    for (const path of ['prototype/.GIT/config', 'prototype/a/.Git/x']) {
+      expect(await judgeInputPr(snap([path], [blob(path, 1), keep]), async () => Buffer.from('x')), path).toEqual({ input: true, failures: [`경로 형식(${path})`] });
+    }
+  });
+  test('바이너리 안의 짧은 ASCII는 비밀로 보지 않는다(실제 글꼴 오탐 없음은 보고서 참고)', async () => {
+    const binary = Buffer.concat([Buffer.from([0, 1, 2, 0xff]), Buffer.from('woff2 glyph names abc')]);
+    expect(await judgeInputPr(snap(['prototype/font.woff2'], [blob('prototype/font.woff2', binary.length)]), async () => binary)).toEqual({ input: true, failures: [] });
+  });
+  test('설명은 비밀값을 가린 뒤 140자로 잘라 클라이언트가 보내는 값과 같다', () => {
     const description = failureDescription(Array.from({ length: 30 }, (_, i) => `비밀 패턴(prototype/${String(i)}.md)`));
     expect(Array.from(description)).toHaveLength(140);
     expect(description.endsWith('…')).toBe(true);
+    expect(failureDescription(['금지 파일(prototype/password=hunter2.key)'])).toBe('입력 PR 검사 실패: 금지 파일(prototype/password=[REDACTED]');
   });
 });
