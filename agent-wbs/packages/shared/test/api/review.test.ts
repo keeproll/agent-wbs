@@ -105,7 +105,7 @@ test('F6 팀장은 모델별로는 허용만 쓴다(순서는 rankOrder 설정�
   for (const extra of [{ efforts: [{ key: 'ultra', level: 5 }] }, { rank: 9 }, { label: 'x' }, { isNew: false }]) {
     expect(accepts('putModelSettings', { updatedAt: T, models: [{ ...entry, ...extra }] }), JSON.stringify(extra)).toBe(false);
   }
-  const read = { ...entry, label: '5.5', rank: 1, isNew: false, efforts: [{ key: 'ultra', level: null }] };
+  const read = { ...entry, label: '5.5', rank: 1, isNew: false, available: true, efforts: [{ key: 'ultra', level: null }] };
   const order = { rankOrder: { Claude: [], Codex: ['gpt-5.5'] }, codexFamilyOrder: ['luna'], claudeModels: ['claude-haiku-5-5'] };
   expect(responds('getModelSettings', { updatedAt: T, models: [read], ...order })).toBe(true);
 });

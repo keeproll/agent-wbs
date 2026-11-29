@@ -54,6 +54,12 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
+test('available 키가 없는 옛 보고도 조회 응답은 available=true다', async () => {
+  await owner.query("update agent_models set report=report-'available' where model_id='gpt-6.2-sol'");
+  expect((await owner.query("select report ? 'available' as present from agent_models where model_id='gpt-6.2-sol'")).rows).toEqual([{ present: false }]);
+  expect((await models()).models.find(m => m.id === 'gpt-6.2-sol')).toMatchObject({ available: true });
+});
+
 test('실제 API·DB·RunnerApp: 허용·순서 저장 → 설정 유지 초기화 → 정리 완료 → 새 세션 → 모델 재보고에도 보존', async () => {
   const current = await models();
   expect(current.models).toHaveLength(6);
