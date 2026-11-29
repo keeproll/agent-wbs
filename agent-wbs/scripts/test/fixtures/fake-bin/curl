@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# 시험용 가짜 curl. 실제 로컬 서비스(예: 운영 서버 8443)에 닿지 않게 한다.
+# 부른 인자를 $FAKE_STATE/curl-calls 에 적고, 기본은 접속 실패(종료 코드 7, 진짜 curl의 「연결 못 함」)를 흉내 낸다.
+# health가 되는 상태를 흉내 내려면 시험이 PATH 앞에 성공하는 curl을 따로 둔다(리뷰 P1-3 시험).
+set -u
+[[ -n "${FAKE_STATE:-}" ]] && echo "curl $*" >> "$FAKE_STATE/curl-calls"
+echo "curl: (7) 가짜 curl: 접속하지 않음" >&2
+exit 7
