@@ -40,14 +40,14 @@ const hostReply = (total: number, hostChanged = false) => () => ({
   status: 200,
   body: { mode: 'auto', caps: caps(total), recommended: caps(total), hostChanged },
 });
-const concReply = (total: number, memReserveGB = 4) => () => ({ status: 200, body: { caps: { ...caps(total), memReserveGB } } });
+const concReply = (total: number, memReserveGB = 4) => () => ({ status: 200, body: { caps: { ...caps(total), memReserveGB }, pressure: { hold: false, swap: 'stable' } } });
 
 function setup(handlers: Parameters<typeof fakeApi>[0]) {
   let now = 0;
   const { api, calls } = fakeApi(handlers);
   const heavy = new HeavySemaphore(0);
   let n = 0;
-  const r = new ResourceReporter({ api, epoch: () => 7, idempotencyKey: () => `k${String((n += 1))}`, now: () => now, heavy });
+  const r = new ResourceReporter({ api, epoch: () => 7, idempotencyKey: () => `k${String((n += 1))}`, now: () => now, monotonic: () => now, heavy });
   return { r, calls, heavy, at: (t: number) => (now = t) };
 }
 
@@ -61,6 +61,49 @@ const warm = (r: ResourceReporter, at: (t: number) => void, toMin: number, fromM
     r.observe(res);
   }
 };
+
+test('서버의 swap 판정으로 보류·25% 감소를 묶고, 벽시각 역행에도 단조 시간·순번으로 보고한다', async () => {
+  let wall = Date.UTC(2026, 10, 29), mono = 0, hold = true;
+  const { api, calls } = fakeApi({ reportHost: hostReply(16), reportConcurrency: () => ({ status: 200,
+    body: { caps: { ...caps(16), memReserveGB: 4 }, pressure: { hold, swap: hold ? 'unknown' : 'stable' } } }) });
+  const r = new ResourceReporter({ api, epoch: () => 7, now: () => wall, monotonic: () => mono, heavy: new HeavySemaphore(0) });
+  await r.reportHost(HOST);
+  await r.reportConcurrency([], 0, { ...res, swapUsedGB: 0.028 });
+  expect(r.holdNew).toBe(true); expect(r.limit).toBe(4);
+  expect(r.canStart('Codex', 1, [])).toEqual({ ok: false, reason: 'memory_pressure' });
+  const first = calls.filter(c => c.id === 'reportConcurrency');
+  expect(first).toHaveLength(2);
+  expect(first[1]?.request.body?.adjust).toEqual({ from: 6, to: 4, reason: LIMIT_REASON.memory });
+  expect(first[0]?.request.body?.resources).toEqual(first[1]?.request.body?.resources);
+  wall -= 2300; mono += 180_000; hold = false;
+  await r.reportConcurrency([], 0, { ...res, swapUsedGB: 0.028 });
+  expect(r.holdNew).toBe(false);
+  const last = calls.at(-1)?.request.body;
+  expect(last?.at).toBe(new Date(wall).toISOString());
+  expect(last?.resources).toMatchObject({ observation: { sequence: 2, elapsedMs: 180_000 } });
+  r.sampleFailed(); expect(r.holdNew).toBe(true);
+  mono += 60_000;
+  await r.reportConcurrency([], 0, { ...res, swapUsedGB: 0.028 });
+  expect(r.holdNew).toBe(false);
+});
+
+test('기본 관측 시계는 벽시각과 분리된 OS 단조 시간이다', async () => {
+  let wall = Date.UTC(2026, 10, 29);
+  const { api, calls } = fakeApi({ reportHost: hostReply(16), reportConcurrency: concReply(16) });
+  const r = new ResourceReporter({ api, epoch: () => 7, now: () => wall, heavy: new HeavySemaphore(0) });
+  await r.reportHost(HOST);
+  const before = Number(process.hrtime.bigint()) / 1e6;
+  await r.reportConcurrency([], 0, res);
+  wall -= 2300;
+  await r.reportConcurrency([], 0, res);
+  const after = Number(process.hrtime.bigint()) / 1e6;
+  const observations = calls.filter(c => c.id === 'reportConcurrency').map(c => (c.request.body?.resources as { observation: { elapsedMs: number; sequence: number } }).observation);
+  expect(observations).toHaveLength(2);
+  expect(observations[0]?.elapsedMs).toBeGreaterThanOrEqual(before);
+  expect(observations[1]?.elapsedMs).toBeLessThanOrEqual(after);
+  expect(observations[1]?.elapsedMs).toBeGreaterThanOrEqual(observations[0]?.elapsedMs ?? 0);
+  expect(observations.map(o => o.sequence)).toEqual([1, 2]);
+});
 
 describe('ResourceReporter.reportHost', () => {
   test('사양을 보내고 받은 상한으로 한도 시작값·무거운 작업 상한을 정한다', async () => {
@@ -111,7 +154,7 @@ describe('ResourceReporter.reportConcurrency', () => {
       running: { Claude: 2, Codex: 1 },
       subagents: 2 + 4 + 2,
       heavyJobs: 2,
-      resources: { cpuPct: 33.3, memFreeGB: 12, swapGB: 0.5 },
+      resources: { cpuPct: 33.3, memFreeGB: 12, swapGB: 0.5, observation: { bootId: 'b', streamId: expect.any(String), sequence: 1, elapsedMs: 0 } },
       sessions: [
         { attemptId: 'a1', observed: 0, reserved: 3, state: 'ok' },
         { attemptId: 'a2', observed: 4, reserved: 5, state: 'unconfirmed' },

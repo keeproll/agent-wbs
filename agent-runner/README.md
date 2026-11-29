@@ -47,6 +47,8 @@ CA 파일은 시작할 때 한 번 읽으므로 **CA를 교체하면 Runner도 �
 
 무료 확인은 GitHub 조회만 하므로 기본 켜짐이다. `AWBS_GITHUB_REPO=https://github.com/<owner>/<repo>`는 인증과 작업 저장소의 기준이다. 저장소 확인은 버튼이 넘긴 URL을 따로 확인하되, 설정과 다른 저장소이면 등록을 막는 이유도 보고한다. 연결 확인은 요청의 인증 방식(gh/token)을 반영한다. GitHub 설정이 없으면 위 수신은 시작하지 않는다.
 
+`repo_check`·`github_check`와 조회·스냅샷 보고만 하는 `merge_followup`은 AI 실행 슬롯을 쓰지 않으며, swap·메모리·슬롯·heavy·capacity 제한 없이 처리한다(capacity 0 포함). 기존 epoch·정리·임대/fence·host/boot 관문은 그대로다. AI 호출이 없어도 빌드·시험을 실행하는 CI(`integrate`·`ci_retry`·`deploy_check`)는 자원 검사를 받는다. AI·CI는 메모리 여유 부족 또는 최근 swap 증가·관측 부족일 때 보류한다. 고정 swap은 창이 채워지면 해제한다([owner A 운영 기준](../docs/ops/swap-growth.md)).
+
 Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PLANNING_CLAUDE_MODEL`, 확인된 Agent 격리, 남은 호출 예산이 모두 있어야 켜진다. 기본은 꺼짐이다. `AWBS_ATTEMPT_AUTO=1`은 시도 수신을 요청하지만 남은 예산이 있어야 받으며, 하위 Agent는 항상 끈다. CI 자동에는 배포 확인 수신도 포함한다. 두 기존 플래그로 Planning이 켜지지는 않는다.
 
 ## 유료 호출 상한

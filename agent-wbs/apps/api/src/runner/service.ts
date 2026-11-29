@@ -2,7 +2,7 @@ import type { PoolClient } from '@awbs/db';
 import { execPolicyToApi } from '@awbs/db';
 import {
   claimReasons, startAttempt, resolveRunGrade, roleOf, effortLevel, floorOf, recommendedCaps, effectiveCaps,
-  sumHolds, heldSlots, memoryPressure, attemptPolicyCounts, taskBranch, DEFAULT_EXEC_POLICY, DEFAULT_MEM_RESERVE_GB,
+  sumHolds, heldSlots, attemptPolicyCounts, taskBranch, DEFAULT_EXEC_POLICY, DEFAULT_MEM_RESERVE_GB,
   type AttemptKind, type Agent, type Caps, type ClaimInput, type Catalog, type ExecPolicy,
 } from '@awbs/shared';
 import { gradeAdjust } from '@awbs/shared/api';
@@ -11,9 +11,11 @@ import { writeResumeRegrade } from '../policy/resume.ts';
 import { RunnerRepository, required, type Job, type Task, type Attempt } from './repository.ts';
 import { effortCap } from '../policy/effort-cap.ts';
 import { subagentsEnabled } from '../policy/subagents-enabled.ts';
+import { resourcePressure, type PressureResources } from './swap.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
+const NO_SLOT_JOBS = ['repo_check', 'github_check', 'merge_followup', 'stop_attempt'];
 function rejection(reasons: string[]): never { throw new PlatformError('CLAIM_REJECTED', { reasons }); }
 const kindOf = (job: Job) => job.payload.kind as AttemptKind;
 const previous = (history: Attempt[]) => history.at(-1);
@@ -82,7 +84,7 @@ async function capacityReasons(repo: RunnerRepository, job: Job, agent: Agent, s
   if (total.total + slots > limit) reasons.push('전체 실행 상한 또는 Runner 한도를 넘습니다.');
   if (total.perAgent[agent] + slots > cfg.caps.perAgent[agent]) reasons.push('Agent 실행 상한을 넘습니다.');
   if (heavy && total.heavy + 1 > cfg.caps.heavy) reasons.push('무거운 작업 상한을 넘습니다.');
-  if (concurrency && memoryPressure(Number((concurrency.resources as { memFreeGB: number }).memFreeGB), Number((concurrency.resources as { swapGB: number }).swapGB), cfg.memReserveGB)) reasons.push('메모리 여유 또는 swap 사용을 확인하세요.');
+  if (concurrency && resourcePressure(concurrency.resources as PressureResources, cfg.memReserveGB)) reasons.push('메모리 여유 또는 최근 swap 증가·관측 부족을 확인하세요.');
   return reasons;
 }
 
@@ -154,7 +156,7 @@ export async function checkedJob(repo: RunnerRepository, id: string, fence: numb
 export async function claim(repo: RunnerRepository, kinds: string[], capacity: number, epoch: number, principal: string) {
   await repo.lock();
   if (await repo.cleanup()) throw new PlatformError('CLEANUP_PENDING');
-  if (capacity === 0 && !kinds.includes('stop_attempt')) return null;
+  if (capacity === 0 && !kinds.some(kind => NO_SLOT_JOBS.includes(kind))) return null;
   const cfg = await caps(repo);
   for (const candidate of await repo.candidates(kinds, epoch)) {
     let task: Task | undefined;
@@ -165,7 +167,7 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
         if (!task) continue;
         const check = await checkAttempt(repo, candidate, task, capacity);
         agent = check.grade.agent; slots = check.slots;
-      } else if (candidate.kind !== 'stop_attempt') {
+      } else if (!NO_SLOT_JOBS.includes(candidate.kind)) {
         if (candidate.kind === 'integrate' && typeof candidate.payload.taskKey === 'string') {
           task = await repo.task(candidate.payload.taskKey as string);
           if (!task || task.status !== 'gate') continue;
@@ -182,7 +184,7 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
       if (hold && !hold.closed_at && hold.agent !== agent) await repo.release(hold,hold.release_proof ?? 'no_process',true);
       const job = await repo.lease(candidate, principal, authority?.generation ?? null,agent);
       // 조회 전용 작업은 이전 임대의 프로세스를 보유하지 않는다.
-      if (!['repo_check', 'github_check', 'stop_attempt'].includes(job.kind)) await repo.reserve(job, cfg.host.host_id, required(cfg.host.boot_id), agent, slots, job.kind !== 'attempt', task);
+      if (!NO_SLOT_JOBS.includes(job.kind)) await repo.reserve(job, cfg.host.host_id, required(cfg.host.boot_id), agent, slots, job.kind !== 'attempt', task);
       await repo.event(job, 'prepared');
       return { id: job.id, kind: job.kind, payload: job.payload, fence: job.fence, leaseUntil: required(job.lease_until).toISOString() };
     } catch (error) {

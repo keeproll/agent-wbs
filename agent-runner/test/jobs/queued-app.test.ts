@@ -110,7 +110,7 @@ test('추가 발급 job: deploy_check도 앱에서 받아 실제 배포 처리�
   expect(await app.paidCalls.used()).toBe(0);
 });
 
-test('계약의 예약 job: merge_followup도 앱 수신 뒤 실제 main 스냅샷을 보고한다', { timeout: 10_000 }, async () => {
+test('계약의 예약 job: merge_followup은 슬롯 없이 앱 수신 뒤 실제 main 스냅샷을 보고한다', { timeout: 10_000 }, async () => {
   const job: ClaimedJob = { ...lease(), kind: 'merge_followup', payload: { pr: 1 } };
   const repo = { fetch: async () => SHA, hasCommit: async () => true, taskBase: async () => SHA, listFiles: async () => [] } as unknown as GitRepository;
   const { server, app, model } = await setup(job, false, 0, { ciAuto: true, repository: async () => repo });
@@ -119,6 +119,8 @@ test('계약의 예약 job: merge_followup도 앱 수신 뒤 실제 main 스냅�
   await expect.poll(() => server.finished.has(job.id), { timeout: 6000 }).toBe(true);
   expect(server.finished.get(job.id), JSON.stringify(server.finished.get(job.id))).toMatchObject({ status: 'done' });
   expect(server.calls.some(call => call.operation === 'reportDesignSnapshot' && call.body.commit === SHA)).toBe(true);
+  expect(server.holds.has(job.id)).toBe(false);
+  expect(server.calls.some(call => ['releaseJobSlots', 'acquireJobSlots', 'releaseJob', 'reportJobProcess'].includes(call.operation))).toBe(false);
   expect(server.schemaErrors).toEqual([]);
   expect(await app.paidCalls.used()).toBe(0);
 });
@@ -219,6 +221,28 @@ test('5초 여유가 없는 임대는 start·실행·성공 보고를 하지 않
   expect(server.calls.some(call => call.operation === 'startJob' || call.operation === 'finishJob')).toBe(false);
 });
 
+test.each(['repo_check', 'github_check', 'merge_followup'] as const)('무료 %s는 capacity 0에도 요청하고 슬롯 보고 없이 실행한다', async kind => {
+  const home = await mkdtemp(join(tmpdir(), 'queued-free-')); cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const state = await State.open(home); cleanup.push(() => state.close());
+  const payload = kind === 'repo_check' ? { repoCheckId: crypto.randomUUID(), url: 'https://github.com/o/r' } : kind === 'github_check' ? { mode: 'token' } : { pr: 1 };
+  const job = { ...lease(), kind, payload } as ClaimedJob;
+  const server = queuedServer([job]);
+  let ready = false, executions = 0;
+  const queued = new QueuedJobs({ home, api: server.api, outbox: new Outbox(state, server.api), runnerId: state.snapshot.runnerId,
+    identity: () => ({ hostId: 'host', bootId: 'boot' }), epoch: () => 0, ready: () => ready, kinds: async () => [kind],
+    execute: async () => { executions++; return { status: 'done', result: {} }; } });
+  await queued.runNext(0);
+  ready = true; await queued.runNext(-1);
+  expect(server.calls).toEqual([]);
+  await queued.runNext(0);
+  expect(executions).toBe(1);
+  expect(server.calls.find(call => call.operation === 'claimJob')?.body).toEqual({ kinds: [kind], capacity: 0 });
+  expect(server.calls.some(call => call.operation === 'startJob')).toBe(true);
+  expect(server.calls.some(call => ['releaseJobSlots', 'acquireJobSlots', 'releaseJob', 'reportJobProcess'].includes(call.operation))).toBe(false);
+  expect(server.holds.size).toBe(0);
+  expect(server.schemaErrors).toEqual([]);
+});
+
 test('CLI가 정상 종료해도 모르는 분석 JSON을 성공으로 꾸미지 않는다', { timeout: 10_000 }, async () => {
   const job = { ...bootstrapJob(), ...lease() };
   const { app, server } = await setup(job);
@@ -240,6 +264,9 @@ test.each([false, true])('저장된 start 뒤 부팅 변경(%s): 같은 부팅�
     identity: () => identity, epoch: () => 0, ready: () => true, kinds: async () => ['bootstrap' as const],
     execute: async () => { if (++executions === 1) throw new ApiTransportError('submitTechProposals'); return { status: 'done' as const, result: {} }; } };
   await expect(new QueuedJobs(options).runNext(1)).rejects.toThrow();
+  const calls = server.calls.length;
+  await expect(new QueuedJobs(options).runNext(0)).resolves.toBeUndefined();
+  expect(server.calls).toHaveLength(calls);
   const hold = server.holds.get(job.id); if (!hold) throw new Error('hold');
   Object.assign(hold, { host_id: 'host', boot_id: 'old-boot', pgid: 123 });
   // 배포 전 버전이 저장한 start 전용 기록도 복구한다.

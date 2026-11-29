@@ -32,6 +32,7 @@ export interface ResourceReporterDeps {
   epoch: () => number;
   idempotencyKey?: () => string;
   now?: () => number;
+  monotonic?: () => number;
   heavy: HeavySemaphore;
   limiter?: AdaptiveLimiter;
 }
@@ -47,13 +48,16 @@ export class ResourceReporter {
   #caps: Caps | null = null;
   #memReserveGB = DEFAULT_MEM_RESERVE_GB;
   #started = false;
+  #bootId = '';
+  #streamId = randomUUID();
+  #sequence = 0;
   #blocked: Agent[] = [];
   readonly #readiness = new Map<ReadinessKey, ReadinessItem>();
   /** 동시 실행 보고를 한 번에 하나씩 보내기 위한 꼬리 */
   #concurrencyTail: Promise<unknown> = Promise.resolve();
 
   constructor(deps: ResourceReporterDeps) {
-    this.#d = { idempotencyKey: randomUUID, now: Date.now, ...deps };
+    this.#d = { idempotencyKey: randomUUID, now: Date.now, monotonic: () => Number(process.hrtime.bigint()) / 1e6, ...deps };
     this.#limiter = deps.limiter ?? new AdaptiveLimiter();
   }
 
@@ -78,6 +82,7 @@ export class ResourceReporter {
   async reportHost(body: HostReport): Promise<{ hostChanged: boolean }> {
     const res = await this.#d.api('reportHost', { body, ...this.#meta() });
     const { caps, hostChanged } = res.body;
+    if (body.bootId !== this.#bootId || hostChanged) { this.#bootId = body.bootId; this.#streamId = randomUUID(); this.#sequence = 0; }
     this.#applyCaps(caps, !this.#started || hostChanged);
     this.#started = true;
     return { hostChanged };
@@ -89,12 +94,13 @@ export class ResourceReporter {
    * 호출이 겹쳐도 앞 호출이 끝난 뒤 차례로 보낸다 — 같은 조절 기록을 두 번 보내거나 남이 보낸 기록을 지우지 않게.
    */
   reportConcurrency(sessions: readonly SessionState[], heavyJobs: number, r: ResourceSnapshot, at?: Date): Promise<void> {
-    const run = this.#concurrencyTail.then(() => this.#sendConcurrency(sessions, heavyJobs, r, at));
+    const observation = { bootId: this.#bootId, streamId: this.#streamId, sequence: ++this.#sequence, elapsedMs: this.#d.monotonic() };
+    const run = this.#concurrencyTail.then(() => this.#sendConcurrency(sessions, heavyJobs, r, observation, at));
     this.#concurrencyTail = run.catch(() => undefined);
-    return run;
+    return run.catch(error => { this.sampleFailed(); throw error; });
   }
 
-  async #sendConcurrency(sessions: readonly SessionState[], heavyJobs: number, r: ResourceSnapshot, at?: Date): Promise<void> {
+  async #sendConcurrency(sessions: readonly SessionState[], heavyJobs: number, r: ResourceSnapshot, observation: { bootId: string; streamId: string; sequence: number; elapsedMs: number }, at?: Date): Promise<void> {
     if (this.#limiter.limit === null) throw new Error('host 보고로 상한을 받기 전에는 동시 실행을 보고할 수 없습니다.');
     let retried = false;
     for (;;) {
@@ -106,7 +112,7 @@ export class ResourceReporter {
         running: { Claude: count(sessions, 'Claude'), Codex: count(sessions, 'Codex') },
         subagents: sessions.reduce((sum, s) => sum + Math.max(0, s.reserved - 1), 0),
         heavyJobs,
-        resources: { cpuPct: r.cpuPct, memFreeGB: r.memFreeGB, swapGB: r.swapUsedGB },
+        resources: { cpuPct: r.cpuPct, memFreeGB: r.memFreeGB, swapGB: r.swapUsedGB, observation },
         sessions: sessions.map(({ attemptId, observed, reserved, state }) => ({ attemptId, observed, reserved, state })),
         ...(adjust && { adjust }),
       };
@@ -126,26 +132,27 @@ export class ResourceReporter {
       }
       this.#applyCaps(res.body.caps, false);
       this.#memReserveGB = res.body.caps.memReserveGB;
+      this.#queue(this.#limiter.observe(observation.elapsedMs, { ...r, memReserveGB: this.#memReserveGB, ...(res.body.pressure && { pressure: res.body.pressure.hold }) }));
       if (this.#pending.length === 0) return;
     }
   }
 
   /** 주기 자원 관측(G §6.6 조절 규칙) */
   observe(r: ResourceSnapshot): void {
-    this.#queue(this.#limiter.observe(this.#d.now(), { memFreeGB: r.memFreeGB, swapUsedGB: r.swapUsedGB, memReserveGB: this.#memReserveGB }));
+    this.#queue(this.#limiter.observe(this.#d.monotonic(), { memFreeGB: r.memFreeGB, swapUsedGB: r.swapUsedGB, memReserveGB: this.#memReserveGB }));
   }
   rateLimited(): void {
-    this.#queue(this.#limiter.rateLimited(this.#d.now()));
+    this.#queue(this.#limiter.rateLimited(this.#d.monotonic()));
   }
   succeeded(): void {
     this.#limiter.succeeded();
   }
   error(): void {
-    this.#limiter.error(this.#d.now());
+    this.#limiter.error(this.#d.monotonic());
   }
   /** 자원 관측 실패 — 안정 시간을 다시 센다. */
   sampleFailed(): void {
-    this.#limiter.sampleFailed(this.#d.now());
+    this.#limiter.sampleFailed(this.#d.monotonic());
   }
 
   /** 새 세션을 시작해도 되는가. slots는 새 세션의 보유 계산(1 + 예산). */
@@ -209,7 +216,7 @@ export class ResourceReporter {
   #applyCaps(c: Caps, restart: boolean): void {
     this.#caps = { total: c.total, Claude: c.Claude, Codex: c.Codex, heavy: c.heavy };
     this.#d.heavy.resize(c.heavy);
-    this.#queue(this.#limiter.applyCaps(c.total, { restart }, this.#d.now()));
+    this.#queue(this.#limiter.applyCaps(c.total, { restart }, this.#d.monotonic()));
   }
 
   #queue(a: LimitAdjust | null): void {

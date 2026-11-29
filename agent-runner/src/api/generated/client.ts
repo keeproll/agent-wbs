@@ -1029,7 +1029,7 @@ export interface Operations {
       body: {
         at: Timestamp;
         items: ({
-          key: "claude" | "codex" | "git" | "node" | "pnpm" | "pg" | "repo" | "disk" | "subs" | "obs" | "gh" | "lfs" | "reports" | "font" | "render" | "paid_calls";
+          key: "claude" | "codex" | "git" | "node" | "pnpm" | "pg" | "repo" | "disk" | "subs" | "obs" | "gh" | "lfs" | "reports" | "font" | "render" | "paid_calls" | "resources";
           status: "ok" | "warn" | "fail";
           detail: string;
           fix?: string;
@@ -1100,6 +1100,12 @@ export interface Operations {
           cpuPct: number;
           memFreeGB: number;
           swapGB: number;
+          observation?: {
+            bootId: string;
+            streamId: Uuid;
+            sequence: number;
+            elapsedMs: number;
+          };
         };
         sessions: ({
           attemptId: Id;
@@ -1124,6 +1130,10 @@ export interface Operations {
           Codex: number;
           heavy: number;
           memReserveGB: number;
+        };
+        pressure?: {
+          hold: boolean;
+          swap: "stable" | "growing" | "unknown";
         };
       };
     };

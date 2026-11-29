@@ -58,6 +58,16 @@ export class RunnerRepository {
   async usage(agent: string) { return (await this.client.query<{ remain_pct: string }>('select remain_pct from agent_usage where agent=$1 order by record_no desc limit 1', [agent])).rows[0]; }
   async readiness() { return (await this.client.query<typeof schema.runnerReadiness.$inferSelect>('select * from runner_readiness')).rows; }
   async concurrency() { return (await this.client.query<PgRow<typeof schema.runnerConcurrencyLog.$inferSelect>>('select * from runner_concurrency_log where host_id=(select host_id from runner_hosts order by record_no desc limit 1) order by record_no desc limit 1')).rows[0]; }
+  async swapSamples(stream: string, since: number) {
+    // shortcut: 한 창은 최대 512개 관측으로 제한한다. 1분보다 훨씬 잦은 보고가 필요해지면 보관 방식을 바꾼다.
+    const rows = (await this.client.query<{ resources: { swapGB: number; observation: { sequence: number; elapsedMs: number } } }>(`select resources from
+      (select record_no,host_id,resources from runner_concurrency_log order by record_no desc limit 512) recent
+      where host_id=(select host_id from runner_hosts order by record_no desc limit 1)
+        and resources->'observation'->>'streamId'=$1 and (resources->'observation'->>'elapsedMs')::double precision >= $2
+      order by record_no desc`, [stream, since])).rows.reverse();
+    return [...new Map(rows.map(r => [r.resources.observation.sequence, { ...r.resources.observation, swapGB: r.resources.swapGB }])).values()];
+  }
+  async knownSwapStream(stream: string) { return Boolean((await this.client.query("select 1 from runner_concurrency_log where host_id=(select host_id from runner_hosts order by record_no desc limit 1) and resources->'observation'->>'streamId'=$1 limit 1", [stream])).rowCount); }
   async observations() { return (await this.client.query<typeof schema.cliObservationGrades.$inferSelect>('select * from cli_observation_grades')).rows; }
   async latestObservation(attempt: string) { return (await this.client.query<typeof schema.attemptObservations.$inferSelect>('select * from attempt_observations where attempt=$1 order by record_no desc limit 1', [attempt])).rows[0]; }
   async dependencies(task: string) {
@@ -197,7 +207,8 @@ export class RunnerRepository {
   async saveReadiness(at: string, items: { key: string; status: string; detail: string; fix?: string }[]) {
     for (const item of items) {
       const previous = (await this.client.query<{ status: string }>('select status from runner_readiness where key=$1', [item.key])).rows[0];
-      const written = await this.client.query('insert into runner_readiness(key,status,detail,fix,at) values($1,$2,$3,$4,$5) on conflict(key) do update set status=excluded.status,detail=excluded.detail,fix=excluded.fix,at=excluded.at where runner_readiness.at<=excluded.at', [item.key,item.status,item.detail,item.fix ?? '',at]);
+      // resources는 자원 보고의 단조 순번을 검사했으므로 벽시각 역행에도 최신 판정을 표시한다.
+      const written = await this.client.query("insert into runner_readiness(key,status,detail,fix,at) values($1,$2,$3,$4,$5) on conflict(key) do update set status=excluded.status,detail=excluded.detail,fix=excluded.fix,at=excluded.at where runner_readiness.key='resources' or runner_readiness.at<=excluded.at", [item.key,item.status,item.detail,item.fix ?? '',at]);
       if (written.rowCount && previous?.status === 'fail' && item.status === 'fail') await repeatFailure(this.client, `admin|ready|${item.key}`);
     }
   }

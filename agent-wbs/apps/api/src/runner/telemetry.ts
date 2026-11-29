@@ -3,6 +3,7 @@ import { heldSubagents, observationGrade, type ObservationKey } from '@awbs/shar
 import { PlatformError } from '../platform/errors.ts';
 import { RunnerRepository } from './repository.ts';
 import { caps, EXTERNAL_JOBS, wireCaps } from './service.ts';
+import { assessResources, swapPolicy, type PressureResources } from './swap.ts';
 
 type HostBody = Parameters<RunnerRepository['saveHost']>[0];
 export async function reportHost(repo: RunnerRepository, body: HostBody) {
@@ -32,7 +33,7 @@ export async function reportHost(repo: RunnerRepository, body: HostBody) {
   return { mode: config.mode, caps: wireCaps(config.caps), recommended: wireCaps(config.recommended), hostChanged };
 }
 
-type ConcurrencyBody = Parameters<RunnerRepository['saveConcurrency']>[1] & { at: string; sessions: { attemptId: string; observed: number; reserved: number; state: 'ok' | 'unconfirmed' }[] };
+type ConcurrencyBody = Parameters<RunnerRepository['saveConcurrency']>[1] & { at: string; resources: PressureResources; sessions: { attemptId: string; observed: number; reserved: number; state: 'ok' | 'unconfirmed' }[] };
 export async function reportConcurrency(repo: RunnerRepository, b: ConcurrencyBody) {
   if (b.running.Claude + b.running.Codex > 2147483647) throw new PlatformError('VALIDATION_FAILED', {}, [
     { path: 'running', rule: 'maximum', message: '동시 실행 수의 합은 2147483647 이하여야 합니다.' },
@@ -40,6 +41,7 @@ export async function reportConcurrency(repo: RunnerRepository, b: ConcurrencyBo
   await repo.lock();
   const config = await caps(repo);
   if (b.limit > config.caps.total) throw new PlatformError('LIMIT_EXCEEDS_CAP');
+  const pressure = await assessResources(repo, b.resources, config.memReserveGB, config.host.boot_id);
   const registered = (await repo.observations()).map(r => ({ cli: r.cli, version: r.version, model: r.model, options: r.options, grade: fromDb(OBSERVATION_GRADE, r.grade) }));
   for (const [index, s] of b.sessions.entries()) {
     const a = await repo.attempt(s.attemptId);
@@ -61,6 +63,11 @@ export async function reportConcurrency(repo: RunnerRepository, b: ConcurrencyBo
     // 화면의 「실제 실행 중 · 관측 N개」가 바뀌었을 때만 시도 변경을 알린다(리뷰 Codex 2). 같은 값의 반복 보고로 화면을 다시 읽게 하지 않는다.
     if (!prior || prior.observed !== s.observed || prior.state !== state) await repo.attemptChanged(a);
   }
-  await repo.saveConcurrency(config.host.host_id, b);
-  return { caps: { ...wireCaps(config.caps), memReserveGB: config.memReserveGB } };
+  await repo.saveConcurrency(config.host.host_id, { ...b, resources: { ...b.resources, pressure } });
+  const policy = swapPolicy();
+  const swap = { stable: '증가 없음', growing: '증가', unknown: '관측 부족' }[pressure.swap];
+  await repo.saveReadiness(b.at, [{ key: 'resources', status: pressure.hold ? 'warn' : 'ok',
+    detail: `메모리 여유 ${b.resources.memFreeGB.toFixed(2)}GiB / 예비 ${config.memReserveGB}GiB · swap ${swap} · 창 ${policy.windowMs / 1000}초 / 증가 ${policy.growthGB * 1024}MiB`,
+    fix: pressure.swap === 'unknown' ? '관측이 최근 창을 덮을 때까지 기다리세요. 관측 공백·재시작이면 다시 확인합니다.' : '' }]);
+  return { caps: { ...wireCaps(config.caps), memReserveGB: config.memReserveGB }, pressure };
 }

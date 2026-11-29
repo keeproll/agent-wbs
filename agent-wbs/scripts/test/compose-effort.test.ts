@@ -6,15 +6,22 @@ import { expect, test } from 'vitest';
 const file = resolve(import.meta.dirname, '../../deploy/compose.prod.yaml');
 const hasCompose = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status === 0;
 
-function effortOf(extra: Record<string, string>) {
+function settingOf(key: string, extra: Record<string, string>) {
   const env = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AWBS_STACK: 'awbs-cfgtest', AWBS_IMAGE_TAG: 'cfgtest', AWBS_SECRET_GID: '1000', AWBS_PROD_HOME: '/nonexistent', ...extra };
   const r = spawnSync('docker', ['compose', '-p', 'awbs-cfgtest', '-f', file, 'config', '--format', 'json'], { env, encoding: 'utf8' });
   expect(r.status, r.stderr).toBe(0);
   const services = (JSON.parse(r.stdout) as { services: Record<string, { environment?: Record<string, string> }> }).services;
-  return Object.fromEntries(['api', 'worker'].map((name) => [name, services[name]?.environment?.AWBS_AGENT_MAX_EFFORT]));
+  return Object.fromEntries(['api', 'worker'].map((name) => [name, services[name]?.environment?.[key]]));
 }
 
 test.skipIf(!hasCompose)('api·worker는 같은 AWBS_AGENT_MAX_EFFORT를 받고 기본은 high다', () => {
-  expect(effortOf({})).toEqual({ api: 'high', worker: 'high' });
-  expect(effortOf({ AWBS_AGENT_MAX_EFFORT: 'medium' })).toEqual({ api: 'medium', worker: 'medium' });
+  expect(settingOf('AWBS_AGENT_MAX_EFFORT', {})).toEqual({ api: 'high', worker: 'high' });
+  expect(settingOf('AWBS_AGENT_MAX_EFFORT', { AWBS_AGENT_MAX_EFFORT: 'medium' })).toEqual({ api: 'medium', worker: 'medium' });
+});
+
+test.skipIf(!hasCompose).each([
+  ['AWBS_SWAP_WINDOW_SECONDS', '180', '60'], ['AWBS_SWAP_GROWTH_MIB', '1', '2'],
+])('api·worker는 %s 기본값·설정을 같은 값으로 받는다', (key, initial, changed) => {
+  expect(settingOf(key, {})).toEqual({ api: initial, worker: initial });
+  expect(settingOf(key, { [key]: changed })).toEqual({ api: changed, worker: changed });
 });
