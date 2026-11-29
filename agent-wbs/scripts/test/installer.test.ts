@@ -182,10 +182,19 @@ describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', (
     const envFile = join(prefix, 'agent-wbs/etc/agent-wbs.env');
     expect((await install(state, prefix)).code).toBe(0);
     const original = await readFile(envFile, 'utf8');
-    await writeFile(envFile, original.split('\n').filter((l) => !l.includes('AWBS_AGENT_MAX_EFFORT') && !l.includes('최대 Effort')).join('\n'));
+    // 옛 설정: Effort 상한 줄이 없고 마지막 줄바꿈도 없다(FIX-S 리뷰 2차 재현 조건).
+    const legacy = original.split('\n').filter((l) => !l.includes('AWBS_AGENT_MAX_EFFORT') && !l.includes('최대 Effort') && l !== '').join('\n');
+    expect(legacy.endsWith('\n')).toBe(false);
+    await writeFile(envFile, legacy);
     const upgraded = await install(state, prefix);
     expect(upgraded.code, upgraded.out).toBe(0);
     expect(upgraded.out).toContain('AWBS_AGENT_MAX_EFFORT=high 추가');
+    const merged = await readFile(envFile, 'utf8');
+    expect(merged.startsWith(legacy)).toBe(true);
+    // 기존 값(마지막 AWBS_DB_NAME 포함)은 한 글자도 바뀌지 않는다.
+    const keyLines = (text: string) => text.split('\n').filter((l) => /^[A-Z_]+=/.test(l) && !l.startsWith('AWBS_AGENT_MAX_EFFORT='));
+    expect(keyLines(merged)).toEqual(keyLines(legacy));
+    expect(merged).toMatch(/^AWBS_DB_NAME=awbs$/m);
     expect((await readFile(envFile, 'utf8')).match(/^AWBS_AGENT_MAX_EFFORT=/gm)).toEqual(['AWBS_AGENT_MAX_EFFORT=']);
     const again = await install(state, prefix);
     expect(again.out).toContain('완료: 바뀐 것 0 개');
