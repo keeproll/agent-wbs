@@ -220,7 +220,10 @@ export class RunnerApp {
       const systemKey = d.github.systemKey;
       const connector = new GithubConnector({
         api: d.api,
-        epoch: () => d.state.snapshot.epoch,
+        // GitHub 자격(공개키 등록·봉인 조회)은 프로젝트 데이터가 아니다(초기화도 GitHub 연결은 유지, data-model §5).
+        // 정리 대기 중에는 서버가 알려 준 현재 epoch로 받는다. 옛 epoch로 보내면 409라 정리 fetch·원격 정리가 자격을 못 받아
+        // 「정리가 끝나야 epoch 확정 ↔ 자격이 있어야 정리」 순환이 된다(교차 리뷰 2026-11-29 #1, 토큰 방식 재시작).
+        epoch: () => d.state.snapshot.pendingEpoch ?? d.state.snapshot.epoch,
         identity: () => ({ runnerId: runnerId(), ...this.identity }),
         enqueueStatus: async (body) => { await this.runner.outbox.enqueue('reportGithubStatus', { epoch: d.state.snapshot.epoch, body }); },
         // 봉인 조회의 WBS 401/403은 Runner 토큰 폐기다. 실행 중이면 앱을 멈춘다(재리뷰 N4).
@@ -264,9 +267,16 @@ export class RunnerApp {
         if (!hold.hostId || !hold.bootId) return 'unknown';
         return await new Launches(d.home, this.identity).reconcile({ job: hold.job, hostId: hold.hostId, bootId: hold.bootId, processGroup: hold.processGroup, cgroup: hold.cgroup }) ? 'none' : 'unknown';
       },
+      // 정리의 fetch도 다른 Runner git과 같은 GitHub 읽기 인증을 쓴다. 없으면 private 저장소 정리가 매번 실패한다(2026-11-29 운영 epoch 2).
+      ...(this.github && { authorization: () => this.#gitAuthorization() }),
       // 원격 초기화는 GitHub 설정이 있을 때 실제 클라이언트로 연결한다(교차 리뷰 P1-2).
       ...(this.github && { remote: createGithubRemoteCleanup({ client: this.github.client, warn: d.warn,
         ...(d.github?.systemKey && { systemDeployKey: d.github.systemKey }) }) }),
+      // 정리의 모든 원격 쓰기는 전송 바로 앞에서 서버 관문을 지난다: 명령의 권한 세대 대 지금 권한·현재 host·boot(재리뷰 P1).
+      // X-Project-Epoch는 그 명령의 epoch다(정리 결과 보고와 같은 규칙).
+      writeGuard: (command) => async () => {
+        await d.api('checkCleanupWrite', { epoch: command.epoch, params: { id: command.id }, query: { ...this.identity } });
+      },
       ...d.cleanup,
     });
     this.runner = new Runner({
@@ -275,7 +285,18 @@ export class RunnerApp {
       version: d.version,
       warn: d.warn,
       ...(d.now && { now: d.now }),
-      cleanup: resetCleanup,
+      cleanup: async (command) => {
+        // 저장소 정리(기준 커밋 있음)는 토큰 방식이면 봉인 자격이 필요하다. 자격 등록은 서버의 최신 host·boot와 맞아야 하므로
+        // (재시작·재부팅·설정 삭제 초기화 뒤에도) 그 epoch로 host를 먼저 한 번 보고한다. 정리 결과는 그대로 옛 명령 epoch로 보낸다.
+        if (command.payload.baseCommit) {
+          // 실패해도 정리는 그대로 시도한다. 자격이 필요하면 그 단계가, 원격 쓰기는 서버 관문이 자기 이유로 실패를 보고한다. Runner 토큰 폐기만 위로 올린다.
+          await this.#credentialHost().catch((error: unknown) => {
+            if (authenticationFailed(error)) throw error;
+            d.warn(`정리 전 host 보고 실패: ${message(error)}`);
+          });
+        }
+        return resetCleanup(command);
+      },
       onCleanupQueued: (command) => resetCleanup.markReported(command),
     });
     this.updater = new CliUpdater({
@@ -338,13 +359,36 @@ export class RunnerApp {
     });
   }
 
+  #credentialHostFor: string | undefined;
+  /**
+   * 정리 대기 중 host 보고(서버 현재 epoch). 그 뒤 순서: 공개키 등록 → 봉인 조회(토큰 방식) → 원격 쓰기마다 서버 관문.
+   * GitHub 설정이 있고 대기 epoch가 있을 때만, (epoch·boot)마다 한 번 보낸다. 자격 등록과 쓰기 관문 모두 서버가 아는 현재 host·boot를 요구한다.
+   * PC가 바뀌었으면 이 보고로 서버가 외부 쓰기 권한을 새 세대·blocked로 바꾸고, 그러면 쓰기 관문이 원격 정리를 막는다(재리뷰 P1). 서버는 정리 중 작업 수신을 CLEANUP_PENDING으로 막고,
+   * 초기화가 보유 행을 지웠으므로 이 보고는 새 프로젝트 데이터를 바꾸지 않는다(PC가 바뀌었으면 외부 쓰기를 차단하는 기존 규칙은 그대로).
+   */
+  async #credentialHost(): Promise<void> {
+    const pending = this.#d.state.snapshot.pendingEpoch;
+    if (!this.github || pending === null) return;
+    const host = await collectHost(this.#d.hostSources, this.#d.home);
+    const key = `${String(pending)}:${host.bootId}`;
+    if (this.#credentialHostFor === key) return;
+    this.#identity = { hostId: host.hostId, bootId: host.bootId };
+    await this.reporter.reportHost(host, pending);
+    this.#credentialHostFor = key;
+  }
+
+  /** Runner git의 GitHub 읽기 인증 헤더 값. 토큰은 URL·디스크에 남기지 않고 git 자식 환경에만 넣는다. */
+  async #gitAuthorization(): Promise<string> {
+    return `Basic ${Buffer.from(`x-access-token:${(await this.#tokenSource?.token())?.reveal() ?? ''}`).toString('base64')}`;
+  }
+
   /** private clone의 읽기 인증도 URL·디스크에 토큰을 남기지 않는다. */
   async openRepository(): Promise<GitRepository> {
     if (this.#d.repository) return this.#d.repository();
     const repo = this.#d.github?.repo;
     if (!repo) throw new Error('GitHub 저장소 설정이 필요합니다.');
     const source = `https://github.com/${repo.owner}/${repo.repo}`, id = repositoryIdFor(source);
-    const layout = { agentRoot: this.#d.agentRoot ?? null, authorization: async () => `Basic ${Buffer.from(`x-access-token:${(await this.#tokenSource?.token())?.reveal() ?? ''}`).toString('base64')}` };
+    const layout = { agentRoot: this.#d.agentRoot ?? null, authorization: () => this.#gitAuthorization() };
     this.#repo ??= lstat(join(this.#d.home, 'repos', id)).then(() => GitRepository.open(this.#d.home, id, layout), error => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return GitRepository.clone(this.#d.home, id, source, layout);
@@ -661,11 +705,24 @@ export class RunnerApp {
   /** 매일 점검(준비 점검 → CLI 최신 확인·유휴 적용 → 모델)과 주기 보고를 건다. 종료가 시작된 뒤에는 등록하지 않는다. */
   startSchedules(signal?:AbortSignal): void {
     if (this.#stopping) return;
+    let mismatchNoted: unknown;
     const onError = (what: string) => (error: unknown) => {
       // WBS 인증 실패(401/403)는 일반 실패가 아니다. Runner 토큰이 폐기된 것이므로 앱 전체를 멈춘다(contracts §1.1 표).
       if (authenticationFailed(error)) { this.#halt?.(error); return; }
+      // 초기화로 epoch가 바뀌었다. 같은 거부를 반복 경고하지 않고 곧바로 epoch 전환(명령 조회 → 정리)으로 넘어간다(contracts §1).
+      if (error instanceof ApiError && error.error?.code === 'EPOCH_MISMATCH') {
+        const current = error.error.details?.currentEpoch;
+        if (current !== mismatchNoted) {
+          mismatchNoted = current;
+          (this.#d.info ?? this.#d.warn)(`초기화 감지(${what}): 서버 초기화 번호 ${String(current)} — 새 작업을 멈추고 정리 명령을 먼저 실행합니다.`);
+        }
+        void this.runner.epochMismatch(current).catch((e: unknown) => { this.#d.warn(`초기화 전환: ${message(e)}`); });
+        return;
+      }
       this.#d.warn(`${what}: ${message(error)}`);
     };
+    // 정리 대기(초기화 뒤 새 epoch 확정 전)에는 서버 보고를 보내지 않는다. 옛 epoch 보고는 모두 409로 거부된다.
+    const whenReady = (task: () => Promise<unknown>) => async () => { if (this.runner.ready) await task(); };
     if (this.jobs) this.#timers.push(scheduleDaily(async () => {
       await this.jobs?.poll(this.reporter.caps?.total ?? 0, signal);
     }, { intervalMs: 1000, onError: onError('시도 예약') }));
@@ -678,10 +735,10 @@ export class RunnerApp {
       }
       await this.reportModels();
     }, { onError: onError('매일 점검') }));
-    this.#timers.push(scheduleDaily(() => this.reportConcurrency(), { intervalMs: 60_000, onError: onError('동시 실행 보고') }));
-    this.#timers.push(scheduleDaily(() => this.reportPaidCalls(), { intervalMs: 5000, onError: onError('유료 호출 상태 보고') }));
+    this.#timers.push(scheduleDaily(whenReady(() => this.reportConcurrency()), { intervalMs: 60_000, onError: onError('동시 실행 보고') }));
+    this.#timers.push(scheduleDaily(whenReady(() => this.reportPaidCalls()), { intervalMs: 5000, onError: onError('유료 호출 상태 보고') }));
     this.#timers.push(scheduleDaily(() => this.queued.runNext(this.reporter.caps?.total ?? 0, signal), { intervalMs: 1000, onError: onError('저장소·연결·계획·추가 작업') }));
-    this.#timers.push(scheduleDaily(() => this.reporter.reportUsage(this.usage), { intervalMs: 60_000, onError: onError('사용량 보고') }));
+    this.#timers.push(scheduleDaily(whenReady(() => this.reporter.reportUsage(this.usage)), { intervalMs: 60_000, onError: onError('사용량 보고') }));
     if (this.#ci || this.#d.ciAuto) this.#timers.push(scheduleDaily(async () => {
       // 실제 실행기는 격리 계층(전용 계정 + scope)이 있을 때만 CI job을 받는다. 없으면 받아도 실행할 수 없다.
       if (this.#d.ciAuto && !this.execution.isolation) return;
@@ -718,6 +775,7 @@ export class RunnerApp {
     let inputTicket: string | undefined;
     // 정책은 5초마다 받는다. 확인 번호가 바뀌면 정기 확인 시각 전에도 관측하되 같은 번호로 중복 실행하지 않는다.
     this.#timers.push(scheduleDaily(async () => {
+      if (!this.runner.ready) return;
       const ticket = JSON.stringify([this.#d.state.snapshot.epoch, this.runner.policy?.inputRecheck, this.runner.policy?.inputCheckRequest]);
       if (now() < nextInputAt && ticket === inputTicket) return;
       nextInputAt = now() + inputInterval;

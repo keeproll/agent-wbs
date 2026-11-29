@@ -2,6 +2,9 @@ import { COMMAND_PAYLOAD_SQL, type PoolClient } from '@awbs/db';
 import { ProjectError } from '../project/errors.ts';
 import { iso } from '../project/db.ts';
 import { redactText } from '../platform/redact.ts';
+import { PlatformError } from '../platform/errors.ts';
+import { RunnerRepository } from '../runner/repository.ts';
+import { assertExternal } from '../runner/service.ts';
 
 export async function previewReset(db: PoolClient) {
   const p = (await db.query<{ name: string; repo_url: string; repo_owner: string; repo_name: string; base_commit: string | null }>('select * from projects')).rows[0];
@@ -48,14 +51,49 @@ export async function resetProject(db: PoolClient, input: { epoch: number; confi
   }
 }
 
+/** 정리 실패 이유의 갈래. 화면은 이 값만 문구 표로 바꾼다(서버 자유 글·내부 코드는 화면에 쓰지 않는다, item 23). */
+export const CLEANUP_FAILURE_KINDS = ['external_write_blocked', 'github_auth', 'network', 'wbs_contact', 'process_running', 'repository_mismatch', 'github_setup', 'revert_push', 'local_files', 'invalid_command', 'unknown'] as const;
+export type CleanupFailureKind = typeof CLEANUP_FAILURE_KINDS[number];
+
+/** Runner 정리 결과 항목 이름(구조화 값) → 실패 갈래. 이름만 본다. detail 원문은 분류에 쓰지 않는다. */
+export function cleanupFailureKind(name: string): CleanupFailureKind {
+  if (name === 'external:blocked') return 'external_write_blocked';
+  if (name === 'git:auth') return 'github_auth';
+  if (name === 'git:network') return 'network';
+  if (name === 'wbs:api') return 'wbs_contact';
+  if (name.startsWith('hold:')) return 'process_running';
+  if (name === 'git:open' || name === 'github:repo') return 'repository_mismatch';
+  if (name === 'github') return 'github_setup';
+  if (name === 'git:push') return 'revert_push';
+  if (name === 'git:cleanup' || name === 'planning:local') return 'local_files';
+  if (name === 'payload') return 'invalid_command';
+  return 'unknown';
+}
+
+/**
+ * 초기화 기록. 정리가 실패했으면 Runner가 보고한 실패 갈래(`cleanupFailureKinds`)와 시도 횟수를 함께 준다.
+ * 화면은 갈래만 문구 표로 보인다. `cleanupFailure`(가린 원문)는 개발자용이다(화면에 그리지 않는다).
+ * 왜: 「정리 실패」만 보이면 owner가 무엇을 고쳐야 하는지 알 수 없다(2026-11-29 운영: private 저장소 인증 누락이 반복).
+ */
 export async function listResets(db: PoolClient) {
-  return { items: (await db.query(`select r.epoch,${iso('r.at')} at,r.actor,deleted_task_count "deletedTaskCount",keep_settings "keepSettings",
+  const rows = (await db.query<{ failures: { name: string; detail: string }[] | null } & Record<string, unknown>>(`select r.epoch,${iso('r.at')} at,r.actor,deleted_task_count "deletedTaskCount",keep_settings "keepSettings",
     runner_cleanup_status "runnerCleanupStatus",${iso('finished_at')} "finishedAt",
     case when runner_cleanup_status not in ('pending','running') then null
       when exists(select from runner_commands c where c.epoch=r.epoch-1 and c.status<>'done' and c.payload ? 'baseCommit')
         and exists(select from external_write_authority where state='blocked') then 'external_write_blocked'
-      else 'runner' end "cleanupWaitReason"
-    from reset_log r order by r.epoch desc`)).rows };
+      else 'runner' end "cleanupWaitReason",
+    (select coalesce(sum(c.attempts),0)::int from runner_commands c where c.epoch=r.epoch-1 and c.kind='reset-cleanup') "cleanupAttempts",
+    case when runner_cleanup_status<>'failed' then null else
+      (select coalesce(jsonb_agg(jsonb_build_object('name',coalesce(i->>'name',''),'detail',coalesce(i->>'detail','')) order by c.created_at, n),'[]'::jsonb)
+        from runner_commands c cross join lateral jsonb_array_elements(coalesce(c.result->'items','[]'::jsonb)) with ordinality as x(i,n)
+        where c.epoch=r.epoch-1 and c.kind='reset-cleanup' and c.status='failed'
+          and (i->>'ok')::boolean is false and i->>'name'<>'warn:manual-reconcile') end failures
+    from reset_log r order by r.epoch desc`)).rows;
+  return { items: rows.map(({ failures, ...row }) => ({
+    ...row,
+    cleanupFailureKinds: failures === null ? [] : [...new Set(failures.length ? failures.map((f) => cleanupFailureKind(f.name)) : ['unknown' as const])],
+    cleanupFailure: failures === null ? null : redactText(failures.map((f) => `${f.name}: ${f.detail}`).join('; ')).slice(0, 500) || null,
+  })) };
 }
 
 export async function getCommands(db: PoolClient, epoch: number) {
@@ -63,6 +101,27 @@ export async function getCommands(db: PoolClient, epoch: number) {
   const commands = (await db.query(`select id,kind,epoch,${COMMAND_PAYLOAD_SQL} as payload from runner_commands where status<>'done'
     and (not (payload ? 'baseCommit') or not exists(select from external_write_authority where state='blocked')) order by created_at,id`)).rows;
   return { currentEpoch: epoch, commands };
+}
+
+/**
+ * 초기화 정리의 외부 쓰기 관문(contracts §3.2). 쓰기마다 바로 앞에서 Runner가 부른다.
+ * 명령의 generation(초기화 때 기록된 외부 쓰기 권한 세대)과 **지금** 권한을 job 경로와 같은 assertExternal로 대조한다.
+ * 세대가 바뀌었거나(PC 변경 등) blocked이거나, 요청 Runner가 서버가 아는 현재 host·boot가 아니면 409 EXTERNAL_WRITE_BLOCKED.
+ */
+export async function checkCleanupWrite(db: PoolClient, id: string, query: { hostId: string; bootId: string }) {
+  const repo = new RunnerRepository(db);
+  await repo.lock();
+  const command = (await db.query<{ status: string; kind: string; generation: unknown }>("select status,kind,payload->'generation' generation from runner_commands where id::text=$1", [id])).rows[0];
+  if (!command || command.kind !== 'reset-cleanup') throw new PlatformError('NOT_FOUND', { resource: 'runner_command' });
+  const authority = await repo.authority();
+  const blocked = () => new PlatformError('EXTERNAL_WRITE_BLOCKED', { generation: authority?.generation });
+  // 이미 끝난 명령으로는 더 쓰지 않는다.
+  if (command.status === 'done') throw blocked();
+  const host = await repo.host();
+  if (!host || host.host_id !== query.hostId || host.boot_id !== query.bootId) throw blocked();
+  const generation = typeof command.generation === 'number' && Number.isSafeInteger(command.generation) ? command.generation : null;
+  if (generation === null) throw blocked();
+  await assertExternal(repo, { generation });
 }
 
 export interface CommandResult {

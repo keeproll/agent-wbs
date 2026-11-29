@@ -25,7 +25,7 @@ export const WRITE_CALLERS: Readonly<Record<string, string>> = {
   'src/jobs/queued-work.ts': 'bootstrap·design_apply job: serverWriteGuard → pushGate → 시스템 배포 키 push',
   'src/ci/integration/queue.ts': '통합(integrate) job: 의존성 guard(CiJobs가 serverWriteGuard) → pushGate·ownedGitHub(상태·병합)',
   'src/ci/integration/input-pr.ts': '입력 PR 표시(D1=C, job 없음): 서버 checkExternalWrite(assertExternal·현재 host) guard → ownedGitHub(status만)',
-  'src/cleanup/remote.ts': '초기화 정리 명령: job 임대가 없다(서버 초기화 세대로 묶임). M4 관문(원격·배포 키)만',
+  'src/cleanup/remote.ts': '초기화 정리 명령(job 임대 없음): 서버 checkCleanupWrite(명령 세대 대 지금 권한·현재 host) guard → ownedGitHub(PR 닫기·브랜치 삭제)·pushGate(되돌림 push)',
 };
 
 /** 외부 쓰기 직전에 이 작업을 아직 맡고 있는지 확인한다. 아니면 던진다(쓰지 않는다). */

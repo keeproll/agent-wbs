@@ -663,3 +663,64 @@ test('초기화는 이전 Task 지시도 버려 새 프로젝트 실행에 섞�
   await state.observeEpoch(1);
   expect((await reopen()).snapshot).toMatchObject({ instructions: [], inbox: [], outbox: [] });
 });
+
+test('실패한 정리는 이유를 경고하고 간격을 늘려 다시 시도하며, 성공하면 새 epoch로 넘어간다(2026-11-29 운영: 5초마다 72회)', async () => {
+  let done = false;
+  const results: Record<string, unknown>[] = [];
+  handle = (req, res) => {
+    if (req.path === '/api/runner/commands') json(res, { currentEpoch: 2, commands: done ? [] : commands });
+    else if (req.path.endsWith('/result')) { results.push(req.body); if (req.body.status === 'done') done = true; res.writeHead(204).end(); }
+    else if (req.path.endsWith('policy')) json(res, { heartbeatSeconds: 60 });
+    else if (req.path.includes('/messages')) json(res, { messages: [], nextCursor: null });
+    else res.writeHead(204).end();
+  };
+  const warnings: string[] = [];
+  let fail = true, runs = 0;
+  const r = new Runner({ state, api: api(), version: 'test', now: () => now, monotonic: () => now, warn: (m) => warnings.push(m),
+    cleanup: async () => { runs++; return fail
+      ? { status: 'failed', items: [{ name: 'authority', ok: true, detail: '세대 1' }, { name: 'cleanup', ok: false, detail: 'git fetch 실패(종료 코드 128): 원격 저장소 인증 실패' }] }
+      : { status: 'done', items: [], holds: [] }; } });
+  await r.poll();
+  expect(runs).toBe(1);
+  expect(results).toMatchObject([{ status: 'failed' }]);
+  expect(warnings.at(-1)).toContain('초기화 정리 실패');
+  expect(warnings.at(-1)).toContain('cleanup: git fetch 실패(종료 코드 128): 원격 저장소 인증 실패');
+  expect(warnings.at(-1)).not.toContain('authority');
+  // 첫 대기 10초 안에는 다시 하지 않는다(이전: 매 조회마다 다시 실행).
+  for (let i = 0; i < 3; i++) { now += 3_000; await r.poll(); }
+  expect(runs).toBe(1);
+  now += 1_000; await r.poll();
+  expect(runs).toBe(2);
+  // 두 번째 실패 뒤에는 20초를 기다린다.
+  now += 15_000; await r.poll();
+  expect(runs).toBe(2);
+  fail = false;
+  now += 5_000; await r.poll();
+  expect(runs).toBe(3);
+  await r.poll();
+  expect(state.snapshot).toMatchObject({ epoch: 2, pendingEpoch: null });
+  expect(r.ready).toBe(true);
+});
+
+test('다른 반복이 받은 409 EPOCH_MISMATCH는 곧바로 명령 조회·정리로 이어지고, 같은 대기 epoch에서는 정리 결과 보고를 버리지 않는다', async () => {
+  let accept = false;
+  handle = (req, res) => {
+    if (req.path === '/api/runner/commands') json(res, { currentEpoch: 2, commands });
+    else if (req.path.endsWith('/result')) { if (accept) res.writeHead(204).end(); else fail(res, 503); }
+    else res.writeHead(204).end();
+  };
+  let runs = 0;
+  const r = new Runner({ state, api: api(), version: 'test', now: () => now, monotonic: () => now, cleanup: async () => { runs++; return { status: 'done', items: [], holds: [] }; } });
+  await r.epochMismatch(2);
+  expect(runs).toBe(1);
+  expect(state.snapshot.pendingEpoch).toBe(2);
+  // 결과 보고가 아직 outbox에 있다(503). 같은 epoch의 409가 또 와도 그 보고를 버리지 않는다.
+  expect(state.snapshot.outbox.map((e) => e.operation)).toEqual(['reportCommandResult']);
+  await r.epochMismatch(2);
+  expect(state.snapshot.outbox.map((e) => e.operation)).toEqual(['reportCommandResult']);
+  expect(runs).toBe(1);
+  accept = true;
+  now += 60_000;
+  await r.epochMismatch(undefined);
+  expect(state.snapshot.outbox).toEqual([]);
+});

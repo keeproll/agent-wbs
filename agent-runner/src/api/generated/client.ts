@@ -2215,6 +2215,22 @@ export interface Operations {
       };
     };
   };
+  /** 초기화 정리의 외부 쓰기(PR 닫기·브랜치 삭제·되돌림 push) 직전 서버 관문. 허용이면 204, 아니면 409 EXTERNAL_WRITE_BLOCKED */
+  checkCleanupWrite: {
+    request: {
+      params: {
+        id: Id;
+      };
+      query: {
+        hostId: string;
+        bootId: string;
+      };
+      epoch: number;
+    };
+    responses: {
+      204: undefined;
+    };
+  };
   /** 명령 결과. X-Project-Epoch에 commands[].epoch를 그대로 보내며 명령 ID와 일치해야 한다(D-04) */
   reportCommandResult: {
     request: {
@@ -3006,6 +3022,7 @@ export const OPERATIONS = {
   getRunnerPolicy: { method: 'GET', path: '/api/runner/policy', content: 'none', statuses: { 200: true, 304: false } },
   getExecutionHolds: { method: 'GET', path: '/api/runner/holds', content: 'none', statuses: { 200: true } },
   getCommands: { method: 'GET', path: '/api/runner/commands', content: 'none', statuses: { 200: true } },
+  checkCleanupWrite: { method: 'GET', path: '/api/runner/commands/{id}/external-write', content: 'none', statuses: { 204: false } },
   reportCommandResult: { method: 'POST', path: '/api/runner/commands/{id}/result', content: 'json', statuses: { 204: false } },
   claimJob: { method: 'POST', path: '/api/runner/jobs/claim', content: 'json', statuses: { 200: true, 204: false } },
   renewJob: { method: 'POST', path: '/api/runner/jobs/{id}/renew', content: 'json', statuses: { 200: true } },

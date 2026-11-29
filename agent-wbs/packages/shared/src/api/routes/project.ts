@@ -236,6 +236,12 @@ const project = [
             keepSettings: Type.Boolean(),
             runnerCleanupStatus: AnyOf('none', 'pending', 'running', 'done', 'failed'),
             cleanupWaitReason: Nullable(AnyOf('external_write_blocked', 'runner')),
+            // Runner가 이 초기화의 정리를 보고한 횟수(실패 재시도 포함).
+            cleanupAttempts: c.Count,
+            // 정리 실패 갈래(Runner 결과 항목 이름에서 서버가 분류). 화면은 이 값만 문구 표로 보인다. 실패가 아니면 빈 목록.
+            cleanupFailureKinds: List(AnyOf('external_write_blocked', 'github_auth', 'network', 'wbs_contact', 'process_running', 'repository_mismatch', 'github_setup', 'revert_push', 'local_files', 'invalid_command', 'unknown')),
+            // 개발자용: Runner가 보고한 실패 항목 원문(비밀값 가림, 500자). 화면에 그리지 않는다. 실패가 아니면 null.
+            cleanupFailure: Nullable(Type.String({ maxLength: 500 })),
             finishedAt: Nullable(c.Timestamp),
           }),
         ),

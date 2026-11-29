@@ -41,7 +41,20 @@
   - 왜: 초기화 전에 출발한 요청이 초기화 뒤 새 프로젝트 데이터를 고치는 일을 막는다.
 - **epoch 전환**
   - Runner는 409를 받으면 새 일을 멈추고 이전 epoch outbox를 **버린 뒤** commands를 조회한다.
+    - 어느 반복(작업 수신·주기 보고)이 받은 409든 곧바로 이 전환으로 넘어간다. 같은 대기 epoch의 409가 다시 와도 outbox(정리 결과 보고 포함)를 다시 버리지 않는다.
+    - outbox 항목의 409는 **그 항목이 속한 세대**로 판단한다(교차 리뷰 2026-11-29 #2).
+      - 항목이 이미 outbox에 없으면(앞선 전환이 버린 옛 보고의 늦은 응답) 아무 상태도 바꾸지 않는다.
+      - 서버 epoch가 이미 아는 대기 epoch 이하이면 그 항목만 뺀다.
+      - 처음 알게 된 초기화일 때만 outbox·수신함 전체를 버린다.
+      - 왜: epoch만으로는 가를 수 없다. 정리 결과도 옛 명령 epoch로 보내므로, 옛 보고의 늦은 409가 새로 넣은 정리 결과를 지웠다.
+    - **GitHub 자격 확보 순서(토큰 방식)**: 정리 대기 중 저장소 정리(기준 커밋 있음)를 하기 전에 host 보고 → 공개키 등록 → 봉인 조회를 **서버가 알려 준 현재 epoch**로 한다(epoch·boot마다 한 번).
+      - GitHub 자격은 프로젝트 데이터가 아니다(초기화도 GitHub 연결을 유지, data-model §5). 서버는 정리 중 작업 수신을 `CLEANUP_PENDING`으로 막고, 초기화가 보유 행을 지웠으므로 이 보고는 새 프로젝트 데이터를 바꾸지 않는다. 신원 검사(Runner 토큰·host·boot 일치)는 그대로다.
+      - 정리 결과는 여전히 명령의 옛 epoch로 보내고, Runner의 epoch는 정리 완료 확인 뒤에만 저장한다.
+      - 왜: 재시작한 Runner는 토큰 캐시가 비어 있다. 옛 epoch로 자격을 요청하면 409라, 「정리가 끝나야 epoch 확정 ↔ 자격이 있어야 정리」 순환 대기가 생겼다(교차 리뷰 2026-11-29 #1).
+    - 정리 대기 중에는 주기 보고(유료 호출 상태·동시 실행·사용량·입력 변경)를 보내지 않는다. 옛 epoch 보고는 모두 409이기 때문이다(2026-11-29 운영).
   - 정리 완료 후에만 새 epoch 저장.
+  - 정리가 `failed`면 서버는 명령을 계속 내려 준다(status<>'done'). Runner는 10초부터 두 배씩, 최대 5분 간격으로 다시 시도하고, 실패마다 이유(ok:false 항목)를 로그에 남긴다. Runner 재시작은 곧바로 다시 시도한다.
+    - 왜: 간격 없이 5초마다 같은 실패를 되풀이했다(2026-11-29 운영: 5분에 72회). 이유가 남지 않아 원인(정리 fetch의 GitHub 인증 누락)을 알 수 없었다.
 - **멱등** (같은 요청을 여러 번 보내도 결과가 한 번 보낸 것과 같게 하는 성질)
   - Runner·Planning POST/PATCH는 `Idempotency-Key` 필수(없으면 400 `IDEMPOTENCY_KEY_REQUIRED`).
   - 같은 키·같은 본문 → 저장된 응답 재생(`Idempotency-Replayed: true`).
@@ -355,6 +368,11 @@
   - zip 내부 manifest(묶음 안에 무엇이 들었는지 적은 목록 파일)는 M2-04에서 정함
 - GET `/api/system/resets`
   - 초기화 기록
+  - `cleanupAttempts`: Runner가 그 초기화의 정리 결과를 보고한 횟수(실패 재시도 포함).
+  - `cleanupFailureKinds`: 정리 `failed`일 때의 실패 갈래 목록(`github_auth`·`network`·`wbs_contact`·`process_running`·`repository_mismatch`·`github_setup`·`revert_push`·`local_files`·`invalid_command`·`unknown`). 서버가 Runner 결과 항목 이름(`git:auth`·`git:network`·`wbs:api`·`hold:*`…)만 보고 정한다. 실패가 아니면 빈 목록.
+    - 화면은 이 갈래만 문구 표로 바꿔 보인다. 모르는 갈래는 일반 안내다.
+  - `cleanupFailure`: 개발자용 원문(ok:false 항목, 「수동 대조」 경고 제외, 비밀값 가림, 500자). **화면에 그리지 않는다**(서버 자유 글·내부 코드 금지 규칙, 교차 리뷰 2026-11-29 #3). 실패가 아니면 null.
+    - 왜: 「정리 실패」만으로는 무엇을 고쳐야 하는지 알 수 없다(2026-11-29 운영). 다만 원문에는 `409 EPOCH_MISMATCH` 같은 코드가 섞인다.
 - GET·PUT `/api/settings/github`, POST `/check`★
   - 토큰 값은 돌려주지 않고 `tokenSet`(등록 여부)만 보인다.
   - 조회 응답의 `scopes`는 권한별 3상태(`verified`·`unverified`·`missing`)이고, 확인하지 못했으면 null이다. 뜻은 §3.1 `github/status`와 같다.
@@ -708,6 +726,7 @@ POST /api/runner/jobs/:id/finish {fence,status,result?,error?}
 - Runner의 처리 규칙:
   - 로컬 저장소는 `repoUrl`을 정규화해 만든 이름(`repositoryIdFor(repoUrl)`, 정규화한 주소의 SHA-256 앞 16자리 앞에 `r-`를 붙인 이름. 예: `r-0ef6f111ef40232e`)으로 찾는다. 등록된 원격 주소가 다르면 중지한다.
   - 물리 슬롯 없이 논리 잠금만 남은 보유(`slot_state='none'`, pgid 없음)는 `no_process`로 본다 [결정]. 슬롯은 CLI·① 실행 때만 잡기 때문이다(§3.4-8).
+  - 로컬 저장소 fetch는 다른 Runner git과 같은 GitHub 읽기 인증(토큰을 git 자식 환경의 `http.extraHeader`로만)을 쓴다. private 저장소는 읽기에도 인증이 필요하다(2026-11-29 운영).
   - 모든 보유의 종료를 먼저 증명한다. 하나라도 못 하면 결과는 `failed`다.
     - 왜: 하위 git·Agent 프로세스가 살아 있을 때 폴더를 지우면 안 된다.
 - **해석하지 못한 PR(`unparsedPrs`)**
@@ -720,6 +739,12 @@ POST /api/runner/jobs/:id/finish {fence,status,result?,error?}
   - 외부 쓰기 권한(§3.4-5)이 `blocked`이면, 서버는 `baseCommit`이 있는(원격 쓰기가 필요한) 정리 명령을 `GET /runner/commands`에 내주지 않는다. 명령은 원장에 그대로 남는다.
   - 권한이 `granted`로 돌아오면 그때 내준다.
   - 왜: 막힌 동안 Runner가 원격 정리(PR 닫기·브랜치 삭제·되돌림 push)를 하면 PC 변경의 격리가 깨진다.
+  - **쓰기마다 서버 관문**(재리뷰 2026-11-29 P1): 명령을 받을 때의 검사만으로는 그 뒤의 PC 변경(정리 전 host 보고)이 권한을 새 세대·blocked로 바꾼 것을 모른다.
+    - Runner는 PR 닫기·브랜치 삭제·되돌림 push 각각의 **전송 바로 앞**에서 `GET /api/runner/commands/:id/external-write?hostId&bootId`(`checkCleanupWrite`)를 부른다. `X-Project-Epoch`는 그 명령의 epoch다.
+    - 서버는 job 경로와 같은 assertExternal을 **명령 payload의 generation**으로 적용한다: 권한 granted·권한 host = 현재 host·세대 일치·GitHub 연결 차단 규칙. 요청 host·boot가 서버가 아는 현재 값이 아니거나 명령이 이미 done이면 409 `EXTERNAL_WRITE_BLOCKED`. 상태는 바꾸지 않는다.
+    - 막히면 쓰지 않고 정리 결과는 `failed`, 항목 `external:blocked`(화면 갈래 `external_write_blocked`).
+    - 대조·재승인(`grantExternalAfterReconcile`)은 남은 정리 명령을 새 세대로 다시 기록한다(DB 함수 `adopt_cleanup_generation`, 대조를 마친 granted 세대만). 그 뒤 같은 명령이 새 세대로 쓴다.
+    - 정리 전 host 보고는 GitHub 설정이 있으면 방식과 관계없이 한다(관문이 현재 host·boot를 요구한다).
 
 **명령 결과의 정리 증거(`holds[]`)**
 

@@ -1,4 +1,4 @@
-import { pushGate } from '../github/write-gate.ts';
+import { ownedGitHub, pushGate, type OwnershipGuard } from '../github/write-gate.ts';
 import { GitHubError, type GitHubClient } from '../github/client.ts';
 import { normalizeRepoUrl } from '../git/identity.ts';
 import type { GitRepository, SystemSsh } from '../git/repository.ts';
@@ -17,12 +17,16 @@ export interface RemoteCleanup {
   /** 이 실행기가 쓰는 GitHub 저장소 주소(`https://github.com/<owner>/<repo>`). */
   readonly repository: string;
   /** 모든 메서드의 첫 인자 `target`은 정리 명령의 `repoUrl`이다. 정규화해서 `repository`와 다르면 아무것도 하지 않고 던진다. */
-  closePullRequests(target: string, prs: readonly number[]): Promise<void>;
-  deleteBranches(target: string, branches: readonly string[]): Promise<void>;
+  /**
+   * 쓰기 메서드는 모두 `guard`(서버 관문, 필수)를 받아 **실제 전송 바로 앞**에서 부른다.
+   * 정리 명령에는 job 임대가 없다. 관문은 명령의 권한 세대와 지금 권한을 서버에서 대조한다(checkCleanupWrite, 재리뷰 P1).
+   */
+  closePullRequests(target: string, prs: readonly number[], guard: OwnershipGuard): Promise<void>;
+  deleteBranches(target: string, branches: readonly string[], guard: OwnershipGuard): Promise<void>;
   /** 로컬 저장소가 없을 때: 원격 main의 초기화 대상이 기준 커밋과 같은가(쓰기 없음). 같으면 되돌림이 필요 없다. */
   targetsMatch(target: string, baseCommit: string): Promise<boolean>;
   /** 되돌림 커밋 push. 원격 main이 `parent`가 아니면 보내지 않고 실패한다. */
-  pushReset(target: string, repo: GitRepository, commit: string, parent: string): Promise<void>;
+  pushReset(target: string, repo: GitRepository, commit: string, parent: string, guard: OwnershipGuard): Promise<void>;
 }
 
 /**
@@ -57,8 +61,9 @@ export function createGithubRemoteCleanup({ client, systemDeployKey, warn }: Git
   const guard = (target: string) => { if (!sameRepository(target, repository)) throw new RepositoryMismatch(); };
   return {
     repository,
-    async closePullRequests(target, prs) {
+    async closePullRequests(target, prs, writeGuard) {
       guard(target);
+      const owned = ownedGitHub(client, writeGuard);
       for (const pr of prs) {
         let state: 'open' | 'closed';
         try {
@@ -68,12 +73,13 @@ export function createGithubRemoteCleanup({ client, systemDeployKey, warn }: Git
           if (error instanceof GitHubError && error.status === 404) continue;
           throw error;
         }
-        if (state === 'open') await client.closePullRequest(pr);
+        if (state === 'open') await owned.closePullRequest(pr);
       }
     },
-    async deleteBranches(target, branches) {
+    async deleteBranches(target, branches, writeGuard) {
       guard(target);
-      for (const branch of branches) await client.deleteBranch(branch);
+      const owned = ownedGitHub(client, writeGuard);
+      for (const branch of branches) await owned.deleteBranch(branch);
     },
     async targetsMatch(target, baseCommit) {
       guard(target);
@@ -82,7 +88,7 @@ export function createGithubRemoteCleanup({ client, systemDeployKey, warn }: Git
       const [now, base] = await Promise.all([client.topLevelEntries(main), client.topLevelEntries(baseCommit)]);
       return TARGETS.every((name) => now[name] === base[name]);
     },
-    async pushReset(target, repo, commit, parent) {
+    async pushReset(target, repo, commit, parent, writeGuard) {
       guard(target);
       if (!systemDeployKey) throw new SystemCredentialMissing();
       const main = await client.mainSha();
@@ -94,8 +100,8 @@ export function createGithubRemoteCleanup({ client, systemDeployKey, warn }: Git
         catch { /* 경고 출력 실패가 원래 거부 사유를 가리지 않게 한다. */ }
         throw error;
       }
-      // 모든 외부 쓰기의 같은 관문(M4: 원격 저장소 확인 → 배포 키 검사). 초기화 명령에는 job 임대가 없어 소유 확인은 붙이지 않는다.
-      await repo.pushSystemCommit(commit, parent, systemDeployKey, pushGate(client));
+      // 모든 외부 쓰기의 같은 관문: 서버 관문(명령 세대 대 지금 권한) → M4(원격 저장소 확인 → 배포 키 검사) → 서버 관문.
+      await repo.pushSystemCommit(commit, parent, systemDeployKey, pushGate(client, writeGuard));
     },
   };
 }

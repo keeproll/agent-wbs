@@ -3,10 +3,12 @@ import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ApiRequest, ApiResponse } from '../api/client.ts';
 import { normalizeRepoUrl, repositoryIdFor } from '../git/identity.ts';
-import { GitCleanupError, GitRepository } from '../git/repository.ts';
+import { GitCleanupError, GitCommandError, GitRepository } from '../git/repository.ts';
+import { ApiError } from '../api/client.ts';
 import { planningStateDirectory } from '../planning/checkpoint.ts';
 import { atomicWrite } from '../state/files.ts';
 import { RepositoryMismatch, SystemCredentialMissing, sameRepository, type RemoteCleanup } from './remote.ts';
+import type { OwnershipGuard } from '../github/write-gate.ts';
 
 type Command = ApiResponse<'getCommands'>['body']['commands'][number];
 export type CommandResult = ApiRequest<'reportCommandResult'>['body'];
@@ -38,6 +40,12 @@ export interface ResetPayload {
   generation: number | null;
   unparsedPrs: unknown[];
   repo: { repoUrl: string; baseCommit: string; branches: string[]; prs: number[] } | null;
+}
+
+/** 정리의 원격 쓰기에 서버 관문이 연결되지 않았다. 쓰지 않고 실패한다. */
+export class MissingWriteGate extends Error {
+  override name = 'MissingWriteGate';
+  constructor() { super('원격 정리의 서버 쓰기 관문이 연결되지 않음 — 원격에 아무것도 쓰지 않았습니다.'); }
 }
 
 export class PayloadError extends Error {
@@ -104,6 +112,16 @@ export interface ResetCleanupDeps {
   launchCheck?: (hold: PayloadHold) => Promise<'none' | 'unknown'>;
   /** 원격 쓰기(PR 닫기·브랜치 삭제·되돌림 push). GitHub 설정이 없으면 없음 → 원격 작업이 필요한 정리는 failed. */
   remote?: RemoteCleanup;
+  /**
+   * 로컬 저장소 fetch의 GitHub 읽기 인증(`GitLayout.authorization`). 다른 Runner git 경로(`openRepository`)와 같은 값이다.
+   * 왜: private 저장소는 읽기에도 인증이 필요하다. 없으면 정리의 fetch가 매번 실패해 초기화가 끝나지 않는다(2026-11-29 운영 epoch 2).
+   */
+  authorization?: () => Promise<string>;
+  /**
+   * 정리의 원격 쓰기마다 전송 바로 앞에서 부르는 서버 관문(명령별). 앱은 `checkCleanupWrite`를 연결한다.
+   * 없으면 원격 쓰기가 필요한 정리는 쓰지 않고 failed다(모든 외부 쓰기는 관문 하나를 지난다).
+   */
+  writeGuard?: (command: Command) => OwnershipGuard;
 }
 
 /** 이미 팀장에게 알린 「수동 대조 필요」 PR 참조. 같은 참조를 다음 초기화에서 다시 경고하지 않는다(조정자 결정 3-A). */
@@ -216,7 +234,7 @@ export function createResetCleanup(deps: ResetCleanupDeps): ResetCleanup {
       let remoteMain: string | null = null;
       try {
         if (exists) {
-          repo = await GitRepository.open(deps.home, repositoryId, { agentRoot: deps.agentRoot ?? null });
+          repo = await GitRepository.open(deps.home, repositoryId, { agentRoot: deps.agentRoot ?? null, ...(deps.authorization && { authorization: deps.authorization }) });
           if (normalizeRepoUrl(await repo.source()) !== normalizeRepoUrl(repoUrl)) {
             return failed({ name: 'git:open', ok: false, detail: '로컬 저장소의 등록 원격이 명령의 저장소와 다름 — 정리를 중지합니다.' });
           }
@@ -238,12 +256,14 @@ export function createResetCleanup(deps: ResetCleanupDeps): ResetCleanup {
           if (!sameRepository(repoUrl, deps.remote.repository)) {
             return failed({ name: 'github:repo', ok: false, detail: new RepositoryMismatch().message });
           }
-          await deps.remote.closePullRequests(repoUrl, prs);
+          // 관문이 없으면 쓰기 직전에 막는다(읽기인 targetsMatch는 그대로). 모든 외부 쓰기는 관문 하나를 지난다.
+          const writeGuard = deps.writeGuard?.(command) ?? (() => Promise.reject(new MissingWriteGate()));
+          await deps.remote.closePullRequests(repoUrl, prs, writeGuard);
           if (prs.length > 0) items.push({ name: 'github:prs', ok: true, detail: `PR ${String(prs.length)}개 닫음(이미 닫힌 것 포함)` });
-          await deps.remote.deleteBranches(repoUrl, branches);
+          await deps.remote.deleteBranches(repoUrl, branches, writeGuard);
           if (branches.length > 0) items.push({ name: 'github:branches', ok: true, detail: `원격 브랜치 ${String(branches.length)}개 정리` });
           if (needsRevert === true && repo && resetCommit && remoteMain) {
-            await deps.remote.pushReset(repoUrl, repo, resetCommit, remoteMain);
+            await deps.remote.pushReset(repoUrl, repo, resetCommit, remoteMain, writeGuard);
             items.push({ name: 'git:push', ok: true, detail: '되돌림 커밋 전송' });
           } else if (needsRevert === null) {
             if (!(await deps.remote.targetsMatch(repoUrl, baseCommit))) {
@@ -257,8 +277,17 @@ export function createResetCleanup(deps: ResetCleanupDeps): ResetCleanup {
         if (error instanceof GitCleanupError) {
           return failed({ name: 'git:cleanup', ok: false, detail: error.failures.map((f) => `${f.name}: ${f.detail}`).join('; ').slice(0, 500) });
         }
+        if (error instanceof MissingWriteGate) return failed({ name: 'github', ok: false, detail: error.message });
         if (error instanceof SystemCredentialMissing) return failed({ name: 'git:push', ok: false, detail: error.message });
         if (error instanceof RepositoryMismatch) return failed({ name: 'github:repo', ok: false, detail: error.message });
+        // 서버 관문이 막았다(PC 변경·권한 세대 변경·blocked). 쓰지 않았으므로 권한 확인 뒤 재시도한다.
+        if (error instanceof ApiError && error.error?.code === 'EXTERNAL_WRITE_BLOCKED') {
+          return failed({ name: 'external:blocked', ok: false, detail: `외부 쓰기 권한이 막혀(현재 세대 ${String(error.error.details?.generation ?? '없음')}, 명령 세대 ${String(payload.generation ?? '없음')}) 원격 정리를 보류했습니다.` });
+        }
+        // 항목 이름은 서버가 화면 문구 갈래로 바꾸는 구조화 값이다(서버 자유 글·코드는 화면에 쓰지 않는다, 교차 리뷰 2026-11-29 #3).
+        if (error instanceof GitCommandError && error.kind !== 'other') return failed({ name: `git:${error.kind}`, ok: false, detail: error.message.slice(0, 500) });
+        // GitHub 자격 조회 같은 Agent WBS 호출 실패(예: 봉인 자격 조회 거부).
+        if (error instanceof ApiError) return failed({ name: 'wbs:api', ok: false, detail: error.message.slice(0, 500) });
         return failed({ name: 'cleanup', ok: false, detail: (error instanceof Error ? error.message : '정리 실패').slice(0, 500) });
       }
     }

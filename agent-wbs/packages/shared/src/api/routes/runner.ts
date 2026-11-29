@@ -834,6 +834,23 @@ export const runnerOperations = [
   }),
   operation({
     ...runner,
+    id: 'checkCleanupWrite',
+    method: 'GET',
+    path: '/api/runner/commands/:id/external-write',
+    summary: '초기화 정리의 외부 쓰기(PR 닫기·브랜치 삭제·되돌림 push) 직전 서버 관문. 허용이면 204, 아니면 409 EXTERNAL_WRITE_BLOCKED',
+    /*
+     * 정리 명령에는 job 임대가 없다. 그래서 명령을 받을 때의 검사만으로는, 그 뒤 PC 변경(host 보고)으로 외부 쓰기 권한이
+     * 새 세대·blocked가 된 것을 모른다(교차 리뷰 2026-11-29 재리뷰 P1). 쓰기마다 바로 앞에서 이 관문을 부른다.
+     * 서버는 job 경로와 같은 assertExternal을 명령 payload의 generation으로 적용한다(권한 granted·권한 host = 현재 host·세대 일치·GitHub 연결 차단 규칙).
+     * hostId·bootId가 서버가 아는 현재 host와 달라도 거부한다. X-Project-Epoch는 그 명령의 epoch다(reportCommandResult와 같은 규칙).
+     */
+    staleEpoch: true,
+    query: Body({ hostId: Text, bootId: Text }),
+    responses: { 204: null },
+    errors: ['EXTERNAL_WRITE_BLOCKED'],
+  }),
+  operation({
+    ...runner,
     id: 'reportCommandResult',
     method: 'POST',
     path: '/api/runner/commands/:id/result',

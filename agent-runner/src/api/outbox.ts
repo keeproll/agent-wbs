@@ -174,9 +174,13 @@ export class Outbox {
           }
         }
         if (error instanceof ApiError && error.error?.code === 'EPOCH_MISMATCH') {
-          await this.state.resetAfterMismatch(error.error.details?.currentEpoch);
-          this.deadlines.clear();
-          return;
+          const before = this.state.snapshot.pendingEpoch;
+          await this.state.resetAfterMismatch(error.error.details?.currentEpoch, entry.id);
+          this.deadlines.delete(entry.id);
+          // 처음 알게 된 초기화(대기 epoch가 바뀜)만 반복을 멈춘다. 옛 세대의 늦은 409나 이미 아는 대기 epoch의 409는 나머지 항목을 계속 보낸다.
+          if (this.state.snapshot.pendingEpoch !== before || this.state.snapshot.outbox.length === 0) { this.deadlines.clear(); return; }
+          blocked.delete(stream);
+          continue;
         }
         const retry = retryable(error) || designCode === 'EXTERNAL_WRITE_BLOCKED';
         if (retry && !this.state.snapshot.outbox.some((e) => e.id === entry.id)) continue;
