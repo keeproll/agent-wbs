@@ -380,8 +380,10 @@ sudo /opt/agent-wbs/bin/uninstall.sh
   - `AWBS_GITHUB_REPO=https://github.com/<owner>/<repo>`가 있으면 무료 `repo_check`·`github_check` 수신은 기본 켜짐이다. 유료 CLI·코드 실행·외부 쓰기가 없어 연결 준비에 쓸 수 있다.
   - `AWBS_ATTEMPT_AUTO=1`은 개발·검증 시도, `AWBS_CI_AUTO=1`은 통합·CI 재실행·배포 확인을 켠다. 모두 기본 꺼짐이며, 이 두 설정으로 초기 분석이 켜지지는 않는다.
   - 등록 뒤 초기 분석·이후 Planning은 `AWBS_PLANNING_AUTO=1`과 `AWBS_PLANNING_CODEX_MODEL`·`AWBS_PLANNING_CLAUDE_MODEL`, 확인된 Agent 격리가 필요하다. 모델 ID는 owner가 검증할 값을 직접 정한다.
-  - 모든 유료 Agent 호출의 공통 예산은 `AWBS_CALL_LIMIT`다. 기본 0, 최대 30회다. `AWBS_AGENT_MAX_EFFORT`는 기본 high이며 low·medium·high만 된다. 초기 분석·Planning·계약 반영·개발·검증·형식 수정 요청을 모두 합쳐 센다. 하위 Agent는 끈다. M8 검증 동안 owner가 정한 값은 **`AWBS_CALL_LIMIT=30`, `AWBS_AGENT_MAX_EFFORT=high`**다.
+  - 모든 유료 Agent 호출의 공통 예산은 `AWBS_CALL_LIMIT`다. 기본 0, 최대 30회다. `AWBS_AGENT_MAX_EFFORT`는 기본 high이며 low·medium·high만 된다. 초기 분석·Planning·계약 반영·개발·검증·형식 수정 요청을 모두 합쳐 센다. 시도의 내장 하위 Agent는 전역 사용 설정과 허용된 지정 정의를 따르고 부모 CLI 호출 1회에 포함한다(토큰 사용량이 무료라는 뜻은 아니다). 설치 정의의 모델·Effort는 부모 등급을 쓴다. Planning·형식 수정 요청은 하위 Agent를 끈다. M8 검증 동안 owner가 정한 값은 **`AWBS_CALL_LIMIT=30`, `AWBS_AGENT_MAX_EFFORT=high`**다.
   - 사용 순번은 `AWBS_HOME/paid-calls.json`에 남고 재시작·프로젝트 초기화로 돌아오지 않는다. 슬롯·프로세스 등록 전 실패·취소는 차감하지 않고, 실제 실행 허가 직전 차감한 뒤의 실패·취소는 소비한다. 한도에서 새 유료 수신을 멈추며, 작업 중 한도에 닿으면 단계 실패를 보고한다. 허가 직전 차감과 실제 실행 사이에 취소·전원 장애가 나도 과소 집계를 피하려고 소비한 채 둔다. 이 파일을 지우거나 홈을 바꾸어 예산을 다시 만들지 않는다.
+  - Planning은 CLI의 구조화 스트림에서 마지막 답을 읽고, 설명·코드 울타리 안에서도 모호하지 않은 JSON 하나만 받는다. 문법·출력 계약 오류는 형식 수정 요청 1회까지 허용하며 이 호출도 차감한다. 실행·임대·예산 오류는 자동으로 다시 부르지 않는다.
+  - 초안·변경 제안의 작성·각 Agent 추정·판단 성공 결과는 `AWBS_HOME/state/planning`에 호출별로 저장한다. 같은 분석 회차·입력 지문일 때만 재사용하고 지시·결정·정의·WBS가 바뀌면 다시 묻는다. Planning stdout·stderr도 비밀을 가린 뒤 `AWBS_HOME/transcripts/`의 0600 JSONL 파일에 남긴다(작업·Agent·모델·Effort·질문·launch ID 포함).
   - `AWBS_ATTEMPT_AUTO=1`이어도 한도 0이면 시도·AI 분석·하위 Agent 실행은 꺼지며, 무료 확인·CI는 해당 플래그 조건대로 계속한다. 이전 이름 `AWBS_AGENT_CALL_LIMIT`은 호환용이고 새 이름과 값이 충돌하면 시작 오류다.
   - 시작 로그와 설정 → Runner · 실행 환경의 「유료 AI 호출 한도」에서 **「유료 호출 한도 0: AI 실행 꺼짐」** 또는 **「유료 호출 한도 도달: AI 실행 꺼짐」**, 사용/전체·남은 횟수·최대 Effort를 확인한다.
   - 최초 분석이 작업 구역을 추가해야 하면 시스템 배포 키가 필요하다. 기존 쓰기 권한·fence·lease 관문을 통과해야 push하며, `pipeline.yaml`을 임의로 만들지는 않는다. job별 전체 연결 표와 재현 시험은 [Runner README](../../agent-runner/README.md)를 따른다.

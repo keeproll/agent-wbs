@@ -88,7 +88,8 @@ export class RunnerRepository {
   async spec(task: string) { return (await this.client.query<{ revision: number; overview: object; spec: object; ac: unknown[] }>('select revision,overview,spec,ac from task_specs where task=$1', [task])).rows[0]; }
   async input(project: string, id: string | null = null) { return (await this.client.query<{ id: string; v: number; commit_sha: string }>('select id,v,commit_sha from input_versions where project_id=$1 and ($2::uuid is null or id=$2) order by v desc limit 1', [project,id])).rows[0]; }
   async subagents(task: string, role: string) {
-    return (await this.client.query<typeof schema.subagentDefs.$inferSelect>(`select d.* from task_subagents s join subagent_defs d on d.id=s.subagent_id where s.task=$1 and s.role=$2`, [task, role])).rows;
+    return (await this.client.query<typeof schema.subagentDefs.$inferSelect>(`select d.* from task_subagents s join subagent_defs d on d.id=s.subagent_id where s.task=$1 and s.role=$2
+      and coalesce((select (workflow->>'subagentsEnabled')::boolean from app_settings where singleton),true)`, [task, role])).rows;
   }
   async event(job: Job, kind: string, code: string | null = null, detail: object = {}) {
     await this.client.query('insert into runner_job_events(project_id,job,kind,code,detail) values($1,$2,$3,$4,$5)', [job.project_id, job.id, kind, code, detail]);

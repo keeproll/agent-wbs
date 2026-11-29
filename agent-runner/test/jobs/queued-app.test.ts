@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -34,7 +34,8 @@ async function setup(job: ClaimedJob, auto = true, limit = 30, overrides: Partia
   const home = await mkdtemp(join(tmpdir(), 'queued-app-')); cleanup.push(() => rm(home, { recursive: true, force: true }));
   const state = await State.open(home); cleanup.push(() => state.close());
   await installPlanningCli(home);
-  const server = queuedServer([job], extra);
+  const jobs = [job];
+  const server = queuedServer(jobs, extra);
   const github = await startFakeGitHub('fake-github'); cleanup.push(() => github.close());
   const model = new GitHubModel({ owner: 'o', repo: 'r', private: true, oauthScopes: 'repo', files: ['prototype/uiux/index.html', 'prototype/docs/design.md'] });
   if (overrides.github?.systemKey) model.deployKeys.push({ id: overrides.github.systemKey.id, read_only: false });
@@ -55,8 +56,32 @@ async function setup(job: ClaimedJob, auto = true, limit = 30, overrides: Partia
   const controller = new AbortController(), running = app.run(controller.signal);
   void running.catch(() => undefined);
   cleanup.push(async () => { controller.abort(); await running; });
-  return { app, server, home, warnings, model };
+  return { app, server, home, warnings, model, jobs };
 }
+
+test.each(['wrapped', 'repair'])('가짜 CLI의 %s Planning JSON을 받고 형식 수정도 장부에 차감한다', { timeout: 15_000 }, async format => {
+  const job = { ...bootstrapJob(), ...lease() };
+  const { app, server, home } = await setup(job);
+  await writeFile(`${app.bins.codex}.scenario.json`, JSON.stringify({ format }));
+  await writeFile(`${app.bins.claude}.scenario.json`, JSON.stringify({ format }));
+  await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ status: 'done' });
+  expect(await app.paidCalls.used()).toBe(format === 'wrapped' ? 3 : 6);
+  expect(await readdir(join(home, 'transcripts'))).toHaveLength(format === 'wrapped' ? 3 : 6);
+});
+
+test.each(['draft', 'cp'])('가짜 CLI %s 묶음의 마지막 호출 실패 후 새 job은 그 호출만 다시 실행한다', { timeout: 20_000 }, async step => {
+  const job = { ...(step === 'draft' ? bootstrapJob({ resumeStep: 'draft' }) : inputJob()), ...lease() };
+  const { app, server, jobs } = await setup(job);
+  await writeFile(`${app.bins.claude}.scenario.json`, JSON.stringify({ fail: 'judgeRules' }));
+  await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ status: 'failed' });
+  const used = await app.paidCalls.used();
+  expect(used).toBe(step === 'draft' ? 8 : 5);
+  await rm(`${app.bins.claude}.scenario.json`);
+  const retry = { ...job, ...lease(), payload: { ...job.payload, resumeStep: step } } as ClaimedJob;
+  jobs.push(retry);
+  await expect.poll(() => server.finished.get(retry.id), { timeout: 12_000 }).toMatchObject({ status: 'done' });
+  expect(await app.paidCalls.used()).toBe(used + 1);
+});
 
 test.each(cases)('실제 앱 시작 → claim → 가짜 CLI 실행 → %s 결과 보고', { timeout: 15_000 }, async (_kind, make, operation) => {
   const job = make(), { app, server, warnings } = await setup(job);
@@ -197,7 +222,7 @@ test('CLI가 정상 종료해도 모르는 분석 JSON을 성공으로 꾸미지
   await expect.poll(() => server.finished.has(job.id), { timeout: 6000 }).toBe(true);
   expect(server.finished.get(job.id)).toMatchObject({ status: 'failed' });
   expect(server.calls.some(call => call.operation === 'submitTechProposals')).toBe(false);
-  expect(await app.paidCalls.used()).toBe(1);
+  expect(await app.paidCalls.used()).toBe(2);
 });
 
 

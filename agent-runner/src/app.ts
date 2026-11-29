@@ -434,7 +434,7 @@ export class RunnerApp {
     try { const state = await this.paidCalls.snapshot(); detail = paidCallDetail(state); if (state.used < state.limit) status = 'ok'; }
     catch { detail = '유료 호출 장부 확인 불가: AI 실행 꺼짐. 원본 장부를 보존하고 확인하세요.'; }
     if (detail !== this.#paidMessage) { this.#d.info?.(detail); this.#paidMessage = detail; }
-    return { key: 'paid_calls', status, detail, fix: status === 'warn' ? 'M8 검증은 owner가 AWBS_CALL_LIMIT=30·최대 high를 정합니다. 한도 0·소진 시 시도와 Planning을 받지 않습니다. 하위 Agent는 꺼져 있습니다.' : '' };
+    return { key: 'paid_calls', status, detail, fix: status === 'warn' ? 'M8 검증은 owner가 AWBS_CALL_LIMIT=30·최대 high를 정합니다. 한도 0·소진 시 시도와 Planning을 받지 않습니다. 내장 하위 Agent는 owner 정책을 따르며 부모 호출 1회에 포함됩니다.' : '' };
   }
 
   async reportPaidCalls(): Promise<void> {

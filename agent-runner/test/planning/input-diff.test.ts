@@ -8,6 +8,24 @@ beforeEach(async () => ({ home, cleanup } = await tempHome()));
 afterEach(async () => cleanup());
 
 describe('입력 자료 차이 분석(G§4.2 ②)', () => {
+  test('CP 마지막 판단 실패 뒤 작성·성공한 판단을 재사용하고 WBS 변경 시 다시 묻는다', async () => {
+    const one = await context(home, fakeApi().api);
+    one.claude.fail.judgeRules = new Error('마지막 호출 실패');
+    expect((await runPlanningJob(inputJob(), one.ctx)).status).toBe('failed');
+    const two = await context(home, fakeApi().api);
+    expect((await runPlanningJob(inputJob({ id: '22222222-2222-4222-8222-888888888888', resumeStep: 'cp', fence: 2 }), two.ctx)).status).toBe('done');
+    expect(two.codex.calls).toEqual([]);
+    expect(two.claude.calls.map(c => c.method)).toEqual(['judgeRules']);
+    const three = await context(home, fakeApi().api);
+    const changed = inputJob({ id: '22222222-2222-4222-8222-777777777777', resumeStep: 'cp', fence: 3 });
+    const first = changed.payload.wbs.tasks[0];
+    if (!first) throw new Error('WBS가 없습니다.');
+    first.content.title = '바뀐 WBS';
+    expect((await runPlanningJob(changed, three.ctx)).status).toBe('done');
+    expect(three.claude.called('proposeChanges')).toBe(1);
+    expect(three.codex.called('judgeRules')).toBe(1);
+  });
+
   test('커밋 고정 → 입력 checkout → 이전 버전과 git diff → 두 Agent 영향 분석 → 판단을 붙인 CP 제출', async () => {
     const fake = fakeApi();
     const { ctx, claude, codex, ws } = await context(home, fake.api);

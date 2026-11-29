@@ -21,7 +21,7 @@ export interface RunSpec {
    * 주면 그 안에 있는지도 확인한다. null은 「미확인」이라 쓰지 않는다(owner Q-06).
    */
   modelEfforts?: readonly string[] | null;
-  /** 횟수 제한 검증에서는 CLI가 별도 유료 하위 세션을 열지 못하게 한다. */
+  /** owner 정책 또는 읽기 전용 Planning에 따라 내장 하위 Agent 도구를 막는다. */
   noSubagents?: boolean;
   readOnly?: boolean;
 }

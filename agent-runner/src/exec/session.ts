@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, open } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ApiError, type ApiClient, type ApiRequest, type ApiResponse, type OperationId } from '../api/client.ts';
@@ -22,6 +22,7 @@ import { installSubagents, localAgentFiles, SubagentInstallError } from './insta
 import type { AgentFiles } from '../git/agent-git.ts';
 import { Launches, type LaunchJob, type Proof } from './launches.ts';
 import { runProcess } from './process.ts';
+import { openTranscript } from './transcript.ts';
 
 export type AttemptJob = Extract<ClaimedJob, { kind: 'attempt' }>;
 export type ActiveSession = SessionState & { children: number };
@@ -237,22 +238,18 @@ export class Execution {
     if (!output.sessionId) throw new Error('이어 갈 CLI 세션 ID가 없어 형식 수정 요청을 보낼 수 없습니다.');
     const agent = job.payload.agent;
     const isolation = await this.#currentIsolation();
-    const launch = buildLaunch(agent, this.#d.binaries[agent], { ...output.grade, cwd: output.cwd, prompt, resume: output.sessionId, ...(this.#d.paidCalls && { noSubagents: true }) }, { env: this.#d.env, isolation });
-    const result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, output.grade);
+    const launch = buildLaunch(agent, this.#d.binaries[agent], { ...output.grade, cwd: output.cwd, prompt, resume: output.sessionId, noSubagents: true }, { env: this.#d.env, isolation });
+    const result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, output.grade, output.attemptId);
     const decoder = new JsonlDecoder(), parse = createParser(agent);
     let ok = false, text = '', resultText: string | undefined;
     for (const record of [...decoder.push(Buffer.from(result.stdout)), ...decoder.end()]) for (const event of parse(record)) {
       if (event.type === 'result') { ok = event.ok; resultText = event.text; }
       if (event.type === 'message') text = event.text;
     }
-    // 원문 기록에도 남긴다(첫 실행과 같은 파일). 왜: 수정 요청 뒤 결과가 어디서 왔는지 사람이 대조할 수 있어야 한다.
-    await mkdir(join(this.#d.home, 'transcripts'), { recursive: true, mode: 0o700 });
-    const transcript = await open(join(this.#d.home, 'transcripts', `${createHash('sha256').update(output.attemptId).digest('hex')}.jsonl`), 'a', 0o600);
-    try { await transcript.write(result.stdout); await transcript.sync(); } finally { await transcript.close(); }
     return { ok: ok && result.code === 0, code: result.code, text: resultText ?? text };
   }
 
-  async #command(job: LaunchJob, agent: Agent, launch: Launch, signal?: AbortSignal, heavyHeld = false, prewrapped = false, paid?: Pick<RunSpec, 'model' | 'effort'>) {
+  async #command(job: LaunchJob, agent: Agent, launch: Launch, signal?: AbortSignal, heavyHeld = false, prewrapped = false, paid?: Pick<RunSpec, 'model' | 'effort'>, transcriptId?: string) {
     const d = this.#d;
     if (!this.#isolation) throw new IsolationUndecidedError();
     if (!this.#recovered || !d.ready()) throw new Error('Runner 정리가 끝나기 전에는 명령을 실행하지 않습니다.');
@@ -263,6 +260,7 @@ export class Execution {
     let stopLease = () => Promise.resolve();
     let acquired = false, proof: Proof | null = null, launchId: string | undefined;
     let paidCall: number | undefined, paidFinished = false;
+    let transcript: Awaited<ReturnType<typeof openTranscript>> | undefined;
     const reservation: SessionState = { attemptId: `command:${job.id}`, agent, reserved: 1, observed: 0, state: 'ok' };
     try {
       this.#assertStart(agent, 1);
@@ -293,9 +291,12 @@ export class Execution {
         const kept = bytes.subarray(0, Math.max(0, 4 * 1024 * 1024 - sizes[stream]));
         if (kept.length) { logs[stream].push(kept); sizes[stream] += kept.length; }
       };
+      if (paid) transcript = await openTranscript(d.home, transcriptId ?? `planning:${job.id}:${job.fence}:${randomUUID()}`, this.#secrets());
       const result = await runProcess({ launches: this.launches, job, launch: wrapped, signal: stopped,
-        stdout: bytes => capture('stdout', bytes), stderr: bytes => capture('stderr', bytes), register: async record => {
+        stdout: async bytes => { capture('stdout', bytes); await transcript?.write(bytes); },
+        stderr: async bytes => { capture('stderr', bytes); await transcript?.write(bytes, 'stderr'); }, register: async record => {
         launchId = record.launchId;
+        await transcript?.write(Buffer.from(`${JSON.stringify({ type: 'runner_call', job, agent, ...paid, question: /^Planning 질문: (\w+)/.exec(launch.stdin)?.[1], at: new Date().toISOString(), launchId })}\n`));
         await this.#report('reportJobProcess', { epoch: job.epoch, params: { id: job.id }, body: { fence: job.fence, processGroup: record.pgid ?? 0, cgroup: record.cgroup } }, stopped);
         this.#assertStart(agent, 1, reservation);
         stopped.throwIfAborted();
@@ -305,27 +306,29 @@ export class Execution {
       if (paidCall !== undefined) { await d.paidCalls?.finish(paidCall, stopped.aborted ? 'cancelled' : result.code === 0 ? 'succeeded' : 'failed', result.code); paidFinished = true; }
       return { ...result, stdout: Buffer.concat(logs.stdout).toString('utf8'), stderr: Buffer.concat(logs.stderr).toString('utf8') };
     } finally {
-      // 종료 기록이 실패하면 시작 시 저장한 unknown과 원래 실행 오류를 보존한다.
-      if (paidCall !== undefined && !paidFinished) await d.paidCalls?.finish(paidCall, stopped.aborted ? 'cancelled' : 'unknown').catch(() => undefined);
-      await stopLease();
-      this.#controllers.delete(controller);
-      if (acquired && !proof) {
-        const records = await this.launches.list().catch(() => []);
-        const record = launchId ? records.find(r => r.launchId === launchId && !r.completedAt) : records.findLast(r => r.job.id === job.id && r.job.epoch === job.epoch && r.job.fence === job.fence && !r.completedAt);
-        if (record) {
-          launchId = record.launchId;
-          proof = await this.launches.reconcile({ job: job.id, ...d.identity, processGroup: record.pgid });
-        }
-      }
-      if (!acquired || proof) {
-        try {
-          if (acquired && proof) {
-            const serverProof = await this.#serverProof(job);
-            await this.#report('releaseJobSlots', { epoch: job.epoch, params: { id: job.id }, body: { fence: job.fence, hostId: d.identity.hostId, proof: serverProof, at: new Date().toISOString() } });
-            if (launchId) await this.launches.complete(launchId, proof);
+      try {
+        // 종료 기록이 실패하면 시작 시 저장한 unknown과 원래 실행 오류를 보존한다.
+        if (paidCall !== undefined && !paidFinished) await d.paidCalls?.finish(paidCall, stopped.aborted ? 'cancelled' : 'unknown').catch(() => undefined);
+        await stopLease();
+        this.#controllers.delete(controller);
+        if (acquired && !proof) {
+          const records = await this.launches.list().catch(() => []);
+          const record = launchId ? records.find(r => r.launchId === launchId && !r.completedAt) : records.findLast(r => r.job.id === job.id && r.job.epoch === job.epoch && r.job.fence === job.fence && !r.completedAt);
+          if (record) {
+            launchId = record.launchId;
+            proof = await this.launches.reconcile({ job: job.id, ...d.identity, processGroup: record.pgid });
           }
-        } finally { this.#reservations.delete(reservation); release?.(); gate?.(); }
-      } else reservation.state = 'unconfirmed';
+        }
+        if (!acquired || proof) {
+          try {
+            if (acquired && proof) {
+              const serverProof = await this.#serverProof(job);
+              await this.#report('releaseJobSlots', { epoch: job.epoch, params: { id: job.id }, body: { fence: job.fence, hostId: d.identity.hostId, proof: serverProof, at: new Date().toISOString() } });
+              if (launchId) await this.launches.complete(launchId, proof);
+            }
+          } finally { this.#reservations.delete(reservation); release?.(); gate?.(); }
+        } else reservation.state = 'unconfirmed';
+      } finally { await transcript?.close(); }
     }
   }
 
@@ -394,8 +397,8 @@ export class Execution {
       const definitions = (await this.#call('getTaskSubagents', { epoch, params: { taskKey: job.payload.taskKey }, query: { role } }, signal)).body;
       const prompt = `${JSON.stringify(job.payload.instructions)}\n\n동시 하위 Agent 예산: ${budget}\n지정 하위 Agent: ${definitions.enabled ? definitions.items.map(i => i.key).join(', ') : '없음'}\n모델: ${grade.model}, Effort: ${grade.effort}\n입력 버전: ${job.payload.inputVersion}\n${options.prompt ?? ''}${work.notes ? `\n${work.notes}` : ''}`;
       const isolation = await this.#currentIsolation();
-      const launch = buildLaunch(job.payload.agent, d.binaries[job.payload.agent], { ...grade, cwd: work.cwd, prompt, ...(resume && { resume }), ...(d.paidCalls && { noSubagents: true }) }, { env: d.env, isolation });
-      if (d.paidCalls && definitions.enabled && definitions.items.length) throw new Error('전체 유료 호출 한도를 지키려면 하위 Agent를 끄세요.');
+      const noSubagents = !definitions.enabled || definitions.items.length === 0;
+      const launch = buildLaunch(job.payload.agent, d.binaries[job.payload.agent], { ...grade, cwd: work.cwd, prompt, ...(resume && { resume }), noSubagents }, { env: d.env, isolation });
       const installedSubagents = await installSubagents(work.cwd, job.payload.agent, definitions, grade, this.agentFiles);
       signal.throwIfAborted();
       this.#assertStart(job.payload.agent, slots, reservation);
@@ -413,7 +416,7 @@ export class Execution {
       d.sessions.push(session);
       this.#reservations.delete(reservation);
       const active = session;
-      const verified = d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new', Boolean(d.paidCalls))) ?? false;
+      const verified = d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new', noSubagents)) ?? false;
       const apply = (records: ReturnType<JsonlDecoder['end']>) => {
         for (const record of records) for (const event of parse(record)) {
           observer.apply(event);
@@ -433,8 +436,7 @@ export class Execution {
         streamEnded = true;
         apply(decoder.end()); observer.finish(); apply([]);
       };
-      await mkdir(join(d.home, 'transcripts'), { recursive: true, mode: 0o700 });
-      const transcript = await open(join(d.home, 'transcripts', `${createHash('sha256').update(attemptId).digest('hex')}.jsonl`), 'a', 0o600);
+      const transcript = await openTranscript(d.home, attemptId, this.#secrets());
       const paidGrade = grade;
       let result, delivered = false;
       try {
@@ -448,7 +450,6 @@ export class Execution {
           if (!delivered) { delivered = true; await options.delivered?.(); }
           apply(decoder.push(bytes));
         }, stdoutEnd: endStream });
-        await transcript.sync();
       } finally { await transcript.close(); }
       endStream();
       if (paidCall !== undefined) { await d.paidCalls?.finish(paidCall, signal.aborted ? 'cancelled' : ok && result.code === 0 ? 'succeeded' : 'failed', result.code); paidFinished = true; }
@@ -531,6 +532,10 @@ export class Execution {
   #admission(agent: Agent, slots: number, own?: SessionState) {
     const local = [...this.#d.sessions, ...this.#reservations].filter(s => s !== own);
     return this.#d.canStart(agent, slots, local);
+  }
+
+  #secrets(): string[] {
+    return Object.entries(this.#d.env).filter(([key]) => /token|password|secret|api[_-]?key/i.test(key)).flatMap(([, value]) => value ? [value] : []);
   }
 
   #attemptSlots(role: 'dev' | 'qa'): number {

@@ -45,18 +45,51 @@ export const PLANNING_OUTPUTS: Record<Exclude<keyof PlanningAgent, 'name'>, Sche
 
 /** 기존 JSONL 해석기를 통과한 최종 메시지만 받는다. 종료 성공·JSON·출력 계약 중 하나라도 없으면 실패다. */
 export function planningText(agent: Agent, result: CommandResult): string {
+  return planningResult(agent, result).text;
+}
+
+function planningResult(agent: Agent, result: CommandResult): { text: string; sessionId?: string } {
   const decoder = new JsonlDecoder(), parse = createParser(agent);
-  let ok = false, message: string | undefined;
+  let ok = false, message: string | undefined, sessionId: string | undefined;
   for (const record of [...decoder.push(Buffer.from(result.stdout)), ...decoder.end()]) for (const event of parse(record)) {
     if (event.type === 'result') { ok = event.ok; if (event.text !== undefined) message = event.text; }
     if (event.type === 'message') message = event.text;
+    if (event.type === 'session') sessionId = event.sessionId;
     if (event.type === 'agent_call' || event.type === 'subagent_unlinked') throw new Error('Planning에서 하위 Agent 호출을 허용하지 않습니다.');
   }
   if (result.code !== 0 || !ok || message === undefined) throw new Error('Planning CLI의 정상 종료와 최종 답을 확인하지 못했습니다.');
-  return message;
+  return { text: message, ...(sessionId && { sessionId }) };
 }
 
-export function planningAgents(run: (agent: Agent, prompt: string) => Promise<CommandResult>): PlanningAgents {
+/** 앞뒤 설명·코드 울타리 안에서도 완전한 최상위 JSON 하나만 받는다. 모호한 후보는 고르게 하지 않는다. */
+export function planningJson(text: string): unknown {
+  const values: unknown[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '}' || text[i] === ']') throw new Error('Planning JSON 밖에 닫는 괄호가 있습니다.');
+    if (text[i] !== '{' && text[i] !== '[') continue;
+    const start = i, stack: string[] = [];
+    let quoted = false, escaped = false;
+    for (; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') quoted = false;
+      } else if (ch === '"') quoted = true;
+      else if (ch === '{' || ch === '[') stack.push(ch);
+      else if (ch === '}' || ch === ']') {
+        if (stack.pop() !== (ch === '}' ? '{' : '[')) throw new Error('Planning JSON 괄호가 맞지 않습니다.');
+        if (stack.length === 0) break;
+      }
+    }
+    if (stack.length || quoted) throw new Error('Planning JSON이 잘렸습니다.');
+    values.push(JSON.parse(text.slice(start, i + 1)));
+  }
+  if (values.length !== 1) throw new Error('Planning JSON은 명확한 값 하나여야 합니다.');
+  return values[0];
+}
+
+export function planningAgents(run: (agent: Agent, prompt: string, resume?: string) => Promise<CommandResult>): PlanningAgents {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   const components = withoutJudgements(reports.components);
   const validators = Object.fromEntries(Object.entries(PLANNING_OUTPUTS).map(([method, schema]) => [method, ajv.compile({ ...schema, components })]));
@@ -64,9 +97,21 @@ export function planningAgents(run: (agent: Agent, prompt: string) => Promise<Co
     const agent: Record<string, unknown> = { name };
     for (const [method, schema] of Object.entries(PLANNING_OUTPUTS)) agent[method] = async (request: unknown) => {
       const prompt = `Planning 질문: ${method}\n입력 자료만 읽고 분석하세요. 파일 수정·명령 설치·외부 쓰기·하위 Agent 호출은 금지합니다. 판단 근거를 지어내지 마세요. decisionGuide가 있으면 그대로 따르세요.\n마지막 메시지는 아래 JSON Schema를 만족하는 JSON 하나만 내세요. agreedBy·judgedRules는 Runner가 계산합니다.\n출력 계약: ${JSON.stringify({ ...schema, components })}\n요청: ${JSON.stringify(request)}`;
-      const value: unknown = JSON.parse(planningText(name, await run(name, prompt)));
-      if (!validators[method]?.(value)) throw new Error(`Planning ${method} 출력이 계약과 다릅니다: ${ajv.errorsText(validators[method]?.errors)}`);
-      return value;
+      let next = prompt, resume: string | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        // 실행·임대·예산 오류는 형식 오류가 아니므로 다시 호출하지 않는다.
+        const result = planningResult(name, await run(name, next, resume));
+        try {
+          const value = planningJson(result.text);
+          if (!validators[method]?.(value)) throw new Error(`Planning ${method} 출력이 계약과 다릅니다: ${ajv.errorsText(validators[method]?.errors)}`);
+          return value;
+        } catch (error) {
+          if (attempt === 1) throw error;
+          resume = result.sessionId;
+          next = prompt.replace('\n요청: ', '\n형식 수정 요청(1회): 직전 답은 JSON 문법 또는 출력 계약에 맞지 않습니다. 같은 요청의 답을 계약에 맞는 JSON 하나로 다시 내세요.\n요청: ');
+        }
+      }
+      throw new Error('Planning 형식 수정을 마치지 못했습니다.');
     };
     return agent as unknown as PlanningAgent;
   };

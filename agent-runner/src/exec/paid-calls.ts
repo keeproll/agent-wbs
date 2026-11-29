@@ -11,6 +11,7 @@ export interface PaidCall extends PaidCallInput {
 interface Ledger { used: number; calls: PaidCall[] }
 
 /** 홈 잠금 아래 영속 순번. 실행 허가 직전에 저장하며 결과를 모르면 unknown으로 보존한다. */
+// CLI 내장 하위 Agent는 부모 CLI 호출 1회에 포함한다. 별도 CLI 프로세스 실행만 새 호출이다.
 // shortcut: Runner가 허가한 CLI만 센다. Agent·CI의 임의 중첩 CLI까지 막으려면 계정·네트워크 격리를 강화한다.
 export class PaidCalls {
   #tail: Promise<unknown> = Promise.resolve();
@@ -65,6 +66,6 @@ export class PaidCalls {
 export function paidCallDetail(state: Awaited<ReturnType<PaidCalls['snapshot']>>): string {
   const remaining = Math.max(0, state.limit - state.used);
   const status = state.limit === 0 ? '유료 호출 한도 0: AI 실행 꺼짐' : remaining === 0 ? '유료 호출 한도 도달: AI 실행 꺼짐' : 'AI 실행 예산 있음';
-  return [`${status} · ${state.used}/${state.limit}회 사용 · 남은 ${remaining}회 · 최대 ${state.maxEffort} · 하위 Agent 꺼짐`,
+  return [`${status} · ${state.used}/${state.limit}회 사용 · 남은 ${remaining}회 · 최대 ${state.maxEffort} · 내장 하위 Agent는 부모 호출에 포함(owner 정책 적용)`,
     ...state.calls.map(call => `#${call.number} ${call.at} job=${call.job.id} ${call.agent} ${call.model} ${call.effort} 결과=${call.result}${call.exitCode !== undefined ? ` 종료=${String(call.exitCode)}` : ''}`)].join('\n');
 }

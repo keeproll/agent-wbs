@@ -955,6 +955,25 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await owner.query('select installed,def_hash from attempt_subagents where attempt=$1',[s.json().attemptId])).rows).toEqual([{ installed:true,def_hash:'b'.repeat(64) }]);
   });
 
+  test('하위 Agent 전역 끄기는 조회·start 모두 적용하고 켜졌을 때 허용 해제 정의는 거부한다', async () => {
+    const { t, job } = await claimed();
+    const def = (await owner.query("insert into subagent_defs(def_key,version,agent,role,tools,sandbox,text,hash,allowed) values('global-switch-helper',1,'Codex','dev','{}','read-only','시험',$1,true) returning id", ['c'.repeat(64)])).rows[0] as { id: string };
+    await owner.query("insert into task_subagents(project_id,task,role,subagent_id,basis) values($1,$2,'dev',$3,'시험')", [project, t.id, def.id]);
+    const get = () => app.inject({ url: `/api/runner/tasks/${t.key}/subagents?role=dev`, headers: headers() });
+    const previous = (await owner.query('select workflow from app_settings where singleton')).rows[0] as { workflow: object };
+    try {
+      await owner.query("update app_settings set workflow=coalesce(workflow, '{}'::jsonb) || '{\"subagentsEnabled\":true}'::jsonb where singleton");
+      expect((await get()).json()).toMatchObject({ enabled: true, items: [{ id: def.id }] });
+      await owner.query('update subagent_defs set allowed=false where id=$1', [def.id]);
+      expect((await get()).statusCode).toBe(409);
+      await owner.query("update app_settings set workflow=coalesce(workflow, '{}'::jsonb) || '{\"subagentsEnabled\":false}'::jsonb where singleton");
+      expect((await get()).json()).toEqual({ enabled: false, items: [] });
+      const started = await start(job);
+      expect(started.statusCode, started.body).toBe(200);
+      expect((await owner.query('select * from attempt_subagents where attempt=$1', [started.json().attemptId])).rowCount).toBe(0);
+    } finally { await owner.query('update app_settings set workflow=$1 where singleton', [previous.workflow]); }
+  });
+
   test('꽉 찬 자원에서도 중단 명령을 claim할 수 있다', async () => {
     const { job }=await claimed();
     const started=await start(job);
