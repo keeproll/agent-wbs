@@ -138,8 +138,10 @@ test('모델 순서·하위 Agent: seed 값(꺼짐)이 보이고 켜기·끄기�
   await expect(page.getByText(/하위 Agent 설정을 저장했습니다/)).toBeVisible();
   expect((await page.evaluate(() => fetch('/api/settings/subagents').then((r) => r.json() as Promise<{ enabled: boolean }>))).enabled).toBe(true);
   await off.click();
+  // 첫 저장 안내가 아직 보일 수 있으므로 안내 대신 서버 값으로 두 번째 저장을 기다린다.
+  const saving = page.waitForResponse((r) => r.url().endsWith('/api/settings/subagents') && r.request().method() === 'PUT');
   await sa.getByRole('button', { name: '저장', exact: true }).click();
-  await expect(page.getByText(/하위 Agent 설정을 저장했습니다/)).toBeVisible();
+  expect((await saving).status()).toBe(200);
   const saved = await page.evaluate(() => fetch('/api/settings/subagents').then((r) => r.json() as Promise<{ enabled: boolean }>));
   expect(saved.enabled).toBe(false);
 });
