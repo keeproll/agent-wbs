@@ -50,7 +50,7 @@ function sh(cmd: string, args: string[], env: Record<string, string>, input?: st
 
 function baseEnv(state: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
-    PATH: `${join(fixtures, 'fake-bin')}:/usr/local/bin:/usr/bin:/bin`,
+    PATH: `${join(fixtures, 'fake-bin')}:${join(fixtures, 'fake-curl')}:/usr/local/bin:/usr/bin:/bin`,
     HOME: join(root, 'home'),
     LANG: 'C.UTF-8',
     FAKE_STATE: state,
@@ -714,7 +714,7 @@ describe('리뷰 P1-3 업그레이드 적용 실패 뒤 재실행은 적용을 �
     const okBin = join(root, 'curl-ok-bin');
     await mkdir(okBin, { recursive: true });
     await writeFile(join(okBin, 'curl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const okEnv = { PATH: `${okBin}:${join(fixtures, 'fake-bin')}:/usr/local/bin:/usr/bin:/bin` };
+    const okEnv = { PATH: `${okBin}:${join(fixtures, 'fake-bin')}:${join(fixtures, 'fake-curl')}:/usr/local/bin:/usr/bin:/bin` };
     const third = await install(state, prefix, ['--skip-backup'], okEnv);
     expect(third.code, third.out).toBe(0);
     expect(third.out).toContain('새 판 적용');
