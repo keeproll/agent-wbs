@@ -1,8 +1,10 @@
 import { chown, chmod, lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { assertRunnerGroup } from '../security/permissions.ts';
 
 /** Runner 소유 입력만 다룬다. Agent가 바꿀 수 있는 작업 폴더에는 쓰지 않는다. */
 export async function inputPermissions(path: string, gid: number | null, seal = false): Promise<void> {
+  if (seal && gid !== null) assertRunnerGroup(gid);
   const info = await lstat(path);
   if (info.uid !== process.getuid?.() || (!info.isDirectory() && !info.isFile())) {
     throw new Error('입력 자료는 Runner 소유 일반 파일·폴더여야 합니다.');

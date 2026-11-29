@@ -8,6 +8,7 @@ import { AGENT_ROOT, restoreAgentPermissions } from '../cli/dedicated-user.ts';
 import { compareManifest, EVIDENCE_DIR, localAgentEvidence, localAgentGit, localManifest, untrackedNotIgnored, wrapperAgentEvidence, wrapperAgentGit, type AgentEvidence, type AgentGit } from './agent-git.ts';
 import { atomicWrite } from '../state/files.ts';
 import { inputPermissions } from './input-permissions.ts';
+import { assertRunnerGroup } from '../security/permissions.ts';
 import { parseCommits, parseRawNumstat, type InputDiff, type InputObservation } from './inputs.ts';
 
 export class GitSafetyError extends Error {
@@ -389,7 +390,12 @@ export class GitRepository {
   private static async prepare(home: string, repositoryId: string, layout: GitLayout = {}): Promise<GitRepository> {
     id(repositoryId);
     await safePath(home);
-    if (layout.agentRoot) await safePath(layout.agentRoot);
+    if (layout.agentRoot) {
+      await safePath(layout.agentRoot);
+      assertRunnerGroup((await lstat(layout.agentRoot)).gid);
+      const inputs = await stat(join(layout.agentRoot, 'inputs'));
+      if (inputs) assertRunnerGroup(inputs.gid);
+    }
     // WSL의 Windows 드라이브는 작업 폴더로 사용하지 않는다(가이드 §6.6).
     for (const base of [home, layout.agentRoot ?? home]) {
       if (/^\/mnt\/[a-z](?:\/|$)/i.test(resolve(base))) throw new GitSafetyError('worktree는 Linux 파일 시스템에 만들어야 합니다.');
@@ -409,6 +415,7 @@ export class GitRepository {
       if (repo.shared) {
         if (path === repo.inputs) {
           const { gid } = await lstat(dirname(path));
+          assertRunnerGroup(gid);
           if ((await lstat(path)).gid !== gid) await chown(path, -1, gid);
           await chmod(path, mode | 0o2000);
           if (!((await lstat(path)).mode & 0o2000)) throw new GitSafetyError('입력 setgid를 유지할 수 없습니다. Runner를 Agent 그룹에 추가하고 서비스를 다시 시작하세요.');

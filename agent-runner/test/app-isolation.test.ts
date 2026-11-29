@@ -8,6 +8,8 @@ import type { HostSources } from '../src/resources/host.ts';
 import type { RunCommand } from '../src/readiness/command.ts';
 import { State } from '../src/state/state.ts';
 import { scopeProbeReply } from './helpers/scope-probe.ts';
+import { GitRepository } from '../src/git/repository.ts';
+import { RunnerGroupError } from '../src/security/permissions.ts';
 
 const bound: unknown[] = [];
 vi.mock('../src/jobs/task-check.ts', async (original) => {
@@ -31,6 +33,14 @@ const api = vi.fn() as unknown as ApiClient;
 function app(run: RunCommand, agentRoot: string | null, warn: (message: string) => void = () => undefined) {
   return new RunnerApp({ state, api, home, version: 't', env: {}, warn, hostSources, cliRegistry: registry, run, cliRun: run, agentRoot, cliUpdates: false });
 }
+
+test('그룹 갱신 전 저장소 복구는 건너뛰고 init이 준비 점검 단계까지 진행할 수 있다', async () => {
+  const warn = vi.fn();
+  vi.spyOn(GitRepository, 'recoverTaskChecks').mockRejectedValue(new RunnerGroupError());
+  const run = vi.fn<RunCommand>(async () => ({ code: 0, stdout: '', stderr: '' }));
+  await expect(app(run, '/srv/agentwbs', warn).init()).resolves.toBeUndefined();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('그룹 갱신 필요'));
+});
 
 test('전용 계정 설정이 없으면 격리를 고르지 않고 명령도 돌리지 않는다(기본 거부 유지)', async () => {
   const run = vi.fn<RunCommand>(async () => ({ code: 0, stdout: 'ok\n', stderr: '' }));

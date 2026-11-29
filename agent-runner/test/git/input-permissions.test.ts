@@ -76,7 +76,26 @@ test('준비 점검은 기존 0400 입력·쓰기 가능 입력·누락된 Runne
   await chmod(file, 0o460);
   expect(await checkInputAccess(root, run)).toMatchObject({ status: 'fail' });
   await chmod(file, 0o440);
+  await chmod(join(root, 'inputs'), 0o750);
+  expect(await checkInputAccess(root, run)).toMatchObject({ status: 'fail', detail: expect.stringContaining('setgid') });
+  await chmod(join(root, 'inputs'), 0o2750);
   vi.spyOn(process, 'getgroups').mockReturnValue([]);
   vi.spyOn(process, 'getgid').mockReturnValue(gid + 1);
-  expect(await checkInputAccess(root, run)).toMatchObject({ status: 'fail', detail: expect.stringContaining('그룹 소속') });
+  expect(await checkInputAccess(root, run)).toMatchObject({ status: 'fail', detail: expect.stringContaining('그룹 갱신 필요') });
+});
+
+test('mode가 0440이어도 gid만 틀린 입력은 재사용 검증을 거부한다', async () => {
+  const file = join(root, 'guide.md');
+  await writeFile(file, 'input'); await chmod(file, 0o440);
+  await expect(inputPermissions(file, gid + 99999)).rejects.toThrow('입력 자료 권한 오류');
+});
+
+test('그룹 갱신 전 봉인은 chmod·chgrp 전에 거부하고 metadata를 보존한다', async () => {
+  const file = join(root, 'guide.md'); await writeFile(file, 'input');
+  const before = await lstat(file, { bigint: true });
+  vi.spyOn(process, 'getgid').mockReturnValue(gid + 1);
+  vi.spyOn(process, 'getgroups').mockReturnValue([]);
+  await expect(inputPermissions(file, gid, true)).rejects.toThrow('그룹 갱신 필요');
+  const after = await lstat(file, { bigint: true });
+  expect([after.mode, after.gid, after.ctimeNs]).toEqual([before.mode, before.gid, before.ctimeNs]);
 });

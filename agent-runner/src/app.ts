@@ -19,6 +19,7 @@ import { repositoryIdFor } from './git/identity.ts';
 import { InputChangeReporter, type InputReport, type InputSource } from './git/inputs.ts';
 import { checkGitHost } from './git/probe.ts';
 import { checkInputAccess } from './readiness/inputs.ts';
+import { RunnerGroupError } from './security/permissions.ts';
 import { GitRepository } from './git/repository.ts';
 import { createGitHubClient, DeployKeyError, type GitHubClient, type GithubMode } from './github/client.ts';
 import type { GithubSettings } from './config.ts';
@@ -524,7 +525,7 @@ export class RunnerApp {
     await this.reporter.reportReadiness({ at: new Date().toISOString(), items: [await this.#paidItem()] });
   }
 
-  /** 준비 점검 12항목. `repo`는 M4-03이 기대는 /proc·flock 점검이다. */
+  /** 환경·입력 자료 준비 점검. `repo`는 M4-03이 기대는 /proc·flock 점검이다. */
   async checkReadiness(): Promise<ReadinessReport> {
     const d = this.#d;
     const report = await checkReadiness({
@@ -548,7 +549,12 @@ export class RunnerApp {
    */
   async init(): Promise<void> {
     await this.#paidItem();
-    await (this.#ciRecovery ??= GitRepository.recoverTaskChecks(this.#d.home, { agentRoot: this.#d.agentRoot ?? null }));
+    try { await (this.#ciRecovery ??= GitRepository.recoverTaskChecks(this.#d.home, { agentRoot: this.#d.agentRoot ?? null })); }
+    catch (error) {
+      if (!(error instanceof RunnerGroupError)) throw error;
+      this.#ciRecovery = undefined;
+      this.#d.warn(error.message);
+    }
     const host = await collectHost(this.#d.hostSources, this.#d.home);
     this.#identity = { hostId: host.hostId, bootId: host.bootId };
   }

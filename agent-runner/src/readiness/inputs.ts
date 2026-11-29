@@ -2,6 +2,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AGENT_USER } from '../cli/dedicated-user.ts';
 import { inputPermissions } from '../git/input-permissions.ts';
+import { assertRunnerGroup } from '../security/permissions.ts';
 import type { ReadinessItem } from './checks.ts';
 import type { RunCommand } from './command.ts';
 
@@ -16,7 +17,7 @@ export async function checkInputAccess(root: string | null, run: RunCommand): Pr
   try {
     const inputs = join(root, 'inputs');
     const group = (await lstat(inputs)).gid;
-    if (process.getgid?.() !== group && !process.getgroups?.().includes(group)) throw new Error('Runner가 입력 그룹 소속이 아닙니다. 그룹 추가 후 사용자 서비스 관리자를 다시 시작하세요.');
+    assertRunnerGroup(group);
     const uidResult = await run('id', ['-u', AGENT_USER]);
     const groupsResult = await run('id', ['-G', AGENT_USER]);
     if (uidResult.code !== 0 || groupsResult.code !== 0 || !/^\d+\s*$/.test(uidResult.stdout) || !/^\d+(?:\s+\d+)*\s*$/.test(groupsResult.stdout)) throw new Error('Agent 계정 UID·그룹을 확인하지 못했습니다.');

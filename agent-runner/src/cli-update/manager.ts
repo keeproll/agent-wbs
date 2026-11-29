@@ -4,6 +4,7 @@ import { join, resolve, sep } from 'node:path';
 import type { Agent } from '../api/generated/client.ts';
 import { checkCliObservation, scheduleDaily, type ReadinessReport, type ReadinessItem } from '../readiness/checks.ts';
 import { atomicWrite } from '../state/files.ts';
+import { assertRunnerGroup, RunnerGroupError } from '../security/permissions.ts';
 
 export interface Owner { hostId: string; bootId: string; runnerId: string }
 export interface Activity extends Owner { children: number; held: number }
@@ -128,6 +129,9 @@ export class CliUpdater {
             }
           }
         }
+      } catch (error) {
+        if (!(error instanceof RunnerGroupError)) throw error;
+        await this.#report();
       } finally { this.#updating = false; }
     });
   }
@@ -149,14 +153,23 @@ export class CliUpdater {
   #base(agent: Agent): string { return join(this.#d.home, 'cli', agent.toLowerCase()); }
 
   async #ensureBase(agent: Agent): Promise<string> {
+    if (this.#d.dirMode) assertRunnerGroup((await lstat(this.#d.home)).gid);
     const root = join(this.#d.home, 'cli');
     await mkdir(root, { recursive: true, mode: this.#d.dirMode ?? 0o700 });
     if (!(await lstat(root)).isDirectory()) throw new Error('CLI 루트는 실제 폴더여야 합니다.');
-    if (this.#d.dirMode) await chmod(root, ((await lstat(root)).mode & 0o7000) | this.#d.dirMode);
+    if (this.#d.dirMode) {
+      const info = await lstat(root);
+      assertRunnerGroup(info.gid);
+      if ((info.mode & 0o777) !== this.#d.dirMode) await chmod(root, (info.mode & 0o7000) | this.#d.dirMode);
+    }
     const base = this.#base(agent);
     await mkdir(base, { recursive: true, mode: this.#d.dirMode ?? 0o700 });
     if (!(await lstat(base)).isDirectory()) throw new Error('CLI 설치 위치는 실제 폴더여야 합니다.');
-    if (this.#d.dirMode) await chmod(base, ((await lstat(base)).mode & 0o7000) | this.#d.dirMode);
+    if (this.#d.dirMode) {
+      const info = await lstat(base);
+      assertRunnerGroup(info.gid);
+      if ((info.mode & 0o777) !== this.#d.dirMode) await chmod(base, (info.mode & 0o7000) | this.#d.dirMode);
+    }
     return base;
   }
 
@@ -212,7 +225,11 @@ export class CliUpdater {
       if (!exists) {
         await mkdir(stage, { mode: this.#d.dirMode ?? 0o700 });
         await this.#d.registry.install(agent, pending, stage);
-        if (this.#d.dirMode) await chmod(stage, ((await lstat(stage)).mode & 0o7000) | this.#d.dirMode);
+        if (this.#d.dirMode) {
+          const info = await lstat(stage);
+          assertRunnerGroup(info.gid);
+          if ((info.mode & 0o777) !== this.#d.dirMode) await chmod(stage, (info.mode & 0o7000) | this.#d.dirMode);
+        }
         await this.#probe(agent, pending, stage);
         await rename(stage, versionDir);
       } else { await this.#probe(agent, pending); }
@@ -243,8 +260,8 @@ export class CliUpdater {
         const warning = this.#errors.get(agent);
         items.push({ key: agent === 'Codex' ? 'codex' : 'claude', status: pending || warning ? 'warn' : 'ok',
           detail: `버전 ${version}${pending ? ` · 업데이트 대기 ${pending}` : ''}${warning ? ` · ${warning}` : ''}` });
-      } catch {
-        items.push({ key: agent === 'Codex' ? 'codex' : 'claude', status: 'fail', detail: '현재 CLI 실행·점검 불가. 이 Agent의 새 실행을 멈춥니다.', fix: 'CLI 설치·로그인 상태를 확인하세요.' });
+      } catch (error) {
+        items.push({ key: agent === 'Codex' ? 'codex' : 'claude', status: 'fail', detail: error instanceof RunnerGroupError ? error.message : '현재 CLI 실행·점검 불가. 이 Agent의 새 실행을 멈춥니다.', fix: error instanceof RunnerGroupError ? '그룹을 갱신한 뒤 Runner를 다시 시작하세요.' : 'CLI 설치·로그인 상태를 확인하세요.' });
       }
     }
     const profiles = this.#d.profiles();

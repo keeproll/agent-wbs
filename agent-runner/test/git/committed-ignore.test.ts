@@ -89,8 +89,10 @@ describe.each(['same', 'shared'] as const)('%s 배치: .git 위조 통로', kind
       git(path, 'config', 'core.worktree', decoy);
     },
     'D. stat 위조': async path => {
-      execFileSync('sleep', ['1.1']); git(path, 'update-index', '--refresh');
+      git(path, 'update-index', '--refresh');
       const before = execFileSync('stat', ['-c', '%Y', join(path, 'shared')], { encoding: 'utf8' }).trim();
+      // Git의 racy-index 검사가 시계 보정·실행 시점에 따라 위조를 발견하지 않도록 시각 관계를 고정한다.
+      execFileSync('touch', ['-d', `@${BigInt(before) + 2n}`, join(path, '.git', 'index')]);
       git(path, 'config', 'core.checkStat', 'minimal'); git(path, 'config', 'core.trustctime', 'false');
       await writeFile(join(path, 'shared'), 'ORIGINAL');
       execFileSync('touch', ['-d', `@${before}`, join(path, 'shared')]);
