@@ -472,6 +472,8 @@ esac
 # ---------------------------------------------------------------- 5. 작업 영역
 step "5. Agent 작업 영역 $AGENT_ROOT"
 note '소유자 Runner, 그룹 Agent. Agent는 cli·inputs를 읽기만, worktrees 안에서만 쓴다.'
+# Runner가 chgrp·setgid를 유지하려면 Agent 그룹 소속이어야 한다(새 로그인/서비스 관리자 재시작 뒤 반영).
+as_root usermod -a -G "$AGENT_USER" "$RUNNER_USER"
 as_root install -d -o "$RUNNER_USER" -g "$AGENT_USER" -m 0750 "$AGENT_ROOT"            # 영역 자체: Runner 쓰기, Agent 들어가기만
 as_root install -d -o "$RUNNER_USER" -g "$AGENT_USER" -m 2750 "$AGENT_ROOT/cli"        # Runner가 설치한 CLI: Agent는 읽기·실행만
 as_root install -d -o "$RUNNER_USER" -g "$AGENT_USER" -m 2750 "$AGENT_ROOT/inputs"     # 입력 자료 사본: Agent는 읽기만

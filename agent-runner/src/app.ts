@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { repositoryIdFor } from './git/identity.ts';
 import { InputChangeReporter, type InputReport, type InputSource } from './git/inputs.ts';
 import { checkGitHost } from './git/probe.ts';
+import { checkInputAccess } from './readiness/inputs.ts';
 import { GitRepository } from './git/repository.ts';
 import { createGitHubClient, DeployKeyError, type GitHubClient, type GithubMode } from './github/client.ts';
 import type { GithubSettings } from './config.ts';
@@ -533,7 +534,7 @@ export class RunnerApp {
       diskFree: (path) => d.hostSources.diskFree(path),
       readFile: (path) => d.hostSources.readFile(path),
       pg: d.pg ?? null,
-      probes: { repo: () => checkGitHost(this.#run, (path) => d.hostSources.readFile(path)) },
+      probes: { repo: () => checkGitHost(this.#run, (path) => d.hostSources.readFile(path)), inputs: () => checkInputAccess(d.agentRoot ?? null, this.#run) },
       cliProfiles: this.#profiles(),
       verifiedObservations: verifiedFromPolicy(this.runner.policy?.cliGrades),
     }, new Date((d.now ?? Date.now)()));

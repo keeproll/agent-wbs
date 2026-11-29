@@ -50,6 +50,7 @@ function deps(over: Record<string, CommandResult> = {}, extra: Partial<Readiness
     verifiedObservations: VERIFIED,
     probes: {
       repo: () => Promise.resolve({ status: 'ok', detail: '작업 저장소 접근 가능' }),
+      inputs: () => Promise.resolve({ status: 'ok', detail: '입력 자료 Agent 읽기 전용' }),
       subs: () => Promise.resolve({ status: 'ok', detail: '하위 Agent 정의 10개 동기화' }),
     },
     ...extra,
@@ -64,10 +65,15 @@ const item = async (key: string, over?: Record<string, CommandResult>, extra?: P
 };
 
 describe('checkReadiness — POST /runner/readiness(G §7.4 「Runner 준비 상태」, contracts §3.1)', () => {
+  test('입력 읽기 실패는 두 Agent 모두 유료 실행을 막는다', async () => {
+    const report = await checkReadiness(deps({}, { probes: { inputs: () => Promise.resolve({ status: 'fail', detail: '입력 권한 오류' }) } }).d, AT);
+    expect(report.items.find(item => item.key === 'inputs')?.status).toBe('fail');
+    expect(blockedAgents(report.items)).toEqual(['Claude', 'Codex']);
+  });
   test('모든 항목이 정상이면 13개 키가 모두 ok', async () => {
     const report = await checkReadiness(deps().d, AT);
     expect(report.at).toBe('2026-11-26T09:00:00.000Z');
-    expect(report.items.map((i) => i.key)).toEqual(['claude', 'codex', 'git', 'node', 'pnpm', 'pg', 'repo', 'disk', 'subs', 'obs', 'gh', 'lfs', 'font', 'render']);
+    expect(report.items.map((i) => i.key)).toEqual(['claude', 'codex', 'git', 'node', 'pnpm', 'pg', 'repo', 'inputs', 'disk', 'subs', 'obs', 'gh', 'lfs', 'font', 'render']);
     expect(report.items.filter((i) => i.status !== 'ok')).toEqual([]);
   });
 

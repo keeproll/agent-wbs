@@ -919,9 +919,21 @@ test('전용 계정 격리(agentRoot): 작업 폴더·입력 사본은 Agent 작
   // Runner가 checkout한 파일도 그룹 쓰기 가능(ACL 상한이 열려 Agent가 고칠 수 있음)
   expect((await lstat(join(work, 'src/existing.ts'))).mode & 0o060).toBe(0o060);
   expect((await lstat(join(work, '.git'))).mode & 0o070).toBe(0o070);
-  const input = await shared.checkoutInput('v1', baseline);
+  const input = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { GitRepository } from ${JSON.stringify(new URL('../../src/git/repository.ts', import.meta.url).href)};
+    process.umask(0o077);
+    const repo = await GitRepository.open(${JSON.stringify(join(root, 'runner'))}, 'project', { agentRoot: ${JSON.stringify(agentRoot)} });
+    console.log(await repo.checkoutInput('v1', ${JSON.stringify(baseline)}));
+  `], { encoding: 'utf8' }).trim();
   expect(input).toBe(join(agentRoot, 'inputs', 'project', 'v1'));
-  expect((await lstat(join(input, 'prototype/docs/guide.md'))).mode & 0o777).toBe(0o444);
+  expect((await lstat(join(input, 'prototype/docs/guide.md'))).mode & 0o777).toBe(0o440);
+  expect((await lstat(input)).mode & 0o7777).toBe(0o2550);
+  expect((await lstat(join(agentRoot, 'inputs/project'))).mode & 0o7777).toBe(0o2750);
+  expect((await lstat(join(input, 'prototype/docs/guide.md'))).gid).toBe((await lstat(join(agentRoot, 'inputs'))).gid);
+  await chmod(join(input, 'prototype/docs/guide.md'), 0o400);
+  await expect(shared.inputPath('v1')).rejects.toThrow('입력 자료 권한 오류');
+  await chmod(join(input, 'prototype/docs/guide.md'), 0o440);
+  expect(await shared.inputPath('v1')).toBe(input);
   // Runner 홈에는 작업 폴더·입력 사본을 만들지 않는다(bare 저장소·상태만)
   await expect(lstat(join(root, 'runner', 'worktrees', 'project', 'task-1'))).rejects.toThrow();
   // 재시작 뒤 같은 배치로 다시 열고 결과를 가져온다

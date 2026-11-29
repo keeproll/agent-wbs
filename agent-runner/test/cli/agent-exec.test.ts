@@ -179,6 +179,16 @@ describe.skipIf(!usable)('awbs-agent-exec 실행 래퍼(bash, 실제 실행)', (
     expect(r.stdout).not.toMatch(/^ok$/m);
   });
 
+  test('check: 목록 순회는 되지만 파일 읽기가 안 되면 inputs_unreadable이다', () => {
+    const file = join(area, 'inputs', 'unreadable.md');
+    writeFileSync(file, 'input'); chmodSync(file, 0o000);
+    try {
+      const result = wrapper(['check']);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain('fail inputs_unreadable');
+    } finally { rmSync(file); }
+  });
+
   test('login-status: 정해진 인자로 Agent 계정 환경에서 CLI를 부르고, 설치본 밖·다른 Agent CLI는 거부', () => {
     rmSync(out, { force: true });
     let r = wrapper(['login-status', '--agent', 'codex', '--', codex]);

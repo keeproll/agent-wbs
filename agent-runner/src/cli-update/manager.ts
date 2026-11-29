@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, readlink, readdir, realpath, rename, rm, symlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readlink, readdir, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import type { Agent } from '../api/generated/client.ts';
 import { checkCliObservation, scheduleDaily, type ReadinessReport, type ReadinessItem } from '../readiness/checks.ts';
@@ -152,9 +152,11 @@ export class CliUpdater {
     const root = join(this.#d.home, 'cli');
     await mkdir(root, { recursive: true, mode: this.#d.dirMode ?? 0o700 });
     if (!(await lstat(root)).isDirectory()) throw new Error('CLI 루트는 실제 폴더여야 합니다.');
+    if (this.#d.dirMode) await chmod(root, ((await lstat(root)).mode & 0o7000) | this.#d.dirMode);
     const base = this.#base(agent);
     await mkdir(base, { recursive: true, mode: this.#d.dirMode ?? 0o700 });
     if (!(await lstat(base)).isDirectory()) throw new Error('CLI 설치 위치는 실제 폴더여야 합니다.');
+    if (this.#d.dirMode) await chmod(base, ((await lstat(base)).mode & 0o7000) | this.#d.dirMode);
     return base;
   }
 
@@ -210,6 +212,7 @@ export class CliUpdater {
       if (!exists) {
         await mkdir(stage, { mode: this.#d.dirMode ?? 0o700 });
         await this.#d.registry.install(agent, pending, stage);
+        if (this.#d.dirMode) await chmod(stage, ((await lstat(stage)).mode & 0o7000) | this.#d.dirMode);
         await this.#probe(agent, pending, stage);
         await rename(stage, versionDir);
       } else { await this.#probe(agent, pending); }

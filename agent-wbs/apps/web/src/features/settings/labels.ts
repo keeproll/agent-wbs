@@ -40,6 +40,7 @@ export const READINESS_LABEL: Record<string, string> = {
   pnpm: 'pnpm',
   pg: 'PostgreSQL 연결',
   repo: '작업 저장소 접근',
+  inputs: '입력 자료 Agent 읽기 권한',
   disk: 'worktree 디스크 여유',
   subs: '하위 Agent 정의 동기화',
   obs: 'CLI 버전 — 하위 Agent 관측 검증',

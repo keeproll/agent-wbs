@@ -108,6 +108,7 @@ describe.skipIf(!usable)('설치·되돌리기·확인 스크립트(가짜 루�
       expect(sudoers).toBeGreaterThan(at(r.log, `setfacl -P -m u:awbs-agent:--- ${R}/mnt`));
       expect(sudoers).toBeGreaterThan(at(r.log, `${R}/usr/local/libexec/awbs-agent-exec check`));
       expect(sudoers).toBe(r.log.length - 1);
+      expect(r.log).toContain(`-- usermod -a -G awbs-agent ${me}`);
       // 시작하자마자 기존 규칙부터 지운다(닫고 시작)
       expect(r.log[0]).toBe(`-- rm -f -- ${R}/etc/sudoers.d/awbs-agent`);
       expect(readFileSync(join(R, 'etc/agentwbs/agent-user.uid'), 'utf8').trim()).toBe('999');

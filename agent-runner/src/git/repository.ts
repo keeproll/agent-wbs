@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, readFile, readdir, rename, rm, statfs, writeFile } from 'node:fs/promises';
+import { chmod, chown, link, lstat, mkdir, open, readFile, readdir, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { AGENT_ROOT, restoreAgentPermissions } from '../cli/dedicated-user.ts';
 import { compareManifest, EVIDENCE_DIR, localAgentEvidence, localAgentGit, localManifest, untrackedNotIgnored, wrapperAgentEvidence, wrapperAgentGit, type AgentEvidence, type AgentGit } from './agent-git.ts';
 import { atomicWrite } from '../state/files.ts';
+import { inputPermissions } from './input-permissions.ts';
 import { parseCommits, parseRawNumstat, type InputDiff, type InputObservation } from './inputs.ts';
 
 export class GitSafetyError extends Error {
@@ -405,7 +406,14 @@ export class GitRepository {
     for (const [path, mode] of [[repo.worktrees, 0o710], [repo.inputs, 0o750]] as const) {
       await safePath(path);
       await mkdir(path, { recursive: true, mode: repo.shared ? mode : 0o700 });
-      if (repo.shared) await chmod(path, mode);
+      if (repo.shared) {
+        if (path === repo.inputs) {
+          const { gid } = await lstat(dirname(path));
+          if ((await lstat(path)).gid !== gid) await chown(path, -1, gid);
+          await chmod(path, mode | 0o2000);
+          if (!((await lstat(path)).mode & 0o2000)) throw new GitSafetyError('입력 setgid를 유지할 수 없습니다. Runner를 Agent 그룹에 추가하고 서비스를 다시 시작하세요.');
+        } else await chmod(path, mode);
+      }
     }
     if ((await statfs(repo.worktrees)).type !== 0xef53) throw new GitSafetyError('worktree는 ext4 파일 시스템에 만들어야 합니다.');
     await safePath(repo.path);
@@ -955,13 +963,9 @@ export class GitRepository {
             await mkdir(dirname(target), { recursive: true, mode: 0o700 });
             await writeFile(target, content, { flag: 'wx', mode: 0o444 });
           }
-          async function lock(folder: string): Promise<void> {
-            for (const name of await readdir(folder, { withFileTypes: true })) {
-              if (name.isDirectory()) await lock(join(folder, name.name));
-            }
-            await chmod(folder, 0o555);
-          }
-          for (const name of await readdir(temp, { withFileTypes: true })) if (name.isDirectory()) await lock(join(temp, name.name));
+          const gid = this.shared ? (await lstat(this.inputs)).gid : null;
+          await inputPermissions(temp, gid, true);
+          await inputPermissions(temp, gid);
           cancelled();
           // 공개 직전 확인(잠금 안). 초기화 세대가 바뀌었거나 같은 이름이 생겼으면 공개하지 않는다.
           const finished = await this.trusted();
@@ -971,7 +975,6 @@ export class GitRepository {
           if (await stat(path)) throw new GitSafetyError('기존 입력 버전은 덮어쓰지 않습니다.');
           cancelled();
           await rename(temp, path);
-          await chmod(path, 0o555);
           return path;
         } catch (error) {
           // 자기 임시 폴더만 지운다(공개 경로는 건드리지 않음).
@@ -1364,7 +1367,9 @@ export class GitRepository {
   async inputPath(inputId: string): Promise<string | null> {
     await this.trusted();
     const path = await safePath(join(this.inputs, id(inputId)));
-    return (await stat(path))?.isDirectory() ? path : null;
+    if (!(await stat(path))?.isDirectory()) return null;
+    await inputPermissions(path, this.shared ? (await lstat(this.inputs)).gid : null);
+    return path;
   }
 
   async reset(options: ResetOptions): Promise<{ commit: string | null }> {
