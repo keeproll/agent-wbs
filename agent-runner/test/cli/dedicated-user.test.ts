@@ -66,6 +66,7 @@ describe('dedicatedUserIsolation — sudo로 래퍼만 Agent 계정으로 실행
     expect(l.args).toEqual([
       '-n', '-u', 'awbs-agent', '--', '/usr/local/libexec/awbs-agent-exec', 'run', '--agent', 'codex', '--cwd', spec.cwd, '--env', 'LANG=ko_KR.UTF-8', '--',
       CODEX_REAL, '-c', 'check_for_update_on_startup=false', 'exec', '--json', '--disable', 'hooks',
+      '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false', '-c', 'agents.enabled=false',
       '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"', '--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"', '-',
     ]);
     expect(l.cwd).toBe(spec.cwd);
@@ -79,6 +80,7 @@ describe('dedicatedUserIsolation — sudo로 래퍼만 Agent 계정으로 실행
     expect(l.args.slice(0, cli)).toContain('claude');
     expect(l.args.slice(cli + 1)).toEqual([
       '-p', '--output-format', 'stream-json', '--verbose', '--settings', '{"disableAllHooks":true}',
+      '--disallowedTools', 'Agent,Task',
       '--permission-mode', 'bypassPermissions', '--model', 'claude-opus-5-5', '--effort', 'high', '--resume', '0b6f3c2e-6a1d-4f7e',
     ]);
   });
@@ -135,8 +137,8 @@ describe('dedicatedUserIsolation — sudo로 래퍼만 Agent 계정으로 실행
   });
 
   test('관측 등급 조합의 옵션에 전용 계정 권한 모드가 들어간다(격리가 바뀌면 조합도 바뀜)', () => {
-    expect(sessionOptions('Codex', iso, 'new')).toBe('exec --json --disable hooks -c approval_policy="never" -c sandbox_mode="workspace-write"');
-    expect(sessionOptions('Claude', iso, 'resume')).toBe(`-p --output-format stream-json --verbose --settings {"disableAllHooks":true} ${DEDICATED_FLAGS.Claude.join(' ')} --resume`);
+    expect(sessionOptions('Codex', iso, 'new')).toBe('exec --json --disable hooks -c features.multi_agent=false -c features.multi_agent_v2=false -c agents.enabled=false -c approval_policy="never" -c sandbox_mode="workspace-write"');
+    expect(sessionOptions('Claude', iso, 'resume')).toBe(`-p --output-format stream-json --verbose --settings {"disableAllHooks":true} --disallowedTools Agent,Task ${DEDICATED_FLAGS.Claude.join(' ')} --resume`);
     expect(sessionOptions('Codex', iso, 'new')).not.toBe(sessionOptions('Codex', PENDING_ISOLATION, 'new'));
   });
 

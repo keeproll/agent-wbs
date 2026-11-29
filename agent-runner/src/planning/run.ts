@@ -5,6 +5,7 @@ import { createRedactor, type Redact } from '../security/redact.ts';
 import { ANALYSIS_ORDER, type AgentName, type PlanningAgent, type PlanningAgents } from './agents.ts';
 import type { PlanningCheckpoint, PlanningCheckpoints } from './checkpoint.ts';
 import { PlanningReporter, PlanningStopped } from './reporter.ts';
+import { fingerprint } from './binding.ts';
 
 /**
  * 준비 단계가 쓰는 로컬 작업 공간 포트. 실제 구현은 Git 안전 계층(src/git)과 GitHub 어댑터(src/github)를 묶어 연결한다.
@@ -81,20 +82,33 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
   get author(): PlanningAgent { return this.ctx.agents[this.ctx.author ?? 'Claude']; }
 
   /** 작성자 한 Agent에게 묻는다. */
-  async ask<T>(question: string, call: (agent: PlanningAgent) => Promise<T>): Promise<T> {
-    return this.call(this.author, question, call);
+  async ask<T>(question: string, call: (agent: PlanningAgent) => Promise<T>, input?: unknown): Promise<T> {
+    return this.call(this.author, question, call, input);
   }
 
   /** 두 Agent에게 각각 묻는다(독립 판단). 순서는 원본 분석 순서(Codex → Claude)이고 서로의 답을 넘기지 않는다. */
-  async both<T>(question: string, call: (agent: PlanningAgent) => Promise<T>): Promise<Record<AgentName, T>> {
+  async both<T>(question: string, call: (agent: PlanningAgent) => Promise<T>, input?: unknown): Promise<Record<AgentName, T>> {
     const answers = {} as Record<AgentName, T>;
-    for (const name of ANALYSIS_ORDER) answers[name] = await this.call(this.ctx.agents[name], question, call);
+    for (const name of ANALYSIS_ORDER) answers[name] = await this.call(this.ctx.agents[name], question, call, input);
     return answers;
   }
 
-  async call<T>(agent: PlanningAgent, question: string, call: (agent: PlanningAgent) => Promise<T>): Promise<T> {
+  async call<T>(agent: PlanningAgent, question: string, call: (agent: PlanningAgent) => Promise<T>, input?: unknown): Promise<T> {
     this.ctx.signal?.throwIfAborted();
-    try { return await call(agent); }
+    // 재시도의 job ID·resumeStep만 달라진 경우에도 같은 입력의 성공한 호출은 다시 사지 않는다.
+    const payload = { ...this.job.payload, resumeStep: undefined };
+    const key = input === undefined ? undefined : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
+    const guard = (v: unknown): v is { value: T; hash: string } => {
+      if (!v || typeof v !== 'object' || !('value' in v) || !('hash' in v)) return false;
+      try { return v.hash === fingerprint(v.value); } catch { return false; }
+    };
+    const saved = key && this.checkpoint.output(key, guard);
+    if (saved) return structuredClone(saved.value);
+    try {
+      const value = await call(agent);
+      if (key) await this.checkpoint.saveOutput(key, { value, hash: fingerprint(value) }, guard);
+      return value;
+    }
     catch (error) {
       if (error instanceof PlanningStopped) throw error;
       throw new PlanningAgentFailed(agent.name, question, error instanceof Error ? error.message : String(error));

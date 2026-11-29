@@ -23,10 +23,10 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(p => rm(p, { recursive: true, force: true })));
 });
 const job: Extract<ClaimedJob, { kind: 'attempt' }> = { id: 'job', kind: 'attempt', fence: 9, leaseUntil: new Date(Date.now() + 60000).toISOString(), payload: { taskKey: 'TASK-0001', kind: 'dev', agent: 'Codex', branch: 'agent/task', baseCommit: 'a'.repeat(40), inputVersion: 1, instructions: { spec: '작업 지시' } } };
-async function setup({ installBad = false, installGood = false, isolation = true, lines, hang = false, recovered = true, startMismatch = false, renewPast = false, closeStdout = false, holdsUnavailable = false, prepare }: { installBad?: boolean; installGood?: boolean; isolation?: boolean; lines?: unknown[]; hang?: boolean; recovered?: boolean; startMismatch?: boolean; renewPast?: boolean; closeStdout?: boolean; holdsUnavailable?: boolean; prepare?: () => Promise<void> } = {}) {
+async function setup({ installBad = false, installGood = false, isolation = true, lines, hang = false, recovered = true, startMismatch = false, renewPast = false, closeStdout = false, holdsUnavailable = false, prepare, cliAgent = 'Codex' }: { installBad?: boolean; installGood?: boolean; isolation?: boolean; lines?: unknown[]; hang?: boolean; recovered?: boolean; startMismatch?: boolean; renewPast?: boolean; closeStdout?: boolean; holdsUnavailable?: boolean; prepare?: () => Promise<void>; cliAgent?: 'Codex' | 'Claude' } = {}) {
   job.leaseUntil = new Date(Date.now() + 60000).toISOString();
   const home = await mkdtemp(join(process.env.AWBS_TEST_TMP ?? tmpdir(), 'session-')); roots.push(home);
-  const fake = installFakeCli(join(home, 'fake'), 'codex', { lines: lines ?? [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3 } }], hang, closeStdout });
+  const fake = installFakeCli(join(home, 'fake'), cliAgent === 'Codex' ? 'codex' : 'claude', { lines: lines ?? [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3 } }], hang, closeStdout });
   const state = await State.open(home); states.push(state);
   const requests: { path: string; body: Record<string, unknown>; key: string | null }[] = [];
   const replay = new Map<string, Response>();
@@ -47,7 +47,7 @@ async function setup({ installBad = false, installGood = false, isolation = true
     let reply: unknown;
     if (path.endsWith('/host')) reply = { mode: 'auto', caps: { total: 6, Codex: 6, Claude: 6, heavy: 1 }, recommended: { total: 6, Codex: 6, Claude: 6, heavy: 1 }, hostChanged: false };
     if (path.endsWith('/run-grade')) reply = { model: 'gpt-6.2-sol', effort: 'high', adjust: null, locked: false, floorEffort: 'low', allowedModels: ['gpt-6.2-sol'], policy: { onUsage: 'wait', lowPct: 20, onRework: 'up1', notifyAt: 2 } };
-    else if (path.endsWith('/subagents')) reply = { enabled: installBad || installGood, items: installBad || installGood ? [{ id: 'def', key: 'helper', agent: 'Codex', version: 1, hash: installBad ? '0'.repeat(64) : createHash('sha256').update('instruction').digest('hex'), file: 'instruction', sandbox: 'read-only' }] : [] };
+    else if (path.endsWith('/subagents')) reply = { enabled: installBad || installGood, items: installBad || installGood ? [{ id: 'def', key: 'helper', agent: cliAgent, version: 1, hash: installBad ? '0'.repeat(64) : createHash('sha256').update('instruction').digest('hex'), file: 'instruction', sandbox: 'read-only' }] : [] };
     else if (path.endsWith('/start')) {
       if (startMismatch) return Response.json({ error: { code: 'SUBAGENT_INSTALL_FAILED', message: '설치 중 허용 버전이 바뀜', action: '시작', fix: '정의 재조회', errors: [], details: {}, requestId: 'fake' } }, { status: 422 });
       const attemptId = `attempt-${requests.filter(r => r.path.endsWith('/start')).length}`;
@@ -78,7 +78,7 @@ async function setup({ installBad = false, installGood = false, isolation = true
   const heavy = new HeavySemaphore(1);
   const reporter = new ResourceReporter({ api, epoch: () => state.snapshot.epoch, heavy });
   await reporter.reportHost({ hostId: 'host', bootId: 'boot', cpu: 'fake', cores: 4, memGB: 16, swapGB: 0, diskFreeGB: 100, os: 'fake' });
-  const options: ExecutionOptions = { home, identity: { hostId: 'host', bootId: 'boot' }, api, outbox, epoch: () => state.snapshot.epoch, ready: () => true, env: { PATH: process.env.PATH }, binaries: { Codex: fake.path, Claude: '/never-claude' }, prepare: async () => { await prepare?.(); return { cwd: home, headSha: 'a'.repeat(40) }; }, budget: () => 2, sessions, heavy, canStart: (agent, slots, local) => reporter.canStart(agent, slots, local), ...(isolation ? { isolation: { name: 'fake', flags: () => [], wrap: l => l } } : {}) };
+  const options: ExecutionOptions = { home, identity: { hostId: 'host', bootId: 'boot' }, api, outbox, epoch: () => state.snapshot.epoch, ready: () => true, env: { PATH: process.env.PATH }, binaries: { Codex: fake.path, Claude: cliAgent === 'Claude' ? fake.path : '/never-claude' }, prepare: async () => { await prepare?.(); return { cwd: home, headSha: 'a'.repeat(40) }; }, budget: () => 2, sessions, heavy, canStart: (agent, slots, local) => reporter.canStart(agent, slots, local), ...(isolation ? { isolation: { name: 'fake', flags: () => [], wrap: l => l } } : {}) };
   const exec = new Execution(options);
   if (recovered) await exec.recover();
   return { home, exec, requests, fake, sessions, outbox, heavy, options, remote };
@@ -144,7 +144,7 @@ test('start→process 순서를 지키고 예산을 지시문에 넣으며 같�
   const first = await t.exec.run(job);
   expect(first.observation.state).toBe('ok');
   expect(first.reserved).toBe(3);
-  expect(t.fake.calls()[0]?.stdin).toContain('동시 하위 Agent 예산: 2');
+  expect(t.fake.calls()[0]?.stdin).toContain('동시 하위 Agent 예산: 0 (설정 예산 2');
   expect(t.requests.findIndex(r => r.path.endsWith('/start'))).toBeLessThan(t.requests.findIndex(r => r.path.endsWith('/process')));
   expect(t.sessions).toHaveLength(0);
   expect((await t.exec.launches.list()).every(r => r.completedAt)).toBe(true);
@@ -554,6 +554,95 @@ test('시도 유료 호출은 실행 직전 차감하고 장부·실제 CLI 횟�
   await expect(t.exec.run(job)).rejects.toThrow('AGENT_CALL_LIMIT');
   expect(t.fake.calls()).toHaveLength(1);
   expect(await t.options.paidCalls.used()).toBe(1);
+});
+
+test.each((['Codex', 'Claude'] as const).flatMap(agent => [false, true].map(enabled => ({ agent, enabled }))))('owner 설정 $enabled·$agent 지정 정의가 있어도 안전 경계 검증 전에는 하위 Agent를 차단한다', async ({ agent, enabled }) => {
+  const lines = agent === 'Claude' ? [{ type: 'result', subtype: 'success', is_error: false, result: '완료' }] : [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'turn.completed' },
+  ];
+  const t = await setup({ installGood: enabled, cliAgent: agent, lines });
+  t.options.paidCalls = new PaidCalls(t.home, 1);
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent } });
+  expect(result.ok).toBe(true);
+  expect(t.fake.calls()).toHaveLength(1);
+  expect(t.fake.calls()[0]?.argv.includes(agent === 'Codex' ? 'features.multi_agent=false' : 'Agent,Task')).toBe(true);
+  if (agent === 'Codex') {
+    expect(t.fake.calls()[0]?.argv).toContain('features.multi_agent_v2=false');
+    expect(t.fake.calls()[0]?.argv).toContain('agents.enabled=false');
+  }
+  expect(await t.options.paidCalls.used()).toBe(1);
+  expect(t.requests.find(r => r.path.endsWith('/start'))?.body.installedSubagents).toHaveLength(enabled ? 1 : 0);
+});
+
+test('Planning 명령도 가린 실행 기록과 호출 메타데이터를 남기며 실패 출력도 보존한다', async () => {
+  const secret = 'known-secret-value-123456';
+  const t = await setup({ lines: [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'item.completed', item: { type: 'agent_message', text: `맨 값 ${secret} 끝` } },
+    { type: 'turn.failed', error: { message: '실패' } },
+  ] });
+  t.options.env.AWBS_TOKEN = secret;
+  t.options.paidCalls = new PaidCalls(t.home, 1);
+  await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Codex', { cwd: t.home, model: 'gpt-6.2-sol', effort: 'high', prompt: 'fake' });
+  const files = await readdir(join(t.home, 'transcripts'));
+  expect(files).toHaveLength(1);
+  if (!files[0]) throw new Error('transcript가 없습니다.');
+  const saved = await readFile(join(t.home, 'transcripts', files[0]), 'utf8');
+  expect(saved).toContain('runner_call');
+  expect(saved).toContain('analysis');
+  expect(saved).toContain('turn.failed');
+  expect(saved).toContain('[REDACTED]');
+  expect(saved).not.toContain(secret);
+});
+
+test.each(['Codex', 'Claude'] as const)('%s: 예산을 설정해도 현재 유효 상한 0을 넘는 생성이 보이면 그룹을 중단하고 성공하지 않는다', async agent => {
+  const lines = agent === 'Codex' ? [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'item.completed', item: { type: 'collab_tool_call', tool: 'spawn_agent', sender_thread_id: 'thread-1', receiver_thread_ids: ['child-1'], status: 'completed' } },
+  ] : [
+    { type: 'system', subtype: 'init', session_id: 'session-1' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Agent', input: { subagent_type: 'rogue', model: 'unapproved', effort: 'max', prompt: '금지' } }] } },
+  ];
+  const t = await setup({ cliAgent: agent, installGood: true, lines, hang: true });
+  t.options.budget = () => 1;
+  t.options.paidCalls = new PaidCalls(t.home, 2);
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent } });
+  expect(result.ok).toBe(false);
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+  expect(t.sessions).toEqual([]);
+  expect(t.remote.size).toBe(0);
+  expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 1, calls: [{ result: 'cancelled' }] });
+  const planning = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, agent, { cwd: t.home, model: 'gpt-6.2-sol', effort: 'high', prompt: 'fake' });
+  expect(planning.code).not.toBe(0);
+  expect(t.remote.get('analysis')?.slot_state).toBe('none');
+  expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 2, calls: [{ result: 'cancelled' }, { result: 'cancelled' }] });
+});
+
+test('Planning이 금지된 생성을 내고 즉시 정상 종료해도 성공 코드로 돌려주지 않는다', async () => {
+  const t = await setup({ lines: [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'item.completed', item: { type: 'collab_tool_call', tool: 'spawn_agent', sender_thread_id: 'thread-1', receiver_thread_ids: ['child-1'], status: 'completed' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: '{"summary":"금지","items":[]}' } },
+    { type: 'turn.completed' },
+  ] });
+  t.options.paidCalls = new PaidCalls(t.home, 1);
+  const result = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Codex', { cwd: t.home, model: 'gpt-6.2-sol', effort: 'high', prompt: 'fake' });
+  expect(result.code).not.toBe(0);
+  expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 1, calls: [{ result: 'cancelled' }] });
+});
+
+test.each(['agent', 'local_agent', 'local_bash'])('Claude task_started(%s)만 있으면 하위 Agent만 중단하고 Bash는 계속한다', async taskType => {
+  const t = await setup({ cliAgent: 'Claude', lines: [
+    { type: 'system', subtype: 'init', session_id: 'session-1' },
+    { type: 'system', subtype: 'task_started', task_id: 'child', task_type: taskType, tool_use_id: 'missing' },
+    { type: 'result', subtype: 'success', is_error: false, result: '완료' },
+  ] });
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  expect(result.ok).toBe(taskType === 'local_bash');
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(taskType !== 'local_bash');
+  const planning = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Claude', { cwd: t.home, model: 'fake-claude', effort: 'high', prompt: 'fake' });
+  expect(planning.code === 0).toBe(taskType === 'local_bash');
 });
 
 test('시도 준비 실패·시작 전 취소는 유료 호출을 차감하지 않는다', async () => {

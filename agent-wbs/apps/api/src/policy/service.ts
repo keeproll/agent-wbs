@@ -26,7 +26,7 @@ const PLANNING = 'Planning Agent';
 const TERMINAL: readonly TaskStatus[] = ['done', 'cancelled'];
 
 /** G§4.6 「Claude 개발 → Codex QA」를 기본 Workflow로 한다(milestones §1 담당 기준과 같다). */
-const DEFAULT_WORKFLOW = { devAgent: 'Claude', qaAgent: 'Codex', subagentsEnabled: true } as const;
+const DEFAULT_WORKFLOW = { devAgent: 'Claude', qaAgent: 'Codex', subagentsEnabled: false } as const;
 
 interface WorkflowJson { devAgent?: Agent; qaAgent?: Agent; subagentsEnabled?: boolean }
 

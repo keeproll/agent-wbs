@@ -17,6 +17,7 @@ describe('buildLaunch — 실행 인자(argv, shell 문자열 조합 없음)', (
     expect(l.file).toBe('/bin/codex');
     expect(l.args).toEqual([
       '-c', 'check_for_update_on_startup=false', 'exec', '--json', '--disable', 'hooks',
+      '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false', '-c', 'agents.enabled=false',
       '-c', 'sandbox_mode="workspace-write"', '--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"', '-',
     ]);
     expect(l.stdin).toBe('지시문');
@@ -34,6 +35,7 @@ describe('buildLaunch — 실행 인자(argv, shell 문자열 조합 없음)', (
     const l = buildLaunch('Claude', '/bin/claude', { ...spec, model: 'claude-opus-5-5', effort: 'max' }, opts);
     expect(l.args).toEqual([
       '-p', '--output-format', 'stream-json', '--verbose', '--settings', '{"disableAllHooks":true}',
+      '--disallowedTools', 'Agent,Task',
       '--permission-mode', 'acceptEdits', '--model', 'claude-opus-5-5', '--effort', 'max',
     ]);
     expect(l.args).not.toContain('--include-hook-events');
@@ -104,8 +106,8 @@ describe('격리 계층 경계(Q-08 결정 대기)', () => {
 
 describe('sessionOptions — 관측 등급 조합의 「옵션」(readiness cli[]·cliGrades와 같은 값)', () => {
   test('모델·Effort·지시문·세션 ID 없이 실행 옵션만, 격리 옵션 포함', () => {
-    expect(sessionOptions('Codex', TEST_ISOLATION, 'new')).toBe('exec --json --disable hooks -c sandbox_mode="workspace-write"');
-    expect(sessionOptions('Claude', TEST_ISOLATION, 'new')).toBe('-p --output-format stream-json --verbose --settings {"disableAllHooks":true} --permission-mode acceptEdits');
+    expect(sessionOptions('Codex', TEST_ISOLATION, 'new')).toBe('exec --json --disable hooks -c features.multi_agent=false -c features.multi_agent_v2=false -c agents.enabled=false -c sandbox_mode="workspace-write"');
+    expect(sessionOptions('Claude', TEST_ISOLATION, 'new')).toBe('-p --output-format stream-json --verbose --settings {"disableAllHooks":true} --disallowedTools Agent,Task --permission-mode acceptEdits');
   });
 
   test('buildLaunch 인자에 그대로 들어 있다(실행 조합과 보고 조합이 어긋나지 않음)', () => {
