@@ -15,10 +15,10 @@ const run = (o: Partial<ResolveInput> = {}) => resolveRunGrade({
   history: [], catalog, policy: DEFAULT_EXEC_POLICY, remainPct: 80, effortCap: 'high', ...o,
 });
 
-test('상한 값은 Runner와 같은 low·medium·high만이고 단계는 1·2·3이다', () => {
-  expect(['low', 'medium', 'high'].map((v) => isEffortCap(v))).toEqual([true, true, true]);
-  expect(['xhigh', 'max', 'HIGH', '', undefined].map((v) => isEffortCap(v))).toEqual([false, false, false, false, false]);
-  expect([effortCapLevel('low'), effortCapLevel('medium'), effortCapLevel('high')]).toEqual([1, 2, 3]);
+test('상한 값은 Runner와 같은 철자(공통 단계 1~5)이고 다른 값은 받지 않는다', () => {
+  expect(['low', 'medium', 'high', 'xhigh', 'max'].map((v) => isEffortCap(v))).toEqual([true, true, true, true, true]);
+  expect(['ultra', 'HIGH', '', undefined].map((v) => isEffortCap(v))).toEqual([false, false, false, false]);
+  expect(['low', 'medium', 'high', 'xhigh', 'max'].map((v) => effortCapLevel(v as 'low'))).toEqual([1, 2, 3, 4, 5]);
 });
 
 test('상한을 넘는 등급만 같은 모델의 상한 단계로 맞춘다(미매핑 값은 건드리지 않는다)', () => {

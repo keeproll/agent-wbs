@@ -3,14 +3,16 @@ import type { Agent } from '../vocabulary.ts';
 import type { Catalog, Grade } from './policy.ts';
 
 /**
- * 최대 Effort 상한(owner 설정, M8 검증 동안 high). Runner `AWBS_AGENT_MAX_EFFORT`와 같은 값·같은 철자다.
- * Runner는 상한을 넘는 Effort를 차감 전에 거부한다(agent-runner `src/exec/paid-calls.ts`). 서버는 그 전에 등급을 상한 안에 둔다.
+ * 최대 Effort 상한(owner 설정, M8 검증 동안 high). Runner `AWBS_AGENT_MAX_EFFORT`와 같은 이름·같은 철자다.
+ * Runner는 상한을 넘는 Effort를 차감 전에 거부한다(agent-runner `src/exec/paid-calls.ts`, 지금 low·medium·high만 받음). 서버는 그 전에 등급을 상한 안에 둔다.
+ * 서버는 xhigh·max도 받는다: Runner가 상한을 넓히기 전까지는 쓰지 않지만, 상한 없는 등급 정책(G§7.3 상향)을 그대로 쓸 수 있게 남긴다.
+ * 운영에서는 Runner와 같은 값을 둔다(기본 high).
  */
-export const EFFORT_CAPS = ['low', 'medium', 'high'] as const;
+export const EFFORT_CAPS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortCap = (typeof EFFORT_CAPS)[number];
 export const DEFAULT_EFFORT_CAP: EffortCap = 'high';
 
-const CAP_LEVEL: Readonly<Record<EffortCap, EffortLevel>> = { low: 1, medium: 2, high: 3 };
+const CAP_LEVEL: Readonly<Record<EffortCap, EffortLevel>> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
 
 export const isEffortCap = (value: unknown): value is EffortCap => typeof value === 'string' && (EFFORT_CAPS as readonly string[]).includes(value);
 export const effortCapLevel = (cap: EffortCap): EffortLevel => CAP_LEVEL[cap];

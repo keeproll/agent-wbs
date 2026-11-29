@@ -13,6 +13,11 @@ import { inEpoch } from '../src/platform/transaction.ts';
 import { RunnerRepository } from '../src/runner/repository.ts';
 import { watchRunner } from '../src/runner/watch.ts';
 
+// 이 파일은 상한 없는 등급 정책(G§7.3 xhigh·max 상향·재개)을 본다. 최대 Effort 상한(B-5, 기본 high)은 fix-s.db.test.ts가 따로 본다.
+const savedEffortCap = process.env.AWBS_AGENT_MAX_EFFORT;
+beforeAll(() => { process.env.AWBS_AGENT_MAX_EFFORT = 'max'; });
+afterAll(() => { if (savedEffortCap === undefined) delete process.env.AWBS_AGENT_MAX_EFFORT; else process.env.AWBS_AGENT_MAX_EFFORT = savedEffortCap; });
+
 const db = new URL(inject('testDatabaseUrl'));
 db.pathname += '_execution';
 const owner = createPool(db.href, { onError: () => undefined });
