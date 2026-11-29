@@ -104,6 +104,11 @@ export interface ResetCleanupDeps {
   launchCheck?: (hold: PayloadHold) => Promise<'none' | 'unknown'>;
   /** 원격 쓰기(PR 닫기·브랜치 삭제·되돌림 push). GitHub 설정이 없으면 없음 → 원격 작업이 필요한 정리는 failed. */
   remote?: RemoteCleanup;
+  /**
+   * 로컬 저장소 fetch의 GitHub 읽기 인증(`GitLayout.authorization`). 다른 Runner git 경로(`openRepository`)와 같은 값이다.
+   * 왜: private 저장소는 읽기에도 인증이 필요하다. 없으면 정리의 fetch가 매번 실패해 초기화가 끝나지 않는다(2026-11-29 운영 epoch 2).
+   */
+  authorization?: () => Promise<string>;
 }
 
 /** 이미 팀장에게 알린 「수동 대조 필요」 PR 참조. 같은 참조를 다음 초기화에서 다시 경고하지 않는다(조정자 결정 3-A). */
@@ -216,7 +221,7 @@ export function createResetCleanup(deps: ResetCleanupDeps): ResetCleanup {
       let remoteMain: string | null = null;
       try {
         if (exists) {
-          repo = await GitRepository.open(deps.home, repositoryId, { agentRoot: deps.agentRoot ?? null });
+          repo = await GitRepository.open(deps.home, repositoryId, { agentRoot: deps.agentRoot ?? null, ...(deps.authorization && { authorization: deps.authorization }) });
           if (normalizeRepoUrl(await repo.source()) !== normalizeRepoUrl(repoUrl)) {
             return failed({ name: 'git:open', ok: false, detail: '로컬 저장소의 등록 원격이 명령의 저장소와 다름 — 정리를 중지합니다.' });
           }

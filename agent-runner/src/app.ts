@@ -264,6 +264,8 @@ export class RunnerApp {
         if (!hold.hostId || !hold.bootId) return 'unknown';
         return await new Launches(d.home, this.identity).reconcile({ job: hold.job, hostId: hold.hostId, bootId: hold.bootId, processGroup: hold.processGroup, cgroup: hold.cgroup }) ? 'none' : 'unknown';
       },
+      // 정리의 fetch도 다른 Runner git과 같은 GitHub 읽기 인증을 쓴다. 없으면 private 저장소 정리가 매번 실패한다(2026-11-29 운영 epoch 2).
+      ...(this.github && { authorization: () => this.#gitAuthorization() }),
       // 원격 초기화는 GitHub 설정이 있을 때 실제 클라이언트로 연결한다(교차 리뷰 P1-2).
       ...(this.github && { remote: createGithubRemoteCleanup({ client: this.github.client, warn: d.warn,
         ...(d.github?.systemKey && { systemDeployKey: d.github.systemKey }) }) }),
@@ -338,13 +340,18 @@ export class RunnerApp {
     });
   }
 
+  /** Runner git의 GitHub 읽기 인증 헤더 값. 토큰은 URL·디스크에 남기지 않고 git 자식 환경에만 넣는다. */
+  async #gitAuthorization(): Promise<string> {
+    return `Basic ${Buffer.from(`x-access-token:${(await this.#tokenSource?.token())?.reveal() ?? ''}`).toString('base64')}`;
+  }
+
   /** private clone의 읽기 인증도 URL·디스크에 토큰을 남기지 않는다. */
   async openRepository(): Promise<GitRepository> {
     if (this.#d.repository) return this.#d.repository();
     const repo = this.#d.github?.repo;
     if (!repo) throw new Error('GitHub 저장소 설정이 필요합니다.');
     const source = `https://github.com/${repo.owner}/${repo.repo}`, id = repositoryIdFor(source);
-    const layout = { agentRoot: this.#d.agentRoot ?? null, authorization: async () => `Basic ${Buffer.from(`x-access-token:${(await this.#tokenSource?.token())?.reveal() ?? ''}`).toString('base64')}` };
+    const layout = { agentRoot: this.#d.agentRoot ?? null, authorization: () => this.#gitAuthorization() };
     this.#repo ??= lstat(join(this.#d.home, 'repos', id)).then(() => GitRepository.open(this.#d.home, id, layout), error => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return GitRepository.clone(this.#d.home, id, source, layout);
@@ -661,11 +668,24 @@ export class RunnerApp {
   /** 매일 점검(준비 점검 → CLI 최신 확인·유휴 적용 → 모델)과 주기 보고를 건다. 종료가 시작된 뒤에는 등록하지 않는다. */
   startSchedules(signal?:AbortSignal): void {
     if (this.#stopping) return;
+    let mismatchNoted: unknown;
     const onError = (what: string) => (error: unknown) => {
       // WBS 인증 실패(401/403)는 일반 실패가 아니다. Runner 토큰이 폐기된 것이므로 앱 전체를 멈춘다(contracts §1.1 표).
       if (authenticationFailed(error)) { this.#halt?.(error); return; }
+      // 초기화로 epoch가 바뀌었다. 같은 거부를 반복 경고하지 않고 곧바로 epoch 전환(명령 조회 → 정리)으로 넘어간다(contracts §1).
+      if (error instanceof ApiError && error.error?.code === 'EPOCH_MISMATCH') {
+        const current = error.error.details?.currentEpoch;
+        if (current !== mismatchNoted) {
+          mismatchNoted = current;
+          (this.#d.info ?? this.#d.warn)(`초기화 감지(${what}): 서버 초기화 번호 ${String(current)} — 새 작업을 멈추고 정리 명령을 먼저 실행합니다.`);
+        }
+        void this.runner.epochMismatch(current).catch((e: unknown) => { this.#d.warn(`초기화 전환: ${message(e)}`); });
+        return;
+      }
       this.#d.warn(`${what}: ${message(error)}`);
     };
+    // 정리 대기(초기화 뒤 새 epoch 확정 전)에는 서버 보고를 보내지 않는다. 옛 epoch 보고는 모두 409로 거부된다.
+    const whenReady = (task: () => Promise<unknown>) => async () => { if (this.runner.ready) await task(); };
     if (this.jobs) this.#timers.push(scheduleDaily(async () => {
       await this.jobs?.poll(this.reporter.caps?.total ?? 0, signal);
     }, { intervalMs: 1000, onError: onError('시도 예약') }));
@@ -678,10 +698,10 @@ export class RunnerApp {
       }
       await this.reportModels();
     }, { onError: onError('매일 점검') }));
-    this.#timers.push(scheduleDaily(() => this.reportConcurrency(), { intervalMs: 60_000, onError: onError('동시 실행 보고') }));
-    this.#timers.push(scheduleDaily(() => this.reportPaidCalls(), { intervalMs: 5000, onError: onError('유료 호출 상태 보고') }));
+    this.#timers.push(scheduleDaily(whenReady(() => this.reportConcurrency()), { intervalMs: 60_000, onError: onError('동시 실행 보고') }));
+    this.#timers.push(scheduleDaily(whenReady(() => this.reportPaidCalls()), { intervalMs: 5000, onError: onError('유료 호출 상태 보고') }));
     this.#timers.push(scheduleDaily(() => this.queued.runNext(this.reporter.caps?.total ?? 0, signal), { intervalMs: 1000, onError: onError('저장소·연결·계획·추가 작업') }));
-    this.#timers.push(scheduleDaily(() => this.reporter.reportUsage(this.usage), { intervalMs: 60_000, onError: onError('사용량 보고') }));
+    this.#timers.push(scheduleDaily(whenReady(() => this.reporter.reportUsage(this.usage)), { intervalMs: 60_000, onError: onError('사용량 보고') }));
     if (this.#ci || this.#d.ciAuto) this.#timers.push(scheduleDaily(async () => {
       // 실제 실행기는 격리 계층(전용 계정 + scope)이 있을 때만 CI job을 받는다. 없으면 받아도 실행할 수 없다.
       if (this.#d.ciAuto && !this.execution.isolation) return;
@@ -718,6 +738,7 @@ export class RunnerApp {
     let inputTicket: string | undefined;
     // 정책은 5초마다 받는다. 확인 번호가 바뀌면 정기 확인 시각 전에도 관측하되 같은 번호로 중복 실행하지 않는다.
     this.#timers.push(scheduleDaily(async () => {
+      if (!this.runner.ready) return;
       const ticket = JSON.stringify([this.#d.state.snapshot.epoch, this.runner.policy?.inputRecheck, this.runner.policy?.inputCheckRequest]);
       if (now() < nextInputAt && ticket === inputTicket) return;
       nextInputAt = now() + inputInterval;

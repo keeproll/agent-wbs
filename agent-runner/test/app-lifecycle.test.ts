@@ -115,6 +115,8 @@ test('지금 확인 요청 번호가 바뀌면 5분 주기를 기다리지 않�
   vi.spyOn(a.reporter, 'reportUsage').mockResolvedValue();
   const report = vi.spyOn(a, 'reportInputs').mockResolvedValue(undefined);
   a.runner.policy = { inputCheckMinutes: 5, inputRecheck: 0, inputCheckRequest: 0 } as typeof a.runner.policy;
+  // 일정은 동기화(runner.ready) 뒤에만 보고한다. 이 시험은 동기화된 Runner의 주기를 본다.
+  vi.spyOn(a.runner, 'ready', 'get').mockReturnValue(true);
   vi.useFakeTimers();
   try {
     a.startSchedules();
@@ -328,4 +330,36 @@ test('M2 통합: 입력 변경 보고는 clone이 없으면 하지 않고, 공�
     inputSource: () => Promise.resolve({ fetch: () => Promise.resolve(sha('b')), inputObservation: () => Promise.resolve({ baseIsAncestor: true, treeHash: sha('d'), changes: [], commits: [] }) }) });
   expect(await a.reportInputs()).toEqual({ head: sha('b'), recorded: false, historyRewritten: false });
   expect(api).toHaveBeenCalledWith('reportInputChanges', expect.objectContaining({ epoch: state.snapshot.epoch, body: { base: sha('b'), head: sha('b'), baseIsAncestor: true, treeHash: sha('d'), changes: [], commits: [] } }));
+});
+
+test('초기화 대기 중에는 주기 보고를 보내지 않고, 409 EPOCH_MISMATCH는 경고 반복 대신 epoch 전환으로 넘긴다(2026-11-29 운영)', async () => {
+  const warnings: string[] = [];
+  const a = app(vi.fn() as unknown as ApiClient, undefined, (message) => warnings.push(message));
+  vi.spyOn(a, 'checkReadiness').mockResolvedValue({ at: new Date().toISOString(), items: [] });
+  vi.spyOn(a.updater, 'check').mockResolvedValue();
+  vi.spyOn(a.updater, 'applyPending').mockResolvedValue();
+  vi.spyOn(a, 'reportModels').mockRejectedValue(new ApiError('reportModels', 409, { code: 'EPOCH_MISMATCH', message: 'x', details: { currentEpoch: 2 } }, null));
+  const concurrency = vi.spyOn(a, 'reportConcurrency').mockResolvedValue();
+  const paid = vi.spyOn(a, 'reportPaidCalls').mockResolvedValue();
+  const usage = vi.spyOn(a.reporter, 'reportUsage').mockResolvedValue();
+  const inputs = vi.spyOn(a, 'reportInputs').mockResolvedValue(undefined);
+  const mismatch = vi.spyOn(a.runner, 'epochMismatch').mockResolvedValue();
+  let ready = false;
+  vi.spyOn(a.runner, 'ready', 'get').mockImplementation(() => ready);
+  vi.useFakeTimers();
+  try {
+    a.startSchedules();
+    await vi.advanceTimersByTimeAsync(61_000);
+    // 정리 대기: 옛 epoch 보고는 409만 받으므로 보내지 않는다.
+    expect([concurrency, paid, usage, inputs].map(s => s.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    // 매일 점검이 받은 409는 epoch 전환으로 넘기고, 같은 epoch에 대한 알림은 한 번만 남긴다.
+    expect(mismatch).toHaveBeenCalledWith(2);
+    expect(warnings.filter(w => w.includes('EPOCH_MISMATCH'))).toEqual([]);
+    expect(warnings.filter(w => w.includes('초기화 감지'))).toHaveLength(1);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(paid.mock.calls.length).toBeGreaterThan(0);
+    expect(concurrency.mock.calls.length).toBeGreaterThan(0);
+    expect(inputs.mock.calls.length).toBeGreaterThan(0);
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
 });

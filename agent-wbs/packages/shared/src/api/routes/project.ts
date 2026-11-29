@@ -236,6 +236,10 @@ const project = [
             keepSettings: Type.Boolean(),
             runnerCleanupStatus: AnyOf('none', 'pending', 'running', 'done', 'failed'),
             cleanupWaitReason: Nullable(AnyOf('external_write_blocked', 'runner')),
+            // Runner가 이 초기화의 정리를 보고한 횟수(실패 재시도 포함).
+            cleanupAttempts: c.Count,
+            // 정리 실패일 때 Runner가 보고한 이유(ok:false 항목). 실패가 아니면 null.
+            cleanupFailure: Nullable(Type.String({ maxLength: 500 })),
             finishedAt: Nullable(c.Timestamp),
           }),
         ),

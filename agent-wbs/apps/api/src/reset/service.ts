@@ -48,14 +48,25 @@ export async function resetProject(db: PoolClient, input: { epoch: number; confi
   }
 }
 
+/**
+ * 초기화 기록. 정리가 실패했으면 Runner가 보고한 실패 이유(ok:false 항목, 수동 대조 경고 제외)와 시도 횟수를 함께 준다.
+ * 왜: 「정리 실패」만 보이면 owner가 무엇을 고쳐야 하는지 알 수 없다(2026-11-29 운영: private 저장소 인증 누락이 72회 반복).
+ */
 export async function listResets(db: PoolClient) {
-  return { items: (await db.query(`select r.epoch,${iso('r.at')} at,r.actor,deleted_task_count "deletedTaskCount",keep_settings "keepSettings",
+  const rows = (await db.query<{ cleanupFailure: string | null } & Record<string, unknown>>(`select r.epoch,${iso('r.at')} at,r.actor,deleted_task_count "deletedTaskCount",keep_settings "keepSettings",
     runner_cleanup_status "runnerCleanupStatus",${iso('finished_at')} "finishedAt",
     case when runner_cleanup_status not in ('pending','running') then null
       when exists(select from runner_commands c where c.epoch=r.epoch-1 and c.status<>'done' and c.payload ? 'baseCommit')
         and exists(select from external_write_authority where state='blocked') then 'external_write_blocked'
-      else 'runner' end "cleanupWaitReason"
-    from reset_log r order by r.epoch desc`)).rows };
+      else 'runner' end "cleanupWaitReason",
+    (select coalesce(sum(c.attempts),0)::int from runner_commands c where c.epoch=r.epoch-1 and c.kind='reset-cleanup') "cleanupAttempts",
+    case when runner_cleanup_status<>'failed' then null else
+      (select string_agg(i->>'name' || ': ' || coalesce(i->>'detail',''), '; ' order by c.created_at, n)
+        from runner_commands c cross join lateral jsonb_array_elements(coalesce(c.result->'items','[]'::jsonb)) with ordinality as x(i,n)
+        where c.epoch=r.epoch-1 and c.kind='reset-cleanup' and c.status='failed'
+          and (i->>'ok')::boolean is false and i->>'name'<>'warn:manual-reconcile') end "cleanupFailure"
+    from reset_log r order by r.epoch desc`)).rows;
+  return { items: rows.map((row) => ({ ...row, cleanupFailure: row.cleanupFailure === null ? null : redactText(row.cleanupFailure).slice(0, 500) || '이유가 보고되지 않음' })) };
 }
 
 export async function getCommands(db: PoolClient, epoch: number) {

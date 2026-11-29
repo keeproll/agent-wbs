@@ -71,7 +71,7 @@ test('시나리오 19 · UAT-RESET-UI a: Runner 끊김에서 초기화 → 등�
   const api = await openReset(page, false);
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Runner가 연결되어 있지 않습니다. Agent WBS 데이터는 바로 삭제되고, Runner 정리는 다시 연결될 때 실행됩니다.');
-  const pendingReset = { epoch: 2, at: T0, actor: '팀장', deletedTaskCount: 3, keepSettings: false, runnerCleanupStatus: 'pending', finishedAt: null };
+  const pendingReset = { epoch: 2, at: T0, actor: '팀장', deletedTaskCount: 3, keepSettings: false, runnerCleanupStatus: 'pending', cleanupWaitReason: 'runner', cleanupAttempts: 0, cleanupFailure: null, finishedAt: null };
   api.on('POST /api/project/reset', (route) => {
     api.on('GET /api/project', (r) => json(r, 200, { ...NO_PROJECT, epoch: 2, cleanup: 'pending' }));
     api.on('GET /api/system/resets', (r) => json(r, 200, { items: [pendingReset] }));

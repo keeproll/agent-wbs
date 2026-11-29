@@ -21,6 +21,17 @@ export interface RunnerOptions {
   monotonic?: () => number;
   onRejected?: OutboxOptions['onRejected'];
   warn?: (message: string) => void;
+  /** 정리 실패 n회째 뒤 다음 재시도까지 기다릴 ms. 기본 10초부터 두 배씩, 최대 5분. */
+  cleanupRetry?: (failures: number) => number;
+}
+
+/** 정리 실패 재시도 간격: 10초·20초·40초…최대 5분. */
+export const cleanupRetryDelay = (failures: number): number => Math.min(300_000, 10_000 * 2 ** Math.max(0, failures - 1));
+
+/** 실패한 정리 결과에서 사람이 읽을 이유(ok:false 항목, 수동 대조 경고 제외). */
+export function cleanupFailureReason(result: CommandResult): string {
+  const reasons = result.items.filter((item) => !item.ok && item.name !== 'warn:manual-reconcile').map((item) => `${item.name}: ${item.detail}`);
+  return (reasons.length ? reasons.join('; ') : '이유가 보고되지 않음').slice(0, 500);
 }
 
 export class Runner {
@@ -43,9 +54,17 @@ export class Runner {
   private synchronized = false;
   private readonly monotonic: () => number;
   private readonly commandDeadlines = new Map<string, { revision: string; at: number }>();
+  /**
+   * 실패로 보고한 정리 명령의 다음 재시도 시각(단조 시계). 서버는 failed 명령도 계속 내려 주므로(status<>'done'),
+   * Runner가 간격을 두지 않으면 5초마다 같은 실패를 되풀이한다(2026-11-29 운영: 5분에 72회).
+   * 메모리에만 둔다. Runner 재시작은 곧바로 다시 시도한다(owner가 원인을 고친 뒤 재시작하는 절차).
+   */
+  private readonly cleanupFailures = new Map<string, { count: number; at: number }>();
+  private readonly cleanupRetry: (failures: number) => number;
   private readonly loggedAlerts = new Map<string, number>();
 
-  constructor({ state, api, version, cleanup, onCleanupQueued, now = Date.now, monotonic, onRejected, warn = () => undefined }: RunnerOptions) {
+  constructor({ state, api, version, cleanup, onCleanupQueued, now = Date.now, monotonic, onRejected, warn = () => undefined, cleanupRetry = cleanupRetryDelay }: RunnerOptions) {
+    this.cleanupRetry = cleanupRetry;
     this.onCleanupQueued = onCleanupQueued;
     this.state = state;
     this.api = api;
@@ -113,6 +132,20 @@ export class Runner {
     await this.state.observeEpoch(Number(header));
   }
 
+  /**
+   * 다른 반복(작업 수신·보고)이 409 EPOCH_MISMATCH를 받았을 때 부른다(contracts §1 epoch 전환).
+   * 서버 epoch를 대기 epoch로 기록하고(이전 epoch outbox는 버린다) 곧바로 명령을 조회해 정리로 넘어간다.
+   * 이미 같은 대기 epoch면 아무것도 버리지 않는다. 그래서 여러 반복이 동시에 409를 받아도 정리 결과 보고를 잃지 않는다.
+   */
+  async epochMismatch(currentEpoch: unknown): Promise<void> {
+    this.synchronized = false;
+    if (validEpoch(currentEpoch)) {
+      const { epoch, pendingEpoch } = this.state.snapshot;
+      if (currentEpoch > (pendingEpoch ?? epoch)) await this.state.observeEpoch(currentEpoch);
+    }
+    await this.poll();
+  }
+
   poll(): Promise<void> {
     this.polling ??= this.pollOnce().catch(async (error: unknown) => {
       if (error instanceof ApiError && error.error?.code === 'EPOCH_MISMATCH') {
@@ -131,6 +164,7 @@ export class Runner {
     await this.state.observeEpoch(response.body.currentEpoch);
     const activeCommands = new Set(response.body.commands.map((c) => JSON.stringify([c.epoch, c.id])));
     for (const key of this.commandDeadlines.keys()) if (!activeCommands.has(key)) this.commandDeadlines.delete(key);
+    for (const key of this.cleanupFailures.keys()) if (!activeCommands.has(key)) this.cleanupFailures.delete(key);
     await this.state.syncCommands(response.body.commands);
     this.reportRejectionAlerts();
     if (response.body.commands.length > 0) {
@@ -151,10 +185,17 @@ export class Runner {
           this.commandDeadlines.set(key, deadline);
         }
         if (deadline.at > this.monotonic()) continue;
+        const failure = this.cleanupFailures.get(key);
+        if (failure && failure.at > this.monotonic()) continue;
         if (!this.cleanup) { this.warn('정리 구현이 연결되지 않아 새 작업을 보류합니다.'); return; }
         const result = await this.cleanup(command);
         await this.outbox.enqueue('reportCommandResult', { epoch: command.epoch, params: { id: command.id }, body: result });
         await this.onCleanupQueued?.(command, result);
+        if (result.status === 'failed') {
+          const count = (failure?.count ?? 0) + 1, wait = this.cleanupRetry(count);
+          this.cleanupFailures.set(key, { count, at: this.monotonic() + wait });
+          this.warn(`초기화 정리 실패(초기화 번호 ${String(command.epoch)}→${String(response.body.currentEpoch)}, 이 실행에서 ${String(count)}회째, ${String(Math.round(wait / 1000))}초 뒤 다시 시도): ${cleanupFailureReason(result)}`);
+        } else this.cleanupFailures.delete(key);
       }
       await this.outbox.flush(true);
       return;

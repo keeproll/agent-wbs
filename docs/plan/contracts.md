@@ -41,7 +41,11 @@
   - 왜: 초기화 전에 출발한 요청이 초기화 뒤 새 프로젝트 데이터를 고치는 일을 막는다.
 - **epoch 전환**
   - Runner는 409를 받으면 새 일을 멈추고 이전 epoch outbox를 **버린 뒤** commands를 조회한다.
+    - 어느 반복(작업 수신·주기 보고)이 받은 409든 곧바로 이 전환으로 넘어간다. 같은 대기 epoch의 409가 다시 와도 outbox(정리 결과 보고 포함)를 다시 버리지 않는다.
+    - 정리 대기 중에는 주기 보고(유료 호출 상태·동시 실행·사용량·입력 변경)를 보내지 않는다. 옛 epoch 보고는 모두 409이기 때문이다(2026-11-29 운영).
   - 정리 완료 후에만 새 epoch 저장.
+  - 정리가 `failed`면 서버는 명령을 계속 내려 준다(status<>'done'). Runner는 10초부터 두 배씩, 최대 5분 간격으로 다시 시도하고, 실패마다 이유(ok:false 항목)를 로그에 남긴다. Runner 재시작은 곧바로 다시 시도한다.
+    - 왜: 간격 없이 5초마다 같은 실패를 되풀이했다(2026-11-29 운영: 5분에 72회). 이유가 남지 않아 원인(정리 fetch의 GitHub 인증 누락)을 알 수 없었다.
 - **멱등** (같은 요청을 여러 번 보내도 결과가 한 번 보낸 것과 같게 하는 성질)
   - Runner·Planning POST/PATCH는 `Idempotency-Key` 필수(없으면 400 `IDEMPOTENCY_KEY_REQUIRED`).
   - 같은 키·같은 본문 → 저장된 응답 재생(`Idempotency-Replayed: true`).
@@ -355,6 +359,9 @@
   - zip 내부 manifest(묶음 안에 무엇이 들었는지 적은 목록 파일)는 M2-04에서 정함
 - GET `/api/system/resets`
   - 초기화 기록
+  - `cleanupAttempts`: Runner가 그 초기화의 정리 결과를 보고한 횟수(실패 재시도 포함).
+  - `cleanupFailure`: 정리 `failed`일 때 Runner가 보고한 이유(ok:false 항목, 「수동 대조」 경고 제외, 비밀값 가림, 500자). 실패가 아니면 null.
+    - 왜: 「정리 실패」만으로는 무엇을 고쳐야 하는지 알 수 없다. 화면 초기화 기록이 이 이유와 「Runner가 자동으로 다시 시도」를 함께 보인다(2026-11-29 운영).
 - GET·PUT `/api/settings/github`, POST `/check`★
   - 토큰 값은 돌려주지 않고 `tokenSet`(등록 여부)만 보인다.
   - 조회 응답의 `scopes`는 권한별 3상태(`verified`·`unverified`·`missing`)이고, 확인하지 못했으면 null이다. 뜻은 §3.1 `github/status`와 같다.
@@ -708,6 +715,7 @@ POST /api/runner/jobs/:id/finish {fence,status,result?,error?}
 - Runner의 처리 규칙:
   - 로컬 저장소는 `repoUrl`을 정규화해 만든 이름(`repositoryIdFor(repoUrl)`, 정규화한 주소의 SHA-256 앞 16자리 앞에 `r-`를 붙인 이름. 예: `r-0ef6f111ef40232e`)으로 찾는다. 등록된 원격 주소가 다르면 중지한다.
   - 물리 슬롯 없이 논리 잠금만 남은 보유(`slot_state='none'`, pgid 없음)는 `no_process`로 본다 [결정]. 슬롯은 CLI·① 실행 때만 잡기 때문이다(§3.4-8).
+  - 로컬 저장소 fetch는 다른 Runner git과 같은 GitHub 읽기 인증(토큰을 git 자식 환경의 `http.extraHeader`로만)을 쓴다. private 저장소는 읽기에도 인증이 필요하다(2026-11-29 운영).
   - 모든 보유의 종료를 먼저 증명한다. 하나라도 못 하면 결과는 `failed`다.
     - 왜: 하위 git·Agent 프로세스가 살아 있을 때 폴더를 지우면 안 된다.
 - **해석하지 못한 PR(`unparsedPrs`)**

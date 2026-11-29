@@ -10,12 +10,13 @@ import type { ProjectState } from './labels.ts';
 type ResetItem = ResponseOf<'listResets'>['items'][number];
 
 /** Runner 정리 상태 문구. 「정리 완료」는 Runner의 정리 결과 보고를 받은 뒤에만 보인다(MM-19). */
-export function cleanupLabel(r: Pick<ResetItem, 'runnerCleanupStatus' | 'finishedAt'>): string {
+export function cleanupLabel(r: Pick<ResetItem, 'runnerCleanupStatus' | 'finishedAt'> & Partial<Pick<ResetItem, 'cleanupFailure' | 'cleanupAttempts'>>): string {
   switch (r.runnerCleanupStatus) {
     case 'done': return `정리 완료${r.finishedAt ? ` (${formatDateTime(r.finishedAt)})` : ''}`;
     case 'pending': return '정리 대기 — 다시 연결되면 실행';
     case 'running': return '정리 중';
-    case 'failed': return '정리 실패 — 다시 연결되면 재시도';
+    // 실패 이유를 함께 보여 준다. Runner는 연결돼 있는 동안 간격을 늘려 스스로 다시 시도하고, 재시작하면 곧바로 다시 시도한다.
+    case 'failed': return `정리 실패${r.cleanupAttempts ? `(${String(r.cleanupAttempts)}회 시도)` : ''} — ${r.cleanupFailure ? `이유: ${r.cleanupFailure} · ` : ''}Runner가 자동으로 다시 시도합니다`;
     default: return '정리할 것 없음';
   }
 }
@@ -44,9 +45,13 @@ export function ResetHistory() {
 export function CleanupBanner({ project }: { project: ProjectState }) {
   if (project.cleanup === 'none') return null;
   const title = project.cleanup === 'failed' ? 'Runner 정리 실패' : project.cleanup === 'running' ? 'Runner 정리 중' : 'Runner 정리 대기';
+  // 실패는 연결 문제가 아니다. Runner가 이유를 보고했고 스스로 다시 시도하므로, 이유는 초기화 기록에서 보게 한다.
+  const next = project.cleanup === 'failed'
+    ? '실패 이유는 아래 초기화 기록에 있습니다. Runner가 자동으로 다시 시도하며, 이유를 해결한 뒤 Runner를 다시 시작하면 바로 다시 시도합니다.'
+    : 'Runner가 꺼져 있으면 켜서 연결하세요. 연결되면 정리가 먼저 실행됩니다.';
   return (
     <div className="banner warn" role="status" data-testid="cleanup-banner">
-      <div className="banner-b"><b>{title}</b> — 초기화 번호 {project.epoch}. 정리가 끝나기 전에는 저장소 확인 · 새 초기 분석이 시작되지 않습니다. 헤더의 Runner 상태를 눌러 연결하면 정리가 먼저 실행됩니다.</div>
+      <div className="banner-b"><b>{title}</b> — 초기화 번호 {project.epoch}. 정리가 끝나기 전에는 저장소 확인 · 새 초기 분석이 시작되지 않습니다. {next}</div>
     </div>
   );
 }

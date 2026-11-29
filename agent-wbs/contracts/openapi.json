@@ -10712,6 +10712,8 @@
                           "keepSettings",
                           "runnerCleanupStatus",
                           "cleanupWaitReason",
+                          "cleanupAttempts",
+                          "cleanupFailure",
                           "finishedAt"
                         ],
                         "properties": {
@@ -10750,6 +10752,22 @@
                                   "external_write_blocked",
                                   "runner"
                                 ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cleanupAttempts": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "cleanupFailure": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 500
                               },
                               {
                                 "type": "null"
