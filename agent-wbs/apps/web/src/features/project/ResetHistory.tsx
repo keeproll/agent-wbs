@@ -17,6 +17,7 @@ type FailureKind = ResetItem['cleanupFailureKinds'][number];
  * 모르는 갈래는 일반 안내다. 원문은 개발자용으로 API 응답과 Runner 로그에만 남는다.
  */
 const FAILURE_COPY: Readonly<Record<FailureKind, string>> = {
+  external_write_blocked: 'PC가 바뀌었거나 외부 쓰기 권한이 막혀 원격 정리(PR 닫기·브랜치 삭제·되돌림)를 보류했습니다. 설정에서 외부 쓰기 권한 확인을 마치세요.',
   github_auth: 'GitHub 저장소 인증에 실패했습니다. 설정의 GitHub 연결과 저장소 접근 권한을 확인하세요.',
   network: '원격 저장소에 연결하지 못했습니다. 이 PC의 네트워크를 확인하세요.',
   wbs_contact: 'Runner가 Agent WBS에서 정리에 필요한 정보를 받지 못했습니다. Runner 로그를 확인하세요.',

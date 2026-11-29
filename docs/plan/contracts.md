@@ -739,6 +739,12 @@ POST /api/runner/jobs/:id/finish {fence,status,result?,error?}
   - 외부 쓰기 권한(§3.4-5)이 `blocked`이면, 서버는 `baseCommit`이 있는(원격 쓰기가 필요한) 정리 명령을 `GET /runner/commands`에 내주지 않는다. 명령은 원장에 그대로 남는다.
   - 권한이 `granted`로 돌아오면 그때 내준다.
   - 왜: 막힌 동안 Runner가 원격 정리(PR 닫기·브랜치 삭제·되돌림 push)를 하면 PC 변경의 격리가 깨진다.
+  - **쓰기마다 서버 관문**(재리뷰 2026-11-29 P1): 명령을 받을 때의 검사만으로는 그 뒤의 PC 변경(정리 전 host 보고)이 권한을 새 세대·blocked로 바꾼 것을 모른다.
+    - Runner는 PR 닫기·브랜치 삭제·되돌림 push 각각의 **전송 바로 앞**에서 `GET /api/runner/commands/:id/external-write?hostId&bootId`(`checkCleanupWrite`)를 부른다. `X-Project-Epoch`는 그 명령의 epoch다.
+    - 서버는 job 경로와 같은 assertExternal을 **명령 payload의 generation**으로 적용한다: 권한 granted·권한 host = 현재 host·세대 일치·GitHub 연결 차단 규칙. 요청 host·boot가 서버가 아는 현재 값이 아니거나 명령이 이미 done이면 409 `EXTERNAL_WRITE_BLOCKED`. 상태는 바꾸지 않는다.
+    - 막히면 쓰지 않고 정리 결과는 `failed`, 항목 `external:blocked`(화면 갈래 `external_write_blocked`).
+    - 대조·재승인(`grantExternalAfterReconcile`)은 남은 정리 명령을 새 세대로 다시 기록한다(DB 함수 `adopt_cleanup_generation`, 대조를 마친 granted 세대만). 그 뒤 같은 명령이 새 세대로 쓴다.
+    - 정리 전 host 보고는 GitHub 설정이 있으면 방식과 관계없이 한다(관문이 현재 host·boot를 요구한다).
 
 **명령 결과의 정리 증거(`holds[]`)**
 

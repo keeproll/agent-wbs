@@ -1376,6 +1376,12 @@
   "status": 204
  },
  {
+  "id": "checkCleanupWrite",
+  "params": { "id": "cmd-1" },
+  "query": { "hostId": "h1", "bootId": "b1" },
+  "status": 204
+ },
+ {
   "id": "getDesignApplyJob",
   "params": { "id": "00000000-0000-4000-8000-000000000001" },
   "query": { "fence": 1 },

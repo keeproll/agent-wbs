@@ -10768,6 +10768,7 @@
                             "type": "array",
                             "items": {
                               "enum": [
+                                "external_write_blocked",
                                 "github_auth",
                                 "network",
                                 "wbs_contact",
@@ -31155,6 +31156,109 @@
         "x-error-codes": {
           "401": [
             "RUNNER_UNAUTHORIZED"
+          ],
+          "429": [
+            "RATE_LIMITED"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
+    "/api/runner/commands/{id}/external-write": {
+      "get": {
+        "operationId": "checkCleanupWrite",
+        "summary": "초기화 정리의 외부 쓰기(PR 닫기·브랜치 삭제·되돌림 push) 직전 서버 관문. 허용이면 204, 아니면 409 EXTERNAL_WRITE_BLOCKED",
+        "tags": [
+          "runner"
+        ],
+        "security": [
+          {
+            "runnerToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "name": "hostId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          {
+            "name": "bootId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectEpoch"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "초기화 정리의 외부 쓰기(PR 닫기·브랜치 삭제·되돌림 push) 직전 서버 관문. 허용이면 204, 아니면 409 EXTERNAL_WRITE_BLOCKED"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "RUNNER_UNAUTHORIZED"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "NOT_FOUND"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "EXTERNAL_WRITE_BLOCKED"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "RATE_LIMITED"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "RUNNER_UNAUTHORIZED"
+          ],
+          "404": [
+            "NOT_FOUND"
+          ],
+          "409": [
+            "EXTERNAL_WRITE_BLOCKED"
           ],
           "429": [
             "RATE_LIMITED"

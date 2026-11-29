@@ -47,7 +47,7 @@ for (const op of runnerOps) {
       if (value.endsWith('failure')) throw new Error('Bearer hunter2');
       if (value.endsWith('rejection')) return reply.code(409).send({ error: '업무 처리 거부' });
     }
-    if (op.id === 'heartbeat' || op.id === 'reportCommandResult') return reply.code(204).send();
+    if (op.id === 'heartbeat' || op.id === 'reportCommandResult' || op.id === 'checkCleanupWrite') return reply.code(204).send();
     if (op.id === 'getCommands') return { currentEpoch: request.platform?.currentEpoch, commands: [] };
     return { count: effects };
   } });
@@ -95,7 +95,8 @@ describe('security contracts §8 Runner 전체 5종 표', () => {
       expect((await app.inject({ ...base, headers: runnerHeaders(undefined, '2') })).statusCode).toBe(409);
       const stale = await app.inject({ ...base, headers: runnerHeaders(undefined, '0') });
       if (!op.staleEpoch) expect(stale.json()).toMatchObject({ error: { code: 'EPOCH_MISMATCH', details: { currentEpoch: 1 } } });
-      else if (op.id === 'reportCommandResult') expect(stale.statusCode).toBe(409);
+      // 명령에 묶인 요청(결과 보고·정리 쓰기 관문)은 그 명령의 epoch만 받는다.
+      else if (op.id === 'reportCommandResult' || op.id === 'checkCleanupWrite') expect(stale.statusCode).toBe(409);
       else expect(stale.statusCode).toBeLessThan(300);
       if (op.id === 'heartbeat') expect(stale.headers['x-current-epoch']).toBe('1');
       if (op.id === 'getCommands') expect(stale.json()).toMatchObject({ currentEpoch: 1 });

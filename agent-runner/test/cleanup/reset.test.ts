@@ -42,14 +42,17 @@ async function repository() {
 }
 const withBase = (remote: string, base: string, extra: Record<string, unknown> = {}) =>
   noBase([], { repoUrl: remote, baseCommit: base, branches: [], prs: [], ...extra });
+/** 서버 관문 통과(관문 자체는 아래 「관문」 시험과 db 시나리오가 본다). */
+const pass = async () => undefined;
 const recorder = (repository = 'https://github.com/o/r') => {
   const calls: string[] = [];
   const remote: RemoteCleanup = {
     repository,
-    closePullRequests: (_t, prs) => { calls.push(`close:${prs.join(',')}`); return Promise.resolve(); },
-    deleteBranches: (_t, b) => { calls.push(`delete:${b.join(',')}`); return Promise.resolve(); },
+    // 실제 어댑터처럼 쓰기마다 관문을 먼저 부른다(관문이 던지면 기록하지 않는다).
+    closePullRequests: async (_t, prs, guard) => { if (prs.length) await guard(); calls.push(`close:${prs.join(',')}`); },
+    deleteBranches: async (_t, b, guard) => { if (b.length) await guard(); calls.push(`delete:${b.join(',')}`); },
     targetsMatch: () => { calls.push('targets'); return Promise.resolve(true); },
-    pushReset: () => { calls.push('push'); return Promise.resolve(); },
+    pushReset: async (_t, _r, _c, _p, guard) => { await guard(); calls.push('push'); },
   };
   return { calls, remote };
 };
@@ -68,7 +71,7 @@ test('P1-1: 실제 reset_project payload(기준 있음)를 받아 PR 닫기·브
   const { remote, base } = await repository();
   const payload = { ...structuredClone(fixture.withBase.payload), repoUrl: remote, baseCommit: base };
   const r = recorder(remote);
-  const result = await createResetCleanup({ home, identity: () => ({ hostId: 'host-a', bootId: 'other-boot' }), remote: r.remote })(command(payload));
+  const result = await createResetCleanup({ home, identity: () => ({ hostId: 'host-a', bootId: 'other-boot' }), remote: r.remote, writeGuard: () => pass })(command(payload));
   expect(result.status).toBe('done');
   expect(r.calls).toEqual(['close:7', 'delete:agent/T1-h1,agent/T2-h1']);
 });
@@ -112,7 +115,7 @@ test('P1-2: 원격 정리는 PR 닫기 → 브랜치 삭제 → 되돌림 push �
   const { source, remote, base } = await repository();
   await writeFile(join(source, 'src/a'), 'changed'); git(source, 'add', '.'); git(source, 'commit', '-m', 'changed'); git(source, 'push', remote, 'main');
   const r = recorder(remote);
-  const result = await createResetCleanup({ home, identity, remote: r.remote })(command(withBase(remote, base, { branches: ['agent/T1'], prs: [3] })));
+  const result = await createResetCleanup({ home, identity, remote: r.remote, writeGuard: () => pass })(command(withBase(remote, base, { branches: ['agent/T1'], prs: [3] })));
   expect(result.status).toBe('done');
   expect(r.calls).toEqual(['close:3', 'delete:agent/T1', 'push']);
 });
@@ -120,7 +123,7 @@ test('P1-2: 원격 정리는 PR 닫기 → 브랜치 삭제 → 되돌림 push �
 test('이중 방어 1단계: 명령 저장소가 설정 저장소와 다르면 원격 호출 없이 failed', async () => {
   const r = recorder('https://github.com/o/current');
   const foreign = withBase('https://github.com/foreign/previous', 'a'.repeat(40), { branches: ['agent/T1'], prs: [1] });
-  const result = await createResetCleanup({ home, identity, remote: r.remote })(command(foreign));
+  const result = await createResetCleanup({ home, identity, remote: r.remote, writeGuard: () => pass })(command(foreign));
   expect(result).toMatchObject({ status: 'failed', items: expect.arrayContaining([expect.objectContaining({ name: 'github:repo', ok: false })]) as unknown });
   expect(r.calls).toEqual([]);
 });
@@ -134,7 +137,7 @@ test('P1-2: 원격 작업이 필요한데 GitHub 연결이 없으면 failed', as
 test('로컬 저장소가 없으면 원격 main의 초기화 대상을 기준과 대조한다(같으면 done, 다르면 failed)', async () => {
   const payload = withBase('https://github.com/o/none', 'a'.repeat(40));
   const r = recorder('https://github.com/O/none.git');
-  expect((await createResetCleanup({ home, identity, remote: r.remote })(command(payload))).status).toBe('done');
+  expect((await createResetCleanup({ home, identity, remote: r.remote, writeGuard: () => pass })(command(payload))).status).toBe('done');
   expect(r.calls).toEqual(['close:', 'delete:', 'targets']);
   const mismatch = { ...r.remote, targetsMatch: () => Promise.resolve(false) };
   expect((await createResetCleanup({ home, identity, remote: mismatch })(command(payload))).status).toBe('failed');
@@ -148,7 +151,7 @@ test('로컬 저장소의 등록 원격이 명령의 저장소와 다르면 중�
   const record = JSON.parse(await readFile(statePath, 'utf8')) as { source: string };
   await writeFile(statePath, JSON.stringify({ ...record, source: `${remote}-other` }));
   const r = recorder(remote);
-  const result = await createResetCleanup({ home, identity, remote: r.remote })(command(withBase(remote, base)));
+  const result = await createResetCleanup({ home, identity, remote: r.remote, writeGuard: () => pass })(command(withBase(remote, base)));
   expect(result).toMatchObject({ status: 'failed', items: expect.arrayContaining([expect.objectContaining({ name: 'git:open', ok: false })]) as unknown });
   expect(r.calls).toEqual([]);
 });
@@ -224,4 +227,31 @@ test('processGroupEmpty: 살아 있는 그룹은 비지 않았고, 끝난 그룹
     await once(child, 'exit');
   }
   expect(processGroupEmpty(pgid)).toBe(true);
+});
+
+// 재리뷰 P1: 정리의 원격 쓰기는 관문(서버 checkCleanupWrite)이 막으면 하나도 하지 않고, 구조화된 이유로 실패한다.
+test('관문이 외부 쓰기 차단(EXTERNAL_WRITE_BLOCKED)을 주면 PR·브랜치·push 모두 하지 않고 external:blocked로 failed', async () => {
+  const { source, remote, base } = await repository();
+  await writeFile(join(source, 'src/a'), 'changed'); git(source, 'add', '.'); git(source, 'commit', '-m', 'changed'); git(source, 'push', remote, 'main');
+  const r = recorder(remote);
+  const { ApiError } = await import('../../src/api/client.ts');
+  const guarded: string[] = [];
+  const writeGuard = (c: { id: string }) => async () => {
+    guarded.push(c.id);
+    throw new ApiError('checkCleanupWrite', 409, { code: 'EXTERNAL_WRITE_BLOCKED', message: '차단', action: '정리', fix: '권한 확인', errors: [], details: { generation: 2 }, requestId: 't' }, null);
+  };
+  const result = await createResetCleanup({ home, identity, remote: r.remote, writeGuard })(command(withBase(remote, base, { branches: ['agent/T1'], prs: [3], generation: 1 })));
+  expect(result).toMatchObject({ status: 'failed', items: expect.arrayContaining([expect.objectContaining({ name: 'external:blocked', ok: false, detail: expect.stringContaining('현재 세대 2, 명령 세대 1') })]) as unknown });
+  expect(r.calls).toEqual([]);
+  expect(guarded).toEqual(['c1']);
+});
+
+test('관문이 연결되지 않으면 원격 쓰기 없이 failed(읽기만 하는 대조는 그대로)', async () => {
+  const r = recorder('https://github.com/o/r');
+  const result = await createResetCleanup({ home, identity, remote: r.remote })(command(withBase('https://github.com/o/r', 'a'.repeat(40), { prs: [3] })));
+  expect(result).toMatchObject({ status: 'failed', items: expect.arrayContaining([expect.objectContaining({ name: 'github', ok: false })]) as unknown });
+  expect(r.calls).toEqual([]);
+  const read = recorder('https://github.com/o/r');
+  expect((await createResetCleanup({ home, identity, remote: read.remote })(command(withBase('https://github.com/o/r', 'a'.repeat(40))))).status).toBe('done');
+  expect(read.calls).toEqual(['close:', 'delete:', 'targets']);
 });

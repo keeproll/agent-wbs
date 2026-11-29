@@ -172,7 +172,7 @@ export function installSecurity(app: FastifyInstance, pool: Pool, options: Secur
       assert(state);
       context.currentEpoch = state.epoch;
     } else await client.query('select public.lock_epoch($1)', [context.epoch]);
-    if (operation?.id === 'reportCommandResult') {
+    if (operation?.id === 'reportCommandResult' || operation?.id === 'checkCleanupWrite') {
       const command = (await client.query<{ epoch: number }>('select epoch from runner_commands where id::text=$1', [(request.params as { id: string }).id])).rows[0];
       if (!command) throw new PlatformError('NOT_FOUND', { resource: 'runner_command' });
       if (command.epoch !== context.epoch) throw new PlatformError('EPOCH_MISMATCH', { currentEpoch: context.currentEpoch });

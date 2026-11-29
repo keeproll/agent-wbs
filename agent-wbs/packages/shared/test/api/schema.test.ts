@@ -74,12 +74,13 @@ test('Runner fixture가 모든 Runner·Planning API를 덮고 스키마를 통�
   }
 });
 
-test('Runner 규칙: epoch는 전부, 이전 epoch 허용은 3개, 멱등 키는 heartbeat만 예외', () => {
+test('Runner 규칙: epoch는 전부, 이전 epoch 허용은 4개, 멱등 키는 heartbeat만 예외', () => {
   const runner = OPERATIONS.filter((item) => item.principal === 'runner');
   expect(runner.every(usesEpoch)).toBe(true);
   expect(OPERATIONS.filter(usesEpoch)).toEqual(runner);
   expect(runner.filter((item) => item.staleEpoch).map((item) => item.id).sort()).toEqual([
-    'getCommands', 'heartbeat', 'reportCommandResult',
+    // checkCleanupWrite: 정리 명령의 쓰기 관문. 명령 결과와 같이 그 명령의 epoch로 부른다(재리뷰 2026-11-29 P1).
+    'checkCleanupWrite', 'getCommands', 'heartbeat', 'reportCommandResult',
   ]);
   for (const item of runner) {
     expect(item.errors, item.id).toContain('RUNNER_UNAUTHORIZED');

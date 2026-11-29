@@ -187,6 +187,8 @@ test('M4 결합: 연결부터 CLI 유휴 적용까지 한 시나리오', { timeo
           return;
         case 'POST /api/runner/github/status': res.writeHead(204).end(); return;
         default: {
+          // 정리의 원격 쓰기마다 부르는 서버 관문(재리뷰 P1). 이 가짜 서버는 늘 허용한다.
+          if (/^GET \/api\/runner\/commands\/cmd-\d\/external-write$/.test(route)) { res.writeHead(204).end(); return; }
           const done = /^POST \/api\/runner\/commands\/(cmd-\d)\/result$/.exec(route);
           if (done?.[1]) { resulted.add(done[1]); res.writeHead(204).end(); return; }
           json(res, { error: { code: 'NOT_FOUND', message: route } }, 404);
@@ -286,6 +288,9 @@ test('M4 결합: 연결부터 CLI 유휴 적용까지 한 시나리오', { timeo
   expect(model.branches.has('agent/T1-h1')).toBe(false);
   const order = github.requests.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.path}`);
   expect(order).toEqual([`PATCH /repos/o/r/pulls/${String(recordedPr)}`, 'DELETE /repos/o/r/git/refs/heads/agent/T1-h1']);
+  // 쓰기 두 개 각각 바로 앞에서 cmd-2의 서버 관문을 지났다(현재 host·boot로).
+  const gates = received.filter((r) => r.path.endsWith('/external-write'));
+  expect(gates.map((r) => r.path)).toEqual(['/api/runner/commands/cmd-2/external-write', '/api/runner/commands/cmd-2/external-write']);
   // 다른 저장소 명령은 원격 쓰기 없이 failed. 위 쓰기 두 개는 모두 cmd-2의 것이다.
   const foreign = received.find((r) => r.path === '/api/runner/commands/cmd-3/result');
   expect(foreign?.body).toMatchObject({ status: 'failed', items: expect.arrayContaining([expect.objectContaining({ name: 'github:repo', ok: false })]) as unknown });

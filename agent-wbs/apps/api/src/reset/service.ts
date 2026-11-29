@@ -2,6 +2,9 @@ import { COMMAND_PAYLOAD_SQL, type PoolClient } from '@awbs/db';
 import { ProjectError } from '../project/errors.ts';
 import { iso } from '../project/db.ts';
 import { redactText } from '../platform/redact.ts';
+import { PlatformError } from '../platform/errors.ts';
+import { RunnerRepository } from '../runner/repository.ts';
+import { assertExternal } from '../runner/service.ts';
 
 export async function previewReset(db: PoolClient) {
   const p = (await db.query<{ name: string; repo_url: string; repo_owner: string; repo_name: string; base_commit: string | null }>('select * from projects')).rows[0];
@@ -49,11 +52,12 @@ export async function resetProject(db: PoolClient, input: { epoch: number; confi
 }
 
 /** 정리 실패 이유의 갈래. 화면은 이 값만 문구 표로 바꾼다(서버 자유 글·내부 코드는 화면에 쓰지 않는다, item 23). */
-export const CLEANUP_FAILURE_KINDS = ['github_auth', 'network', 'wbs_contact', 'process_running', 'repository_mismatch', 'github_setup', 'revert_push', 'local_files', 'invalid_command', 'unknown'] as const;
+export const CLEANUP_FAILURE_KINDS = ['external_write_blocked', 'github_auth', 'network', 'wbs_contact', 'process_running', 'repository_mismatch', 'github_setup', 'revert_push', 'local_files', 'invalid_command', 'unknown'] as const;
 export type CleanupFailureKind = typeof CLEANUP_FAILURE_KINDS[number];
 
 /** Runner 정리 결과 항목 이름(구조화 값) → 실패 갈래. 이름만 본다. detail 원문은 분류에 쓰지 않는다. */
 export function cleanupFailureKind(name: string): CleanupFailureKind {
+  if (name === 'external:blocked') return 'external_write_blocked';
   if (name === 'git:auth') return 'github_auth';
   if (name === 'git:network') return 'network';
   if (name === 'wbs:api') return 'wbs_contact';
@@ -97,6 +101,27 @@ export async function getCommands(db: PoolClient, epoch: number) {
   const commands = (await db.query(`select id,kind,epoch,${COMMAND_PAYLOAD_SQL} as payload from runner_commands where status<>'done'
     and (not (payload ? 'baseCommit') or not exists(select from external_write_authority where state='blocked')) order by created_at,id`)).rows;
   return { currentEpoch: epoch, commands };
+}
+
+/**
+ * 초기화 정리의 외부 쓰기 관문(contracts §3.2). 쓰기마다 바로 앞에서 Runner가 부른다.
+ * 명령의 generation(초기화 때 기록된 외부 쓰기 권한 세대)과 **지금** 권한을 job 경로와 같은 assertExternal로 대조한다.
+ * 세대가 바뀌었거나(PC 변경 등) blocked이거나, 요청 Runner가 서버가 아는 현재 host·boot가 아니면 409 EXTERNAL_WRITE_BLOCKED.
+ */
+export async function checkCleanupWrite(db: PoolClient, id: string, query: { hostId: string; bootId: string }) {
+  const repo = new RunnerRepository(db);
+  await repo.lock();
+  const command = (await db.query<{ status: string; kind: string; generation: unknown }>("select status,kind,payload->'generation' generation from runner_commands where id::text=$1", [id])).rows[0];
+  if (!command || command.kind !== 'reset-cleanup') throw new PlatformError('NOT_FOUND', { resource: 'runner_command' });
+  const authority = await repo.authority();
+  const blocked = () => new PlatformError('EXTERNAL_WRITE_BLOCKED', { generation: authority?.generation });
+  // 이미 끝난 명령으로는 더 쓰지 않는다.
+  if (command.status === 'done') throw blocked();
+  const host = await repo.host();
+  if (!host || host.host_id !== query.hostId || host.boot_id !== query.bootId) throw blocked();
+  const generation = typeof command.generation === 'number' && Number.isSafeInteger(command.generation) ? command.generation : null;
+  if (generation === null) throw blocked();
+  await assertExternal(repo, { generation });
 }
 
 export interface CommandResult {

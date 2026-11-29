@@ -324,4 +324,7 @@ export async function grantExternalAfterReconcile(client: PoolClient, generation
   const revoked = proof.credentialRevoked && proof.oldCredentialStatus === 401 && proof.newCredentialRegistered;
   if (!authority || authority.generation !== generation || !(stopped || revoked) || !proof.mainChecked || !proof.prsChecked || !proof.branchesChecked || !proof.statusesChecked) throw new PlatformError('EXTERNAL_WRITE_BLOCKED');
   await repo.grantAuthority(generation);
+  // 대조를 마친 새 세대로 남은 초기화 정리 명령을 다시 기록한다. 기록하지 않으면 정리 쓰기 관문이 옛 세대 명령을 계속 막는다(재리뷰 P1).
+  await client.query('select public.adopt_cleanup_generation($1)', [generation]);
+
 }

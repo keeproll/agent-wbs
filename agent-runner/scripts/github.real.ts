@@ -321,8 +321,10 @@ try {
 } finally {
   // contracts §6: 기록한 PR 닫기 → 기록한 Agent 브랜치 삭제 → 일반 되돌림 push.
   try {
-    await cleanup.closePullRequests(https, prs);
-    await cleanup.deleteBranches(https, branches);
+    // 실제 시험 저장소 전용 스크립트: Agent WBS 서버가 없어 서버 관문 대신 빈 관문을 명시한다(제품 경로는 checkCleanupWrite).
+    const noServerGate = async () => undefined;
+    await cleanup.closePullRequests(https, prs, noServerGate);
+    await cleanup.deleteBranches(https, branches, noServerGate);
     await record('remoteCleanup', { prs, branches, closedAndDeleted: true });
     if (baseline && lastMain && resetNeeded) {
       assert.equal(await client.mainSha(), lastMain, '예상하지 못한 main 변경은 되돌리지 않습니다.');
@@ -341,7 +343,7 @@ try {
       const managed = await GitRepository.clone(join(work, 'runner'), 'sandbox', https);
       assert.equal((await git(['-C', managed.path, 'fetch', '--', https, reset.sha])).code, 0);
       await createGithubRemoteCleanup({ client, systemDeployKey: { id: keyId, socket: agent.SSH_AUTH_SOCK,
-        knownHosts: join(work, 'known_hosts') } }).pushReset(https, managed, reset.sha, lastMain);
+        knownHosts: join(work, 'known_hosts') } }).pushReset(https, managed, reset.sha, lastMain, noServerGate);
       await record('systemResetPush', { sha: reset.sha, parent: lastMain, baseline: fixtureRoot, tree: tree.sha, code: 0,
         adapter: 'createGithubRemoteCleanup.pushReset -> GitRepository.pushSystemCommit' });
       assert.equal(await client.mainSha(), reset.sha);
