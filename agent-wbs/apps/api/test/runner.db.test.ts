@@ -13,6 +13,7 @@ import { grantExternalAfterReconcile, handover, retryFailedAttempt } from '../sr
 import { installRunner } from '../src/runner/routes.ts';
 import { required, RunnerRepository } from '../src/runner/repository.ts';
 import { attemptFor } from './m208-fixture.ts';
+import { gradesCommand } from '../src/platform/grades-cli.ts';
 
 // 이 파일은 상한 없는 등급 정책(G§7.3 xhigh·max 상향·재개)을 본다. 최대 Effort 상한(B-5, 기본 high)은 fix-s.db.test.ts가 따로 본다.
 const savedEffortCap = process.env.AWBS_AGENT_MAX_EFFORT;
@@ -78,10 +79,11 @@ describe('runner 실제 PostgreSQL 검증', () => {
   });
   beforeEach(async () => {
     await owner.query('update app_settings set workflow=null where singleton');
+    await owner.query('update concurrency_settings set subagent_budget=\'{"dev":0,"qa":0}\' where singleton');
     await owner.query("insert into github_settings(mode,status,scopes) values('gh','ok',$1) on conflict(singleton) do nothing", [{ contents: 'verified', pulls: 'verified', statuses: 'verified', metadata: 'verified' }]);
     // 초기화 서비스 대신 전용 DB의 시험 자료만 비운다. 불변 기록 트리거도 이 시험 연결에서만 우회한다.
     await owner.query("set session_replication_role=replica");
-    await owner.query("truncate projects, runner_jobs, execution_holds, task_attempts, task_specs, task_grades, tasks, wbs_nodes, task_history, runner_job_events, runner_sessions, runner_hosts, runner_concurrency_log, runner_readiness, agent_usage, agent_models, idempotency_keys, external_write_authority cascade");
+    await owner.query("truncate projects, runner_jobs, execution_holds, task_attempts, task_specs, task_grades, tasks, wbs_nodes, task_history, runner_job_events, runner_sessions, runner_hosts, runner_concurrency_log, runner_readiness, agent_usage, agent_models, cli_observation_grades, idempotency_keys, external_write_authority cascade");
     await owner.query("set session_replication_role=origin");
     await owner.query("update system_state set cleanup_status='none' where id=1");
     project = ((await owner.query("insert into projects(name,repo_url,repo_owner,repo_name,lead_instruction,phase) values('시험','https://github.com/test/runner','test','runner','','active') returning id")).rows[0] as { id: string }).id;
@@ -874,6 +876,25 @@ describe('runner 실제 PostgreSQL 검증', () => {
     const s=await start(c.json().job);
     expect(s.statusCode,s.body).toBe(200);
     expect((await owner.query('select model_id,effort from task_attempts where id=$1',[s.json().attemptId])).rows[0]).toEqual({ model_id:'gpt-6.2-astra',effort:'max' });
+  });
+
+  test.each(['verified', 'partial', 'version', 'model', 'options', 'runner-conservative'] as const)('보고 → grades set --current → %s 보유 계산 → 다음 claim', async variant => {
+    const { job } = await claimed();
+    const started = await start(job), attemptId = started.json().attemptId;
+    await owner.query("insert into concurrency_settings(singleton,mode,subagent_budget) values(true,'auto','{\"dev\":2,\"qa\":2}') on conflict(singleton) do update set subagent_budget=excluded.subagent_budget");
+    const cli = { agent: 'Codex', version: '0.172.0', model: 'gpt-6.1-sol', options: 'exec --json -c features.multi_agent=false' };
+    expect((await post('readiness', { at: now(), items: [], cli: [cli] })).statusCode).toBe(204);
+    await gradesCommand(pool, ['set', '--current', 'Codex', '--grade', variant === 'partial' ? 'partial' : 'verified'], () => undefined);
+    if (['version', 'model', 'options'].includes(variant)) {
+      expect((await post('readiness', { at: now(), items: [], cli: [{ ...cli, [variant]: 'different' }] })).statusCode).toBe(204);
+    }
+    const report = { at: now(), limit: 4, running: { Claude: 0, Codex: 1 }, subagents: 0, heavyJobs: 0, resources: { cpuPct: 10, memFreeGB: 20, swapGB: 0 }, sessions: [{ attemptId, observed: 0, reserved: variant === 'runner-conservative' ? 3 : 1, state: 'ok' }] };
+    expect((await post('concurrency', report)).statusCode).toBe(200);
+    expect(await hold(job.id)).toMatchObject({ slots: variant === 'verified' ? 1 : 3 });
+    // 새 실행의 사전 예약은 여전히 1+예산이다. 기존 보유가 줄어든 verified만 현재 한도 4 안에 들어온다.
+    const next = await task(); expect((await request(next.key)).statusCode).toBe(variant === 'verified' ? 202 : 409);
+    const claimedNext = await post('jobs/claim', { kinds: ['attempt'], capacity: 4 });
+    expect(claimedNext.statusCode).toBe(variant === 'verified' ? 200 : 204);
   });
 
   test('관측 미확인은 보유량을 줄이지 않고 새 시작을 막으며 정책과 상태는 계약 필드를 반환한다', async () => {

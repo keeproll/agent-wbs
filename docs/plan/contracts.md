@@ -488,6 +488,8 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - concurrency는 세션별 `{attemptId,observed,reserved,state}`★ 포함.
   - host에 `bootId`★(해제 증거 대조).
   - readiness에 `cli[{agent,version,model,options}]`★ — 관측 등급은 서버가 조합으로 판정.
+    - Runner는 실행 직전 실제 CLI 버전(무료 `--version`)·선택된 모델·`sessionOptions`를 보고한다. 새 실행/재개와 Planning 읽기 전용 옵션은 별도 조합이다. Effort·지시문·세션 ID·인증 정보는 옵션 문자열에 넣지 않는다.
+    - 같은 조합은 재보고하지 않는다. 변경·Runner 재시작·epoch 변경 때 다시 보고하고, 보고 실패는 성공으로 캐시하지 않는다. 모델 등록을 먼저 보고해 첫 준비 점검의 조합도 저장할 수 있게 한다.
   - models는 `models[{id,label,efforts}]`로 **모델별** CLI 값(낮은 순, 미확인 null)을 보고하고 P의 Agent 단위 `efforts`는 쓰지 않음(owner Q-06)
   - models 보고에는 **`rank`를 싣지 않는다**. 보내면 400 VALIDATION_FAILED다(owner 2026-11-26 아이템 8).
     - 모델 순서는 서버가 가진 설정값(`rankOrder`, §2.1)이다. Runner는 무엇이 있는지만 알린다.
@@ -660,6 +662,8 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - `cliGrades[{agent,version,model,options,grade}]`: 서버에 등록된 CLI 조합별 관측 등급이다. `grade`는 `verified`·`partial`·`unverified`다.
     - Runner 준비 점검 `obs`는 실행할 조합(CLI·버전·모델·옵션)이 여기에 `verified`로 있는지 대조한다(G§6.7-8).
     - 없거나 다르면 `obs`는 warn이다. 실행은 계속하고 보수 계산(1 + 하위 Agent 예산)을 쓴다. 구버전으로 내리라고 안내하지 않는다(Q-12).
+    - Execution도 실제 네 키가 모두 `verified`와 일치하는지 대조한다. 정상 관측은 `1 + 관측 수`, 미검증·일부 관측·버전 확인 불가는 기존 보수 계산이다. 최초 claim/실행 준비 예약은 관측 전이므로 `1 + 예산`을 유지한다. 줄어든 실행 중 보유는 다음 claim의 여유에 반영된다.
+    - 서버 동시 실행 대조는 Runner가 보고한 보유보다 작게 줄이지 않는다. Agent별 최신 보고가 다른 동시 실행의 조합일 수 있으므로 모델을 바꿔 끼워 검증 등급을 인정하지 않는다.
     - 왜: 「검증된 버전인가」를 Runner가 확인하려면 서버가 가진 등록 목록을 알아야 한다. 판정 근거는 서버에 있으므로 서버가 내려 준다.
   - ★ `closedBranches?[]`(collect-prepare, 2026-11-28): 끝난 Task(`done`·`cancelled`)의 브랜치 중 그 Task에 열린 실행 보유가 없는 것이다. 최근 것부터 최대 500개.
     - 브랜치는 시도 기록과, 시도가 생기기 전에 Runner가 받은 attempt job 둘 다에서 모은다(취소는 시작 전 Task만 되는데, 작업 폴더는 start 전에 준비되기 때문이다).

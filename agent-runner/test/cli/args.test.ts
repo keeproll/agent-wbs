@@ -116,4 +116,14 @@ describe('sessionOptions — 관측 등급 조합의 「옵션」(readiness cli[
       expect(l.args.join(' ')).toContain(sessionOptions(agent, TEST_ISOLATION, 'new'));
     }
   });
+
+  test('Planning 읽기 전용·재개는 각각 별도 조합이며 차단 옵션을 유지한다', () => {
+    for (const agent of ['Codex', 'Claude'] as const) for (const readOnly of [false, true]) for (const kind of ['new', 'resume'] as const) {
+      const launch = buildLaunch(agent, '/bin/x', { ...spec, readOnly, ...(kind === 'resume' && { resume: 'session-1' }) }, opts);
+      expect(launch.args.join(' ')).toContain(sessionOptions(agent, TEST_ISOLATION, kind, readOnly).replace(/ --resume$/, ''));
+      expect(launch.args.includes(agent === 'Claude' ? '--resume' : 'resume')).toBe(kind === 'resume');
+      expect(sessionOptions(agent, TEST_ISOLATION, kind, readOnly)).toContain(agent === 'Codex' ? 'features.multi_agent=false' : '--disallowedTools Agent,Task');
+      if (readOnly) expect(sessionOptions(agent, TEST_ISOLATION, kind, true)).not.toBe(sessionOptions(agent, TEST_ISOLATION, kind));
+    }
+  });
 });

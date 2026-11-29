@@ -1,9 +1,12 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { RunnerApp } from '../../src/app.ts';
+import { sessionOptions } from '../../src/cli/args.ts';
+import { nodeHostSources } from '../../src/resources/host.ts';
 import { ApiError, ApiTransportError, createApiClient } from '../../src/api/client.ts';
 import { Outbox } from '../../src/api/outbox.ts';
 import { Secret } from '../../src/security/secret.ts';
@@ -19,6 +22,7 @@ import type { ExecutionOptions } from '../../src/exec/session.ts';
 const roots: string[] = [];
 const states: State[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(states.splice(0).map(s => s.close()));
   await Promise.all(roots.splice(0).map(p => rm(p, { recursive: true, force: true })));
 });
@@ -81,8 +85,65 @@ async function setup({ installBad = false, installGood = false, isolation = true
   const options: ExecutionOptions = { home, identity: { hostId: 'host', bootId: 'boot' }, api, outbox, epoch: () => state.snapshot.epoch, ready: () => true, env: { PATH: process.env.PATH }, binaries: { Codex: fake.path, Claude: cliAgent === 'Claude' ? fake.path : '/never-claude' }, prepare: async () => { await prepare?.(); return { cwd: home, headSha: 'a'.repeat(40) }; }, budget: () => 2, sessions, heavy, canStart: (agent, slots, local) => reporter.canStart(agent, slots, local), ...(isolation ? { isolation: { name: 'fake', flags: () => [], wrap: l => l } } : {}) };
   const exec = new Execution(options);
   if (recovered) await exec.recover();
-  return { home, exec, requests, fake, sessions, outbox, heavy, options, remote };
+  return { home, exec, requests, fake, sessions, outbox, heavy, options, remote, state, api };
 }
+
+test.each(['verified', 'partial', 'unverified', 'missing', 'agent', 'version', 'model', 'options', 'unknown'] as const)('운영 앱 조립: 실제 조합 보고·%s 등급 대조·슬롯 계산(verified 주입 없음)', async mismatch => {
+  const t = await setup();
+  const directory = join(t.home, 'cli/codex/current/bin');
+  await mkdir(directory, { recursive: true }); await symlink(t.fake.path, join(directory, 'codex'));
+  const isolation = { name: 'fake', flags: () => [], wrap: <T>(l: T) => l };
+  let version = mismatch === 'unknown' ? 'unknown' : '0.172.0';
+  const app = new RunnerApp({ home: t.home, state: t.state, api: t.api, version: 'test', env: { PATH: process.env.PATH, API_KEY: 'never-report-secret' },
+    warn: () => undefined, hostSources: nodeHostSources(), agentCallLimit: 30, cliRun: async () => ({ code: 0, stdout: version, stderr: '' }),
+    cliRegistry: { latest: async () => '0.172.0', install: async () => undefined, probe: async () => undefined },
+    execution: { prepare: t.options.prepare, isolation } });
+  vi.spyOn(app, 'identity', 'get').mockReturnValue({ hostId: 'host', bootId: 'boot' });
+  vi.spyOn(app.runner, 'ready', 'get').mockReturnValue(true);
+  vi.spyOn(app.updater, 'applyPending').mockResolvedValue(undefined);
+  const options = sessionOptions('Codex', isolation, 'new');
+  app.runner.policy = { caps: { total: 6, Claude: 6, Codex: 6, heavy: 1, memReserveGB: 4 }, subagentBudget: { dev: 2, qa: 2 }, heartbeatSeconds: 60, inputCheckMinutes: 5,
+    inputRecheck: 0, githubMode: 'gh', ci: { nightAt: '02:00', retry: 1, deployUrl: null, quarantined: [] }, claudeModels: [],
+    cliGrades: mismatch === 'missing' ? [] : [{ agent: mismatch === 'agent' ? 'Claude' : 'Codex', version: mismatch === 'version' ? '0.167.0' : version, model: mismatch === 'model' ? 'other' : 'gpt-6.2-sol', options: mismatch === 'options' ? 'different' : options, grade: mismatch === 'partial' || mismatch === 'unverified' ? mismatch : 'verified' }] };
+  await app.reporter.reportHost({ hostId: 'host', bootId: 'boot', cpu: 'fake', cores: 4, memGB: 16, swapGB: 0, diskFreeGB: 100, os: 'fake' });
+  await app.execution.recover();
+  const result = await app.execution.run(job);
+  expect(result.reserved).toBe(mismatch === 'verified' ? 1 : 3);
+  const reports = () => t.requests.filter(r => r.path.endsWith('/readiness') && r.body.cli);
+  expect(reports()).toHaveLength(1);
+  expect(reports()[0]?.body.cli).toEqual([{ agent: 'Codex', version, model: 'gpt-6.2-sol', options }]);
+  expect(JSON.stringify(reports())).not.toContain('never-report-secret');
+  expect(t.requests.findIndex(r => r.path.endsWith('/readiness'))).toBeLessThan(t.requests.findIndex(r => r.path.endsWith('/start')));
+  await app.execution.run(job);
+  expect(reports()).toHaveLength(1);
+  if (mismatch === 'verified') {
+    app.runner.policy.cliGrades = [];
+    expect((await app.execution.run(job)).reserved).toBe(3);
+    expect(reports()).toHaveLength(1);
+    version = '0.173.0';
+    expect((await app.execution.run(job)).reserved).toBe(3);
+    expect(reports()).toHaveLength(2);
+    expect((await app.execution.run(job, { resume: true })).reserved).toBe(3);
+    expect(reports().at(-1)?.body.cli).toEqual([{ agent: 'Codex', version, model: 'gpt-6.2-sol', options: sessionOptions('Codex', isolation, 'resume') }]);
+  }
+});
+
+test('실행 조합 보고 실패는 시도 생성·CLI 호출 전에 멈춘다', async () => {
+  const t = await setup();
+  t.options.verified = async () => { throw new Error('report failed'); };
+  await expect(t.exec.run(job)).rejects.toThrow('report failed');
+  expect(t.requests.some(r => r.path.endsWith('/start'))).toBe(false);
+  expect(t.fake.calls()).toEqual([]);
+});
+
+test('버전 대조부터 실행 종료까지 업데이트를 막고 gate 반환 뒤 대기 업데이트를 적용한다', async () => {
+  const t = await setup();
+  let held = false, applied = false;
+  t.options.updater = { tryClaim: () => { held = true; return () => { held = false; }; }, applyPending: async () => { expect(held).toBe(false); applied = true; } };
+  t.options.verified = async () => { expect(held).toBe(true); return true; };
+  expect((await t.exec.run(job)).reserved).toBe(1);
+  expect(applied).toBe(true);
+});
 
 test('기본 격리 거부는 start와 실제 CLI 실행 전에 멈춘다', async () => {
   const t = await setup({ isolation: false });

@@ -56,7 +56,8 @@ export interface ExecutionOptions {
    * 없으면 같은 계정 배치의 직접 접근(`localAgentFiles`). 왜: Runner 계정은 Agent가 쓸 수 있는 폴더에 쓰지 않는다.
    */
   agentFiles?: AgentFiles;
-  verified?: (agent: Agent, model: string, options: string) => boolean;
+  /** 앱은 실행 직전 조합을 보고하고, 실제 버전까지 정책의 verified 네 키와 대조한다. */
+  verified?: (agent: Agent, model: string, options: string) => boolean | Promise<boolean>;
   updater?: { tryClaim(): (() => void) | null; applyPending(): Promise<unknown> };
   /**
    * claim 응답 뒤 자원 확인이 실패하면 이 시간(ms)까지 같은 임대로 기다리며 다시 확인한다. 기본 20초.
@@ -215,7 +216,7 @@ export class Execution {
   async agent(job: LaunchJob, agent: Agent, spec: RunSpec, signal?: AbortSignal) {
     const isolation = await this.#currentIsolation();
     const launch = buildLaunch(agent, this.#d.binaries[agent], spec, { env: this.#d.env, isolation });
-    const task = this.#command(job, agent, launch, signal, false, true, spec);
+    const task = this.#command(job, agent, launch, signal, false, true, { ...spec, options: sessionOptions(agent, isolation, spec.resume ? 'resume' : 'new', spec.readOnly) });
     this.#tasks.add(task);
     try { return await task; } finally { this.#tasks.delete(task); }
   }
@@ -240,7 +241,7 @@ export class Execution {
     const agent = job.payload.agent;
     const isolation = await this.#currentIsolation();
     const launch = buildLaunch(agent, this.#d.binaries[agent], { ...output.grade, cwd: output.cwd, prompt, resume: output.sessionId }, { env: this.#d.env, isolation });
-    const result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, output.grade, output.attemptId);
+    const result = await this.#command({ id: job.id, fence: job.fence, epoch }, agent, launch, signal, true, true, { ...output.grade, options: sessionOptions(agent, isolation, 'resume') }, output.attemptId);
     const decoder = new JsonlDecoder(), parse = createParser(agent);
     let ok = false, text = '', resultText: string | undefined;
     for (const record of [...decoder.push(Buffer.from(result.stdout)), ...decoder.end()]) for (const event of parse(record)) {
@@ -250,7 +251,7 @@ export class Execution {
     return { ok: ok && result.code === 0, code: result.code, text: resultText ?? text };
   }
 
-  async #command(job: LaunchJob, agent: Agent, launch: Launch, signal?: AbortSignal, heavyHeld = false, prewrapped = false, paid?: Pick<RunSpec, 'model' | 'effort'>, transcriptId?: string) {
+  async #command(job: LaunchJob, agent: Agent, launch: Launch, signal?: AbortSignal, heavyHeld = false, prewrapped = false, paid?: Pick<RunSpec, 'model' | 'effort'> & { options: string }, transcriptId?: string) {
     const d = this.#d;
     if (!this.#isolation) throw new IsolationUndecidedError();
     if (!this.#recovered || !d.ready()) throw new Error('Runner 정리가 끝나기 전에는 명령을 실행하지 않습니다.');
@@ -272,6 +273,7 @@ export class Execution {
       if (!heavyHeld) release = await d.heavy.acquire(job.id, stopped);
       gate = d.updater?.tryClaim();
       if (d.updater && !gate) throw new Error('CLI 업데이트 중에는 명령을 시작하지 않습니다.');
+      if (paid) await d.verified?.(agent, paid.model, paid.options);
       this.#assertStart(agent, 1, reservation);
       // ①·CI 명령은 격리 계층의 command(전용 계정이면 래퍼 ci-run)로 감싼다. fake 계층(시험)만 wrap으로 대신한다.
       const layer = await this.#currentIsolation();
@@ -340,12 +342,16 @@ export class Execution {
 
   async #run(job: AttemptJob, options: AttemptOptions): Promise<AttemptOutput> {
     const epoch = this.#d.epoch();
-    try { return await this.#execute(job, options); }
+    const gate = this.#d.updater?.tryClaim();
+    try {
+      if (this.#d.updater && !gate) throw new ResourceUnavailableError('CLI 업데이트 중에는 시도를 시작하지 않습니다.');
+      return await this.#execute(job, options);
+    }
     catch (error) {
       if (error instanceof ResourceUnavailableError) await this.#returnUnstarted(job,epoch);
       else await this.#finishUnstarted(job, epoch);
       throw error;
-    }
+    } finally { gate?.(); await this.#d.updater?.applyPending(); }
   }
 
   async #returnUnstarted(job: AttemptJob, epoch: number): Promise<void> {
@@ -404,6 +410,7 @@ export class Execution {
       const prompt = `${JSON.stringify(job.payload.instructions)}\n\n동시 하위 Agent 예산: 0 (설정 예산 ${budget}, CLI 안전 경계 검증 전 사용 금지)\n지정 하위 Agent: ${definitions.enabled ? definitions.items.map(i => i.key).join(', ') : '없음'}\n모델: ${grade.model}, Effort: ${grade.effort}\n입력 버전: ${job.payload.inputVersion}\n${options.prompt ?? ''}${work.notes ? `\n${work.notes}` : ''}`;
       const isolation = await this.#currentIsolation();
       const launch = buildLaunch(job.payload.agent, d.binaries[job.payload.agent], { ...grade, cwd: work.cwd, prompt, ...(resume && { resume }) }, { env: d.env, isolation });
+      const verified = await d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new')) ?? false;
       const installedSubagents = await installSubagents(work.cwd, job.payload.agent, definitions, grade, this.agentFiles);
       signal.throwIfAborted();
       this.#assertStart(job.payload.agent, slots, reservation);
@@ -421,7 +428,6 @@ export class Execution {
       d.sessions.push(session);
       this.#reservations.delete(reservation);
       const active = session;
-      const verified = d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new')) ?? false;
       const apply = (records: ReturnType<JsonlDecoder['end']>) => {
         for (const record of records) for (const event of parse(record)) {
           observer.apply(event);
@@ -520,7 +526,6 @@ export class Execution {
         if (proof) d.sessions.splice(d.sessions.indexOf(session), 1);
         else session.state = 'unconfirmed';
       }
-      await d.updater?.applyPending();
     }
   }
 

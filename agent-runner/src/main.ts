@@ -3,6 +3,7 @@ import { createPinnedFetch } from './api/https.ts';
 import { RunnerApp } from './app.ts';
 import { cliEnvironment, createCliRegistry } from './cli-update/registry.ts';
 import { AGENT_EXEC, AGENT_USER, agentLoginRun } from './cli/dedicated-user.ts';
+import { sessionOptions } from './cli/args.ts';
 import { createRunCommand } from './readiness/command.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { createLogger } from './log.ts';
@@ -31,6 +32,10 @@ try {
       home: config.home,
       version: '0.0.0',
       env: process.env,
+      cliProfiles: isolation => isolation ? (['Claude', 'Codex'] as const).flatMap(agent => {
+        const model = process.env[agent === 'Claude' ? 'AWBS_PLANNING_CLAUDE_MODEL' : 'AWBS_PLANNING_CODEX_MODEL'];
+        return model ? [{ agent, model, options: sessionOptions(agent, isolation, 'new', true) }] : [];
+      }) : [],
       warn: (message) => log.warn(message),
       info: (message) => log.info(message),
       hostSources: nodeHostSources(),

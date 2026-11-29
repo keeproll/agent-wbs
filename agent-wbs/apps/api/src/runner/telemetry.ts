@@ -48,10 +48,11 @@ export async function reportConcurrency(repo: RunnerRepository, b: ConcurrencyBo
     if (!hold || hold.host_id !== config.host.host_id || hold.closed_at) throw new PlatformError('INVALID_TRANSITION');
     const cli = await repo.observationConfig(a.agent);
     const conditions = cli ? cli.conditions as ObservationKey : { cli: a.agent, version: 'unknown', model: a.model_id, options: 'unknown' };
-    const grade = observationGrade({ ...conditions, model: a.model_id }, registered);
+    const grade = conditions.model === a.model_id ? observationGrade(conditions, registered) : 'unverified';
     const prior = await repo.latestObservation(a.id);
     const state = prior?.state === 'unconfirmed' ? 'unconfirmed' : s.state;
-    const reserved = heldSubagents({ grade, state, observed: s.observed, budget: config.budget[a.kind === 'dev' || a.kind === 'rework' ? 'dev' : 'qa'], previousHeld: prior?.reserved ?? Math.max(0, hold.slots - 1) });
+    // Agent별 최신 조합이 다른 동시 실행의 것일 수 있다. Runner의 보수 보유보다 적게 확정하지 않는다.
+    const reserved = Math.max(s.reserved - 1, heldSubagents({ grade, state, observed: s.observed, budget: config.budget[a.kind === 'dev' || a.kind === 'rework' ? 'dev' : 'qa'], previousHeld: prior?.reserved ?? Math.max(0, hold.slots - 1) }));
     // 슬롯에는 실행 중인 세션 자신도 1개 더해 저장한다.
     if (hold.slot_state !== 'none' && reserved >= 2147483647) throw new PlatformError('VALIDATION_FAILED', {}, [
       { path: `sessions.${String(index)}.observed`, rule: 'maximum', message: '세션 자신을 포함한 슬롯 수는 2147483647 이하여야 합니다.' },

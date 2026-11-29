@@ -5,6 +5,8 @@ import type { ExecutionHold } from '../../src/api/generated/client.ts';
 import { RunnerApp } from '../../src/app.ts';
 import { nodeHostSources } from '../../src/resources/host.ts';
 import { State } from '../../src/state/state.ts';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const roots: string[] = [], states: State[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(states.splice(0).map(s => s.close())); await Promise.all(roots.splice(0).map(p => rm(p, { recursive: true, force: true }))); });
@@ -18,4 +20,29 @@ test('RunnerApp 시작은 서버 보유와 launch 대조 실패를 우회하지 
   vi.spyOn(app, 'reportHost').mockResolvedValue(); vi.spyOn(app.updater, 'recover').mockResolvedValue(); vi.spyOn(app, 'checkReadiness').mockResolvedValue({ at: new Date().toISOString(), items: [] }); vi.spyOn(app, 'reportModels').mockResolvedValue(); vi.spyOn(app, 'checkGithub').mockResolvedValue();
   holds = [{ id: 'hold', project_id: null, job: 'lost', attempt: null, epoch: 0, host_id: app.identity.hostId, boot_id: app.identity.bootId, fence: 1, pgid: null, cgroup: null, task: null, conflict_group: null, agent: 'Codex', slots: 1, heavy: false, slot_state: 'unconfirmed', lock_state: 'none', lock_from_job: null, handed_to_job: null, release_proof: null, closed_at: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
   await expect(app.bootstrap()).rejects.toThrow('unconfirmed');
+});
+
+test('조합 보고는 중복·동시 호출을 합치고 실패·epoch 변경 뒤에는 다시 보낸다', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'cli-report-')); roots.push(home);
+  const state = await State.open(home); states.push(state);
+  const sent: unknown[] = [];
+  let fail = false;
+  const api = (async (_operation: string, request: { body: unknown }) => {
+    sent.push(request.body);
+    if (fail) throw new Error('temporary');
+    return { status: 204, headers: new Headers() };
+  }) as unknown as ApiClient;
+  const app = new RunnerApp({ home, state, api, version: 'fake', env: {}, warn: () => undefined, hostSources: nodeHostSources(),
+    cliRegistry: { latest: async () => '1.0.0', install: async () => undefined, probe: async () => undefined } });
+  const body = { at: new Date().toISOString(), items: [], cli: [{ agent: 'Codex' as const, version: '0.172.0', model: 'gpt-6.2-sol', options: 'exec --json' }] };
+  await Promise.all([app.reportReadiness(body), app.reportReadiness(body)]);
+  expect(sent).toHaveLength(1);
+  const changed = { ...body, cli: body.cli.map(c => ({ ...c, model: 'other' })) };
+  fail = true;
+  await expect(app.reportReadiness(changed)).rejects.toThrow('temporary');
+  fail = false; await app.reportReadiness(changed);
+  expect(sent).toHaveLength(3);
+  await state.update(draft => { draft.epoch++; });
+  await app.reportReadiness(changed);
+  expect(sent).toHaveLength(4);
 });
