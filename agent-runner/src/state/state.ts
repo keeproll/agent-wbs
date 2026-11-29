@@ -228,9 +228,25 @@ export class State {
     for (const entry of discarded) await this.removeEvidence(entry);
   }
 
-  async resetAfterMismatch(epoch: unknown): Promise<void> {
+  /**
+   * 409 EPOCH_MISMATCH 처리. `entryId`는 거부된 outbox 항목이다(없으면 조회 요청의 409).
+   * - 거부된 항목이 이미 outbox에 없으면, 앞선 epoch 전환이 버린 옛 세대의 늦은 응답이다. 아무것도 바꾸지 않는다.
+   * - 서버 epoch가 이미 아는 대기 epoch 이하이면, 새로 알게 된 것이 없다. 거부된 그 항목만 뺀다.
+   * - 그 밖(처음 알게 된 초기화)에만 outbox·수신함 전체를 버린다.
+   * 왜: 전환 뒤 새로 넣은 정리 결과 보고를, 전환 전에 출발한 옛 보고의 늦은 409가 지웠다(교차 리뷰 2026-11-29 #2).
+   *   epoch만으로는 가를 수 없다(정리 결과도 옛 명령 epoch로 보낸다). 그래서 항목 자체가 아직 남았는지(세대)를 본다.
+   */
+  async resetAfterMismatch(epoch: unknown, entryId?: string): Promise<void> {
     let discarded: Entry[] = [];
     await this.update((draft) => {
+      // 옛 세대: 거부된 항목이 앞선 전환에서 이미 버려졌다.
+      if (entryId !== undefined && !draft.outbox.some((e) => e.id === entryId)) return;
+      // 이미 아는 대기 epoch: 거부된 그 항목만 뺀다.
+      if (draft.pendingEpoch !== null && validEpoch(epoch) && epoch <= draft.pendingEpoch) {
+        discarded = draft.outbox.filter((e) => e.id === entryId);
+        draft.outbox = draft.outbox.filter((e) => e.id !== entryId);
+        return;
+      }
       draft.pendingEpoch = Math.max(draft.epoch, draft.pendingEpoch ?? draft.epoch, validEpoch(epoch) ? epoch : draft.epoch);
       discarded = draft.outbox;
       draft.outbox = [];
@@ -240,4 +256,5 @@ export class State {
     });
     for (const entry of discarded) await this.removeEvidence(entry);
   }
+
 }

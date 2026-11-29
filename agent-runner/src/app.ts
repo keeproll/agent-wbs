@@ -220,7 +220,10 @@ export class RunnerApp {
       const systemKey = d.github.systemKey;
       const connector = new GithubConnector({
         api: d.api,
-        epoch: () => d.state.snapshot.epoch,
+        // GitHub 자격(공개키 등록·봉인 조회)은 프로젝트 데이터가 아니다(초기화도 GitHub 연결은 유지, data-model §5).
+        // 정리 대기 중에는 서버가 알려 준 현재 epoch로 받는다. 옛 epoch로 보내면 409라 정리 fetch·원격 정리가 자격을 못 받아
+        // 「정리가 끝나야 epoch 확정 ↔ 자격이 있어야 정리」 순환이 된다(교차 리뷰 2026-11-29 #1, 토큰 방식 재시작).
+        epoch: () => d.state.snapshot.pendingEpoch ?? d.state.snapshot.epoch,
         identity: () => ({ runnerId: runnerId(), ...this.identity }),
         enqueueStatus: async (body) => { await this.runner.outbox.enqueue('reportGithubStatus', { epoch: d.state.snapshot.epoch, body }); },
         // 봉인 조회의 WBS 401/403은 Runner 토큰 폐기다. 실행 중이면 앱을 멈춘다(재리뷰 N4).
@@ -277,7 +280,18 @@ export class RunnerApp {
       version: d.version,
       warn: d.warn,
       ...(d.now && { now: d.now }),
-      cleanup: resetCleanup,
+      cleanup: async (command) => {
+        // 저장소 정리(기준 커밋 있음)는 토큰 방식이면 봉인 자격이 필요하다. 자격 등록은 서버의 최신 host·boot와 맞아야 하므로
+        // (재시작·재부팅·설정 삭제 초기화 뒤에도) 그 epoch로 host를 먼저 한 번 보고한다. 정리 결과는 그대로 옛 명령 epoch로 보낸다.
+        if (command.payload.baseCommit) {
+          // 실패해도 정리는 그대로 시도한다. 자격이 필요하면 그 단계가 자기 이유(wbs:api 등)로 실패를 보고한다. Runner 토큰 폐기만 위로 올린다.
+          await this.#credentialHost().catch((error: unknown) => {
+            if (authenticationFailed(error)) throw error;
+            d.warn(`정리 전 host 보고 실패: ${message(error)}`);
+          });
+        }
+        return resetCleanup(command);
+      },
       onCleanupQueued: (command) => resetCleanup.markReported(command),
     });
     this.updater = new CliUpdater({
@@ -338,6 +352,23 @@ export class RunnerApp {
         else d.warn(`시도 흐름 실패: ${message(error)}`);
       },
     });
+  }
+
+  #credentialHostFor: string | undefined;
+  /**
+   * 정리 대기 중 GitHub 자격 확보 순서: host 보고(서버 현재 epoch) → 공개키 등록 → 봉인 조회.
+   * 토큰 방식이고 대기 epoch가 있을 때만, (epoch·boot)마다 한 번 보낸다. 서버는 정리 중 작업 수신을 CLEANUP_PENDING으로 막고,
+   * 초기화가 보유 행을 지웠으므로 이 보고는 새 프로젝트 데이터를 바꾸지 않는다(PC가 바뀌었으면 외부 쓰기를 차단하는 기존 규칙은 그대로).
+   */
+  async #credentialHost(): Promise<void> {
+    const pending = this.#d.state.snapshot.pendingEpoch;
+    if (this.github?.mode !== 'token' || pending === null) return;
+    const host = await collectHost(this.#d.hostSources, this.#d.home);
+    const key = `${String(pending)}:${host.bootId}`;
+    if (this.#credentialHostFor === key) return;
+    this.#identity = { hostId: host.hostId, bootId: host.bootId };
+    await this.reporter.reportHost(host, pending);
+    this.#credentialHostFor = key;
   }
 
   /** Runner git의 GitHub 읽기 인증 헤더 값. 토큰은 URL·디스크에 남기지 않고 git 자식 환경에만 넣는다. */

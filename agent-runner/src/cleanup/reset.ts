@@ -3,7 +3,8 @@ import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ApiRequest, ApiResponse } from '../api/client.ts';
 import { normalizeRepoUrl, repositoryIdFor } from '../git/identity.ts';
-import { GitCleanupError, GitRepository } from '../git/repository.ts';
+import { GitCleanupError, GitCommandError, GitRepository } from '../git/repository.ts';
+import { ApiError } from '../api/client.ts';
 import { planningStateDirectory } from '../planning/checkpoint.ts';
 import { atomicWrite } from '../state/files.ts';
 import { RepositoryMismatch, SystemCredentialMissing, sameRepository, type RemoteCleanup } from './remote.ts';
@@ -264,6 +265,10 @@ export function createResetCleanup(deps: ResetCleanupDeps): ResetCleanup {
         }
         if (error instanceof SystemCredentialMissing) return failed({ name: 'git:push', ok: false, detail: error.message });
         if (error instanceof RepositoryMismatch) return failed({ name: 'github:repo', ok: false, detail: error.message });
+        // 항목 이름은 서버가 화면 문구 갈래로 바꾸는 구조화 값이다(서버 자유 글·코드는 화면에 쓰지 않는다, 교차 리뷰 2026-11-29 #3).
+        if (error instanceof GitCommandError && error.kind !== 'other') return failed({ name: `git:${error.kind}`, ok: false, detail: error.message.slice(0, 500) });
+        // GitHub 자격 조회 같은 Agent WBS 호출 실패(예: 봉인 자격 조회 거부).
+        if (error instanceof ApiError) return failed({ name: 'wbs:api', ok: false, detail: error.message.slice(0, 500) });
         return failed({ name: 'cleanup', ok: false, detail: (error instanceof Error ? error.message : '정리 실패').slice(0, 500) });
       }
     }

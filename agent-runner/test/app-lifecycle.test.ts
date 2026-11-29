@@ -338,7 +338,7 @@ test('초기화 대기 중에는 주기 보고를 보내지 않고, 409 EPOCH_MI
   vi.spyOn(a, 'checkReadiness').mockResolvedValue({ at: new Date().toISOString(), items: [] });
   vi.spyOn(a.updater, 'check').mockResolvedValue();
   vi.spyOn(a.updater, 'applyPending').mockResolvedValue();
-  vi.spyOn(a, 'reportModels').mockRejectedValue(new ApiError('reportModels', 409, { code: 'EPOCH_MISMATCH', message: 'x', details: { currentEpoch: 2 } }, null));
+  vi.spyOn(a, 'reportModels').mockRejectedValue(new ApiError('reportModels', 409, { code: 'EPOCH_MISMATCH', message: '초기화 번호가 다릅니다.', action: '보고', fix: '다시 조회하세요.', errors: [], details: { currentEpoch: 2 }, requestId: 'test' }, null));
   const concurrency = vi.spyOn(a, 'reportConcurrency').mockResolvedValue();
   const paid = vi.spyOn(a, 'reportPaidCalls').mockResolvedValue();
   const usage = vi.spyOn(a.reporter, 'reportUsage').mockResolvedValue();

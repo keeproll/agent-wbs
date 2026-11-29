@@ -79,8 +79,12 @@ export class ResourceReporter {
   }
 
   /** Runner 시작·PC 변경 시. 첫 보고와 `hostChanged`면 한도를 시작값부터 다시 잡는다. */
-  async reportHost(body: HostReport): Promise<{ hostChanged: boolean }> {
-    const res = await this.#d.api('reportHost', { body, ...this.#meta() });
+  /**
+   * `epoch`는 초기화 정리 중 GitHub 자격 확보용 host 보고만 넘긴다(서버가 알려 준 현재 epoch, app.ts #credentialHost).
+   * 그 밖에는 확정된 epoch를 쓴다.
+   */
+  async reportHost(body: HostReport, epoch?: number): Promise<{ hostChanged: boolean }> {
+    const res = await this.#d.api('reportHost', { body, ...this.#meta(), ...(epoch !== undefined && { epoch }) });
     const { caps, hostChanged } = res.body;
     if (body.bootId !== this.#bootId || hostChanged) { this.#bootId = body.bootId; this.#streamId = randomUUID(); this.#sequence = 0; }
     this.#applyCaps(caps, !this.#started || hostChanged);

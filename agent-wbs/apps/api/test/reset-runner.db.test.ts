@@ -51,7 +51,7 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-/** 인증 헤더가 없으면 401을 주는 실제 git smart HTTP 원격(private GitHub 저장소 흉내). `failFetches`만큼 다음 fetch를 500으로 거절한다. */
+/** 인증 헤더가 없으면 401을 주는 실제 git smart HTTP 원격(private GitHub 저장소 흉내). `failFetches`만큼 다음 fetch를 401(토큰 거절)로 거절한다. */
 async function privateRemote(dir: string) {
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', join(dir, 'key'), '-out', join(dir, 'cert'), '-days', '1', '-nodes', '-subj', '/CN=localhost'], { stdio: 'ignore' });
   const log = { authorized: 0, unauthorized: 0, failed: 0 };
@@ -64,7 +64,7 @@ async function privateRemote(dir: string) {
       return;
     }
     log.authorized++;
-    if (control.failFetches > 0 && url.pathname.endsWith('/info/refs') && url.searchParams.get('service') === 'git-upload-pack') { control.failFetches--; log.failed++; res.writeHead(500).end(); return; }
+    if (control.failFetches > 0 && url.pathname.endsWith('/info/refs') && url.searchParams.get('service') === 'git-upload-pack') { control.failFetches--; log.failed++; res.writeHead(401, { 'www-authenticate': 'Basic realm="GitHub"' }).end(); return; }
     const child = spawn(realGit, ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: dir, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: url.pathname,
       QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method ?? 'GET', CONTENT_TYPE: req.headers['content-type'] ?? '', REMOTE_USER: 'x-access-token' }, stdio: ['pipe', 'pipe', 'pipe'] });
     const chunks: Buffer[] = []; child.stderr.resume(); child.stdout.on('data', (b: Buffer) => chunks.push(b));
@@ -135,21 +135,23 @@ test('초기화 → Runner가 epoch 변경을 알고 인증된 fetch로 정리 �
   // host 보고 전 첫 정책 조회는 CLAIM_REJECTED(시작 경합)로 조회 반복을 60초 쉬게 한다. 정상 5초 주기가 된 뒤 초기화한다.
   await expect.poll(() => runner.runner.policy !== undefined, { timeout: 90_000 }).toBe(true);
   const status = async () => (await owner.query('select r.epoch,r.runner_cleanup_status s,r.finished_at is not null finished,(select cleanup_status from system_state) sys from reset_log r order by epoch desc limit 1')).rows[0];
-  const resets = async () => (await lead('GET', '/api/system/resets'))?.json<{ items: { epoch: number; runnerCleanupStatus: string; cleanupFailure: string | null; cleanupAttempts: number }[] }>().items[0];
+  const resets = async () => (await lead('GET', '/api/system/resets'))?.json<{ items: { epoch: number; runnerCleanupStatus: string; cleanupFailure: string | null; cleanupFailureKinds: string[]; cleanupAttempts: number }[] }>().items[0];
 
-  // 1) 첫 정리 fetch를 원격이 한 번 거절한다 → failed + 이유 표시 → Runner가 간격을 두고 스스로 다시 시도 → 완료.
+  // 1) 첫 정리 fetch를 원격이 한 번 인증 거절(401)한다 → failed + 이유 표시 → Runner가 간격을 두고 스스로 다시 시도 → 완료.
   remote.control.failFetches = 1;
   const reset = await lead('POST', '/api/project/reset', { epoch: 1, confirmName: '초기화 시나리오', keepSettings: true });
   expect(reset?.statusCode, reset?.body).toBe(200);
   await expect.poll(status, { timeout: 20_000 }).toMatchObject({ epoch: 2, s: 'failed', finished: false, sys: 'failed' });
   const failed = await resets();
   expect(failed).toMatchObject({ epoch: 2, runnerCleanupStatus: 'failed', cleanupAttempts: 1 });
-  expect(failed?.cleanupFailure).toMatch(/git fetch 실패\(종료 코드 \d+\)/);
+  // 화면용은 구조화된 갈래뿐이다. 원문(개발자용)에는 git 단계와 인증 실패 분류가 남는다.
+  expect(failed?.cleanupFailureKinds).toEqual(['github_auth']);
+  expect(failed?.cleanupFailure).toMatch(/^git:auth: git fetch 실패\(종료 코드 \d+\): 원격 저장소 인증 실패/);
   expect(warnings.some((w) => w.includes('초기화 정리 실패') && w.includes('git fetch 실패'))).toBe(true);
   expect(runner.runner.ready).toBe(false);
   // 재시도는 10초 뒤다. 그 사이 같은 실패를 반복하지 않는다.
   await expect.poll(status, { timeout: 30_000, interval: 500 }).toMatchObject({ epoch: 2, s: 'done', finished: true, sys: 'none' });
-  expect((await resets())).toMatchObject({ runnerCleanupStatus: 'done', cleanupFailure: null, cleanupAttempts: 2 });
+  expect((await resets())).toMatchObject({ runnerCleanupStatus: 'done', cleanupFailure: null, cleanupFailureKinds: [], cleanupAttempts: 2 });
   await expect.poll(() => runner.runner.ready, { timeout: 15_000 }).toBe(true);
   expect(state.snapshot).toMatchObject({ epoch: 2, pendingEpoch: null });
   // 새 epoch 세션이 시작돼 화면 헤더가 「연결됨」이 된다.

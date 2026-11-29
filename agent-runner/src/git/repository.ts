@@ -220,14 +220,29 @@ export function assertRunnerGit(cwd: string, args: readonly string[]): void {
  * git 실패 문구. 하위 명령 이름·종료 코드·원인 분류만 담는다(원문에는 URL·인증 정보가 들어갈 수 있다).
  * 왜: 「git 작업이 실패했습니다」만으로는 초기화 정리 실패의 원인(예: private 저장소 인증 누락)을 화면·로그에서 알 수 없었다(2026-11-29 운영).
  */
+/** 원격과 통신하는 git이 실패한 원인 갈래. 초기화 정리 결과의 항목 이름(`git:auth`·`git:network`)이 된다. */
+export type GitFailureKind = 'auth' | 'network' | 'other';
+export class GitCommandError extends GitSafetyError {
+  override name = 'GitCommandError';
+  readonly kind: GitFailureKind;
+  constructor(message: string, kind: GitFailureKind) { super(message); this.kind = kind; }
+}
+
+export function gitFailureKind(stderr: string): GitFailureKind {
+  if (/could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|returned error: 40[13]|Invalid username or password/i.test(stderr)) return 'auth';
+  if (/Could not resolve host|Connection refused|Connection timed out|Failed to connect|Operation timed out|SSL|TLS/i.test(stderr)) return 'network';
+  return 'other';
+}
+
 export function gitFailure(args: readonly string[], code: number | null, stderr: string): string {
   const command = args.find((arg) => !arg.startsWith('-'));
   const name = command !== undefined && /^[a-z][a-z-]{0,30}$/.test(command) ? `git ${command}` : 'git';
   const exit = code === null ? '신호로 종료' : `종료 코드 ${String(code)}`;
-  if (/could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|returned error: 40[13]|Invalid username or password/i.test(stderr)) {
+  const kind = gitFailureKind(stderr);
+  if (kind === 'auth') {
     return `${name} 실패(${exit}): 원격 저장소 인증 실패 — GitHub 연결·토큰과 저장소 접근 권한을 확인하세요.`;
   }
-  if (/Could not resolve host|Connection refused|Connection timed out|Failed to connect|Operation timed out|SSL|TLS/i.test(stderr)) {
+  if (kind === 'network') {
     return `${name} 실패(${exit}): 원격 저장소에 연결하지 못함 — 네트워크를 확인하세요.`;
   }
   return `${name} 실패(${exit}). 저장소·커밋·도구 설치를 확인하세요.`;
@@ -279,7 +294,7 @@ async function runWithCode(cwd: string, args: string[], input?: Buffer | string,
     child.on('close', (code) => {
       settle(() => {
         if (code !== null && allowed.includes(code)) resolvePromise({ code, output: Buffer.concat(output) });
-        else reject(new GitSafetyError(gitFailure(args, code, errorText)));
+        else reject(new GitCommandError(gitFailure(args, code, errorText), gitFailureKind(errorText)));
       });
     });
     child.stdin.on('error', () => undefined);

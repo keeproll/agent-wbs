@@ -71,7 +71,7 @@ test('시나리오 19 · UAT-RESET-UI a: Runner 끊김에서 초기화 → 등�
   const api = await openReset(page, false);
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Runner가 연결되어 있지 않습니다. Agent WBS 데이터는 바로 삭제되고, Runner 정리는 다시 연결될 때 실행됩니다.');
-  const pendingReset = { epoch: 2, at: T0, actor: '팀장', deletedTaskCount: 3, keepSettings: false, runnerCleanupStatus: 'pending', cleanupWaitReason: 'runner', cleanupAttempts: 0, cleanupFailure: null, finishedAt: null };
+  const pendingReset = { epoch: 2, at: T0, actor: '팀장', deletedTaskCount: 3, keepSettings: false, runnerCleanupStatus: 'pending', cleanupWaitReason: 'runner', cleanupAttempts: 0, cleanupFailureKinds: [], cleanupFailure: null, finishedAt: null };
   api.on('POST /api/project/reset', (route) => {
     api.on('GET /api/project', (r) => json(r, 200, { ...NO_PROJECT, epoch: 2, cleanup: 'pending' }));
     api.on('GET /api/system/resets', (r) => json(r, 200, { items: [pendingReset] }));
@@ -131,4 +131,18 @@ test('초기화 500: 모달 안에 원인과 「다시 시도」(같은 키), �
   await expect(page.getByRole('heading', { name: '프로젝트 등록', level: 1 })).toBeVisible();
   const [a, b] = api.requests('POST /api/project/reset');
   expect(a?.headers()['idempotency-key']).toBe(b?.headers()['idempotency-key']);
+});
+
+// 교차 리뷰 2026-11-29 #3: 정리 실패 이유는 갈래 → 문구 표로만 보인다. 서버 원문·내부 코드·HTTP 숫자는 화면에 없다.
+test('초기화 정리 실패: 실패 갈래 문구와 자동 재시도만 보이고 내부 오류 코드·원문은 보이지 않는다', async ({ page }) => {
+  const api = await fakeApi(page, { project: { ...NO_PROJECT, epoch: 2, cleanup: 'failed' } });
+  api.on('GET /api/system/resets', (r) => json(r, 200, { items: [{ epoch: 2, at: T0, actor: '팀장', deletedTaskCount: 0, keepSettings: true,
+    runnerCleanupStatus: 'failed', cleanupWaitReason: null, cleanupAttempts: 2, cleanupFailureKinds: ['wbs_contact'],
+    cleanupFailure: 'wbs:api: registerGithubKey: 409 EPOCH_MISMATCH', finishedAt: null }] }));
+  await page.goto('/project');
+  const row = page.getByTestId('reset-row');
+  await expect(row).toContainText('Runner 정리 실패(2회 시도) — Runner가 Agent WBS에서 정리에 필요한 정보를 받지 못했습니다. Runner 로그를 확인하세요. Runner가 자동으로 다시 시도합니다.');
+  for (const raw of ['EPOCH_MISMATCH', '409', 'registerGithubKey', 'wbs:api']) await expect(row).not.toContainText(raw);
+  await expect(page.getByTestId('cleanup-banner')).toContainText('Runner 정리 실패');
+  await expect(page.getByTestId('cleanup-banner')).not.toContainText('EPOCH_MISMATCH');
 });

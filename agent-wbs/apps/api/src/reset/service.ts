@@ -48,12 +48,31 @@ export async function resetProject(db: PoolClient, input: { epoch: number; confi
   }
 }
 
+/** 정리 실패 이유의 갈래. 화면은 이 값만 문구 표로 바꾼다(서버 자유 글·내부 코드는 화면에 쓰지 않는다, item 23). */
+export const CLEANUP_FAILURE_KINDS = ['github_auth', 'network', 'wbs_contact', 'process_running', 'repository_mismatch', 'github_setup', 'revert_push', 'local_files', 'invalid_command', 'unknown'] as const;
+export type CleanupFailureKind = typeof CLEANUP_FAILURE_KINDS[number];
+
+/** Runner 정리 결과 항목 이름(구조화 값) → 실패 갈래. 이름만 본다. detail 원문은 분류에 쓰지 않는다. */
+export function cleanupFailureKind(name: string): CleanupFailureKind {
+  if (name === 'git:auth') return 'github_auth';
+  if (name === 'git:network') return 'network';
+  if (name === 'wbs:api') return 'wbs_contact';
+  if (name.startsWith('hold:')) return 'process_running';
+  if (name === 'git:open' || name === 'github:repo') return 'repository_mismatch';
+  if (name === 'github') return 'github_setup';
+  if (name === 'git:push') return 'revert_push';
+  if (name === 'git:cleanup' || name === 'planning:local') return 'local_files';
+  if (name === 'payload') return 'invalid_command';
+  return 'unknown';
+}
+
 /**
- * 초기화 기록. 정리가 실패했으면 Runner가 보고한 실패 이유(ok:false 항목, 수동 대조 경고 제외)와 시도 횟수를 함께 준다.
- * 왜: 「정리 실패」만 보이면 owner가 무엇을 고쳐야 하는지 알 수 없다(2026-11-29 운영: private 저장소 인증 누락이 72회 반복).
+ * 초기화 기록. 정리가 실패했으면 Runner가 보고한 실패 갈래(`cleanupFailureKinds`)와 시도 횟수를 함께 준다.
+ * 화면은 갈래만 문구 표로 보인다. `cleanupFailure`(가린 원문)는 개발자용이다(화면에 그리지 않는다).
+ * 왜: 「정리 실패」만 보이면 owner가 무엇을 고쳐야 하는지 알 수 없다(2026-11-29 운영: private 저장소 인증 누락이 반복).
  */
 export async function listResets(db: PoolClient) {
-  const rows = (await db.query<{ cleanupFailure: string | null } & Record<string, unknown>>(`select r.epoch,${iso('r.at')} at,r.actor,deleted_task_count "deletedTaskCount",keep_settings "keepSettings",
+  const rows = (await db.query<{ failures: { name: string; detail: string }[] | null } & Record<string, unknown>>(`select r.epoch,${iso('r.at')} at,r.actor,deleted_task_count "deletedTaskCount",keep_settings "keepSettings",
     runner_cleanup_status "runnerCleanupStatus",${iso('finished_at')} "finishedAt",
     case when runner_cleanup_status not in ('pending','running') then null
       when exists(select from runner_commands c where c.epoch=r.epoch-1 and c.status<>'done' and c.payload ? 'baseCommit')
@@ -61,12 +80,16 @@ export async function listResets(db: PoolClient) {
       else 'runner' end "cleanupWaitReason",
     (select coalesce(sum(c.attempts),0)::int from runner_commands c where c.epoch=r.epoch-1 and c.kind='reset-cleanup') "cleanupAttempts",
     case when runner_cleanup_status<>'failed' then null else
-      (select string_agg(i->>'name' || ': ' || coalesce(i->>'detail',''), '; ' order by c.created_at, n)
+      (select coalesce(jsonb_agg(jsonb_build_object('name',coalesce(i->>'name',''),'detail',coalesce(i->>'detail','')) order by c.created_at, n),'[]'::jsonb)
         from runner_commands c cross join lateral jsonb_array_elements(coalesce(c.result->'items','[]'::jsonb)) with ordinality as x(i,n)
         where c.epoch=r.epoch-1 and c.kind='reset-cleanup' and c.status='failed'
-          and (i->>'ok')::boolean is false and i->>'name'<>'warn:manual-reconcile') end "cleanupFailure"
+          and (i->>'ok')::boolean is false and i->>'name'<>'warn:manual-reconcile') end failures
     from reset_log r order by r.epoch desc`)).rows;
-  return { items: rows.map((row) => ({ ...row, cleanupFailure: row.cleanupFailure === null ? null : redactText(row.cleanupFailure).slice(0, 500) || '이유가 보고되지 않음' })) };
+  return { items: rows.map(({ failures, ...row }) => ({
+    ...row,
+    cleanupFailureKinds: failures === null ? [] : [...new Set(failures.length ? failures.map((f) => cleanupFailureKind(f.name)) : ['unknown' as const])],
+    cleanupFailure: failures === null ? null : redactText(failures.map((f) => `${f.name}: ${f.detail}`).join('; ')).slice(0, 500) || null,
+  })) };
 }
 
 export async function getCommands(db: PoolClient, epoch: number) {

@@ -42,6 +42,15 @@
 - **epoch 전환**
   - Runner는 409를 받으면 새 일을 멈추고 이전 epoch outbox를 **버린 뒤** commands를 조회한다.
     - 어느 반복(작업 수신·주기 보고)이 받은 409든 곧바로 이 전환으로 넘어간다. 같은 대기 epoch의 409가 다시 와도 outbox(정리 결과 보고 포함)를 다시 버리지 않는다.
+    - outbox 항목의 409는 **그 항목이 속한 세대**로 판단한다(교차 리뷰 2026-11-29 #2).
+      - 항목이 이미 outbox에 없으면(앞선 전환이 버린 옛 보고의 늦은 응답) 아무 상태도 바꾸지 않는다.
+      - 서버 epoch가 이미 아는 대기 epoch 이하이면 그 항목만 뺀다.
+      - 처음 알게 된 초기화일 때만 outbox·수신함 전체를 버린다.
+      - 왜: epoch만으로는 가를 수 없다. 정리 결과도 옛 명령 epoch로 보내므로, 옛 보고의 늦은 409가 새로 넣은 정리 결과를 지웠다.
+    - **GitHub 자격 확보 순서(토큰 방식)**: 정리 대기 중 저장소 정리(기준 커밋 있음)를 하기 전에 host 보고 → 공개키 등록 → 봉인 조회를 **서버가 알려 준 현재 epoch**로 한다(epoch·boot마다 한 번).
+      - GitHub 자격은 프로젝트 데이터가 아니다(초기화도 GitHub 연결을 유지, data-model §5). 서버는 정리 중 작업 수신을 `CLEANUP_PENDING`으로 막고, 초기화가 보유 행을 지웠으므로 이 보고는 새 프로젝트 데이터를 바꾸지 않는다. 신원 검사(Runner 토큰·host·boot 일치)는 그대로다.
+      - 정리 결과는 여전히 명령의 옛 epoch로 보내고, Runner의 epoch는 정리 완료 확인 뒤에만 저장한다.
+      - 왜: 재시작한 Runner는 토큰 캐시가 비어 있다. 옛 epoch로 자격을 요청하면 409라, 「정리가 끝나야 epoch 확정 ↔ 자격이 있어야 정리」 순환 대기가 생겼다(교차 리뷰 2026-11-29 #1).
     - 정리 대기 중에는 주기 보고(유료 호출 상태·동시 실행·사용량·입력 변경)를 보내지 않는다. 옛 epoch 보고는 모두 409이기 때문이다(2026-11-29 운영).
   - 정리 완료 후에만 새 epoch 저장.
   - 정리가 `failed`면 서버는 명령을 계속 내려 준다(status<>'done'). Runner는 10초부터 두 배씩, 최대 5분 간격으로 다시 시도하고, 실패마다 이유(ok:false 항목)를 로그에 남긴다. Runner 재시작은 곧바로 다시 시도한다.
@@ -360,8 +369,10 @@
 - GET `/api/system/resets`
   - 초기화 기록
   - `cleanupAttempts`: Runner가 그 초기화의 정리 결과를 보고한 횟수(실패 재시도 포함).
-  - `cleanupFailure`: 정리 `failed`일 때 Runner가 보고한 이유(ok:false 항목, 「수동 대조」 경고 제외, 비밀값 가림, 500자). 실패가 아니면 null.
-    - 왜: 「정리 실패」만으로는 무엇을 고쳐야 하는지 알 수 없다. 화면 초기화 기록이 이 이유와 「Runner가 자동으로 다시 시도」를 함께 보인다(2026-11-29 운영).
+  - `cleanupFailureKinds`: 정리 `failed`일 때의 실패 갈래 목록(`github_auth`·`network`·`wbs_contact`·`process_running`·`repository_mismatch`·`github_setup`·`revert_push`·`local_files`·`invalid_command`·`unknown`). 서버가 Runner 결과 항목 이름(`git:auth`·`git:network`·`wbs:api`·`hold:*`…)만 보고 정한다. 실패가 아니면 빈 목록.
+    - 화면은 이 갈래만 문구 표로 바꿔 보인다. 모르는 갈래는 일반 안내다.
+  - `cleanupFailure`: 개발자용 원문(ok:false 항목, 「수동 대조」 경고 제외, 비밀값 가림, 500자). **화면에 그리지 않는다**(서버 자유 글·내부 코드 금지 규칙, 교차 리뷰 2026-11-29 #3). 실패가 아니면 null.
+    - 왜: 「정리 실패」만으로는 무엇을 고쳐야 하는지 알 수 없다(2026-11-29 운영). 다만 원문에는 `409 EPOCH_MISMATCH` 같은 코드가 섞인다.
 - GET·PUT `/api/settings/github`, POST `/check`★
   - 토큰 값은 돌려주지 않고 `tokenSet`(등록 여부)만 보인다.
   - 조회 응답의 `scopes`는 권한별 3상태(`verified`·`unverified`·`missing`)이고, 확인하지 못했으면 null이다. 뜻은 §3.1 `github/status`와 같다.
