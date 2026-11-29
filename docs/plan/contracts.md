@@ -480,7 +480,7 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
 - POST `/runner/sessions`
   - stop은 열린 세션만. `reason=unknown`은 서버만
 - POST `/runner/host` `/readiness` `/models` `/usage` `/concurrency`
-  - readiness key에 `obs`★ `gh`★ `lfs`★ `reports`★ `font`★ `render`★ `paid_calls`★ `resources`★ 추가. 지금 key는 17개다: `claude` `codex` `git` `node` `pnpm` `pg` `repo` `disk` `subs` `obs` `gh` `lfs` `reports` `font` `render` `paid_calls` `resources`.
+  - readiness key에 `obs`★ `gh`★ `lfs`★ `reports`★ `font`★ `render`★ `paid_calls`★ `resources`★ `inputs`★ 추가. 지금 key는 18개다: `claude` `codex` `git` `node` `pnpm` `pg` `repo` `inputs` `disk` `subs` `obs` `gh` `lfs` `reports` `font` `render` `paid_calls` `resources`. `inputs` 실패는 두 Agent의 유료 실행을 막는다.
     - `resources`는 concurrency 관측의 같은 메모리·최근 swap 판정이다. 보류는 warn, 해제는 ok이며 창·증가 임계·관측 부족을 표시한다.
     - `paid_calls`는 유료 호출 한도·사용/남은 횟수·최대 Effort·하위 Agent 꺼짐·호출별 순번/시각/job/Agent/모델/Effort/CLI 종료 결과를 보고한다. 기본 한도 0·소진·장부 손상은 warn으로 AI 실행 꺼짐을 표시한다. 비밀·프롬프트·업무 결과 원문은 싣지 않는다.
     - `reports`: Runner 보고가 4xx로 거부된 기록(§1.2).

@@ -24,7 +24,7 @@ export interface ReadinessDeps {
   /** 점검할 PostgreSQL 주소. 설정이 없으면 null. */
   pg: { host: string; port: number } | null;
   /** 다른 모듈이 맡는 점검: 작업 저장소 접근(M4-03), 하위 Agent 정의 동기화(M5-02). 없으면 「확인 안 함」 warn. */
-  probes: Partial<Record<'repo' | 'subs' | 'render', () => Promise<Check>>>;
+  probes: Partial<Record<'repo' | 'subs' | 'render' | 'inputs', () => Promise<Check>>>;
   /** 세션을 실행할 때 쓸 모델·옵션. 관측 등급 판정용 `cli[]`에 버전과 함께 싣는다. */
   cliProfiles?: { agent: Agent; model: string; options: string }[];
   /**
@@ -37,7 +37,7 @@ export interface ReadinessDeps {
 
 // reports는 로컬 도구 점검이 아니라 RunnerApp이 거부 기록으로 채운다.
 type EnvironmentKey = Exclude<ReadinessKey, 'reports' | 'paid_calls' | 'resources'>;
-const KEYS: EnvironmentKey[] = ['claude', 'codex', 'git', 'node', 'pnpm', 'pg', 'repo', 'disk', 'subs', 'obs', 'gh', 'lfs', 'font', 'render'];
+const KEYS: EnvironmentKey[] = ['claude', 'codex', 'git', 'node', 'pnpm', 'pg', 'repo', 'inputs', 'disk', 'subs', 'obs', 'gh', 'lfs', 'font', 'render'];
 /** P `recCap`의 DISK_LOW 기준 */
 const DISK_WARN_GB = 50;
 /** 이보다 적으면 clone·설치가 실패할 가능성이 커서 멈춘다 [결정] */
@@ -191,6 +191,7 @@ export async function checkReadiness(d: ReadinessDeps, now: Date): Promise<Readi
     pnpm: () => strip(tool(d, d.bins.pnpm, ['--version'], 'pnpm', 'fail', '`corepack enable` 후 pnpm을 설치하세요.')),
     pg: () => pg(d),
     repo: () => (d.probes.repo ?? (() => Promise.resolve(notChecked('작업 저장소'))))(),
+    inputs: () => (d.probes.inputs ?? (() => Promise.resolve(notChecked('입력 자료 Agent 읽기 권한'))))(),
     disk: () => disk(d),
     subs: () => (d.probes.subs ?? (() => Promise.resolve(notChecked('하위 Agent 정의 동기화'))))(),
     // CLI 버전을 알아야 하므로 아래에서 다른 점검이 끝난 뒤 따로 돈다.

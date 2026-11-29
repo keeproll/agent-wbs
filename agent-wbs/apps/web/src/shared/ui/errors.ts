@@ -161,6 +161,8 @@ const READINESS_COPY: Readonly<Record<string, ReadinessCopy>> = {
   // git/probe.ts checkGitHost(): 이 key는 작업 폴더 잠금(/proc·flock) 점검이다. fail=/proc 읽기 불가, warn=flock 없음 또는 미연결
   repo: { fail: ['작업 폴더 잠금을 확인할 수 없습니다(/proc를 읽지 못함).', 'Linux(WSL2)의 /proc가 마운트된 환경에서 Runner를 실행하세요.'],
     warn: ['강제 종료로 남은 작업 폴더 잠금을 자동으로 회수하지 못합니다(flock 없음).', 'util-linux 패키지(flock)를 설치하세요.'] },
+  inputs: { fail: ['입력 자료의 Agent 읽기 권한을 확인하지 못했습니다.', 'Runner 그룹과 입력 소유권·읽기 전용 권한을 확인하세요.'],
+    warn: ['입력 자료의 Agent 읽기 권한을 아직 점검하지 않았습니다.', 'Runner를 다시 시작한 뒤 「다시 점검」을 누르세요.'] },
   // disk(): fail=5GB 미만(또는 점검 예외), warn은 고정 문장이라 detail 그대로
   disk: { fail: ['worktree 디스크 여유 공간이 부족하거나 확인하지 못했습니다.', '디스크 공간을 확보하세요.'], warn: ['worktree 디스크 여유 공간을 확인하세요.', '50GB 이상 확보를 권장합니다.'] },
   // subs: 점검 미연결(notChecked) 또는 동기화 문제
@@ -193,6 +195,9 @@ const READINESS_WARN_DETAIL: ReadonlySet<string> = new Set(['disk', 'paid_calls'
 export function readinessText(item: { key: unknown; status: unknown; detail?: string | null; fix?: string | null }): { result: string; fix: string } {
   if (item.status === 'ok') return { result: item.detail ?? '', fix: '' };
   const key = String(item.key);
+  if (item.status === 'fail' && ['claude', 'codex', 'inputs'].includes(key) && /^(?:입력 자료를 Agent가 읽을 수 없음: )?Runner 그룹 갱신 필요:/.test(item.detail ?? '')) {
+    return { result: 'Runner 그룹 갱신이 필요합니다.', fix: 'Runner를 Agent 그룹에 추가하고 새 로그인과 사용자 서비스 관리자 재시작을 마친 뒤 다시 점검하세요.' };
+  }
   if (item.status === 'warn' && READINESS_WARN_DETAIL.has(key) && item.detail) return { result: item.detail, fix: item.fix ?? '' };
   const copy = lookup<ReadinessCopy>(READINESS_COPY, key);
   const [result, fix] = copy ? (item.status === 'warn' ? copy.warn : copy.fail) : ['점검을 통과하지 못했습니다.', 'Runner 기록에서 원인을 확인한 뒤 다시 점검하세요.'];

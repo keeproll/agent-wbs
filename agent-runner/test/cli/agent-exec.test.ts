@@ -179,6 +179,38 @@ describe.skipIf(!usable)('awbs-agent-exec 실행 래퍼(bash, 실제 실행)', (
     expect(r.stdout).not.toMatch(/^ok$/m);
   });
 
+  test('check: 목록 순회는 되지만 파일 읽기가 안 되면 inputs_unreadable이다', () => {
+    const file = join(area, 'inputs', 'unreadable.md');
+    writeFileSync(file, 'input'); chmodSync(file, 0o000);
+    try {
+      const result = wrapper(['check']);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain('fail inputs_unreadable');
+    } finally { rmSync(file); }
+  });
+
+  test('check: 저장소 바로 아래 .copy는 제외하고 공개 입력 안의 .copy는 검사한다', () => {
+    const repo = join(area, 'inputs', 'copy-check');
+    const temporary = join(repo, '.copy-private');
+    const nested = join(repo, 'v1', 'prototype', '.copy-public');
+    mkdirSync(temporary, { recursive: true }); mkdirSync(nested, { recursive: true });
+    const file = join(nested, 'guide.md'); writeFileSync(file, 'input');
+    try {
+      readonlyTree(join(area, 'inputs'), () => {
+        chmodSync(temporary, 0o700);
+        expect(wrapper(['check']).stdout).not.toMatch(/fail inputs_/);
+        chmodSync(file, 0o000);
+        expect(wrapper(['check']).stdout).toContain('fail inputs_unreadable');
+        chmodSync(file, 0o640);
+        expect(wrapper(['check']).stdout).toContain('fail inputs_writable');
+      });
+    } finally {
+      chmodSync(repo, 0o700); chmodSync(join(repo, 'v1'), 0o700);
+      chmodSync(join(repo, 'v1/prototype'), 0o700); chmodSync(nested, 0o700);
+      rmSync(repo, { recursive: true });
+    }
+  });
+
   test('login-status: 정해진 인자로 Agent 계정 환경에서 CLI를 부르고, 설치본 밖·다른 Agent CLI는 거부', () => {
     rmSync(out, { force: true });
     let r = wrapper(['login-status', '--agent', 'codex', '--', codex]);
@@ -323,8 +355,9 @@ describe.skipIf(!usable)('awbs-agent-exec 실행 래퍼(bash, 실제 실행)', (
     reset();
     // D. stat 위조: 같은 크기로 바꾸고 시각을 되돌림 + checkStat=minimal
     // index를 파일보다 나중 시각으로 다시 써 둔다(같은 초면 git이 「racy」로 보고 내용을 다시 읽기 때문). Agent도 같은 일을 할 수 있다.
-    spawnSync('sleep', ['1.1']); g('update-index', '--refresh');
+    g('update-index', '--refresh');
     const before = spawnSync('stat', ['-c', '%Y', join(repo, 'a.txt')], { encoding: 'utf8' }).stdout.trim();
+    spawnSync('touch', ['-d', `@${BigInt(before) + 2n}`, join(repo, '.git', 'index')]);
     g('config', 'core.checkStat', 'minimal'); g('config', 'core.trustctime', 'false');
     writeFileSync(join(repo, 'a.txt'), 'LINE1\n');
     spawnSync('touch', ['-d', `@${before}`, join(repo, 'a.txt')]);

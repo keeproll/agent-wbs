@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chown, chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -919,15 +919,53 @@ test('전용 계정 격리(agentRoot): 작업 폴더·입력 사본은 Agent 작
   // Runner가 checkout한 파일도 그룹 쓰기 가능(ACL 상한이 열려 Agent가 고칠 수 있음)
   expect((await lstat(join(work, 'src/existing.ts'))).mode & 0o060).toBe(0o060);
   expect((await lstat(join(work, '.git'))).mode & 0o070).toBe(0o070);
-  const input = await shared.checkoutInput('v1', baseline);
+  const input = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { GitRepository } from ${JSON.stringify(new URL('../../src/git/repository.ts', import.meta.url).href)};
+    process.umask(0o077);
+    const repo = await GitRepository.open(${JSON.stringify(join(root, 'runner'))}, 'project', { agentRoot: ${JSON.stringify(agentRoot)} });
+    console.log(await repo.checkoutInput('v1', ${JSON.stringify(baseline)}));
+  `], { encoding: 'utf8' }).trim();
   expect(input).toBe(join(agentRoot, 'inputs', 'project', 'v1'));
-  expect((await lstat(join(input, 'prototype/docs/guide.md'))).mode & 0o777).toBe(0o444);
+  expect((await lstat(join(input, 'prototype/docs/guide.md'))).mode & 0o777).toBe(0o440);
+  expect((await lstat(input)).mode & 0o7777).toBe(0o2550);
+  expect((await lstat(join(agentRoot, 'inputs/project'))).mode & 0o7777).toBe(0o2750);
+  expect((await lstat(join(input, 'prototype/docs/guide.md'))).gid).toBe((await lstat(join(agentRoot, 'inputs'))).gid);
+  await chmod(join(input, 'prototype/docs/guide.md'), 0o400);
+  await expect(shared.inputPath('v1')).rejects.toThrow('입력 자료 권한 오류');
+  await chmod(join(input, 'prototype/docs/guide.md'), 0o440);
+  const guide = join(input, 'prototype/docs/guide.md');
+  const gid = (await lstat(guide)).gid;
+  const other = process.getgroups?.().find(group => group !== gid);
+  if (other !== undefined) {
+    await chown(guide, -1, other);
+    await expect(shared.inputPath('v1')).rejects.toThrow('입력 자료 권한 오류');
+    await chown(guide, -1, gid);
+  }
+  expect(await shared.inputPath('v1')).toBe(input);
   // Runner 홈에는 작업 폴더·입력 사본을 만들지 않는다(bare 저장소·상태만)
   await expect(lstat(join(root, 'runner', 'worktrees', 'project', 'task-1'))).rejects.toThrow();
   // 재시작 뒤 같은 배치로 다시 열고 결과를 가져온다
   const reopened = await GitRepository.open(join(root, 'runner'), 'project', { agentRoot });
   expect(await reopened.recordedWorktrees()).toEqual(['task-1']);
   expect(await reopened.checkTask(baseline, baseline)).toEqual([]);
+});
+
+test('그룹 갱신 전 저장소 열기는 chmod·chgrp 전에 멈추고 모음 metadata를 보존한다', async () => {
+  git(source, 'push', 'origin', 'main');
+  const agentRoot = join(root, 'srv/agentwbs');
+  await mkdir(join(agentRoot, 'worktrees'), { recursive: true });
+  await mkdir(join(agentRoot, 'inputs'), { recursive: true });
+  await GitRepository.clone(join(root, 'runner'), 'project', remote, { agentRoot });
+  const paths = [agentRoot, join(agentRoot, 'inputs/project'), join(agentRoot, 'worktrees/project')];
+  const before = await Promise.all(paths.map(path => lstat(path, { bigint: true })));
+  const gid = (await lstat(agentRoot)).gid;
+  const primary = vi.spyOn(process, 'getgid').mockReturnValue(gid + 1);
+  const groups = vi.spyOn(process, 'getgroups').mockReturnValue([]);
+  try {
+    await expect(GitRepository.open(join(root, 'runner'), 'project', { agentRoot })).rejects.toThrow('그룹 갱신 필요');
+    const after = await Promise.all(paths.map(path => lstat(path, { bigint: true })));
+    expect(after.map(info => [info.mode, info.gid, info.ctimeNs])).toEqual(before.map(info => [info.mode, info.gid, info.ctimeNs]));
+  } finally { primary.mockRestore(); groups.mockRestore(); }
 });
 
 // M5·M7 통합: M7-01의 시작 정리(남은 ci- 검사 사본 회수)와 Q-08 전용 계정 배치(agentRoot)가 함께 동작해야 한다.

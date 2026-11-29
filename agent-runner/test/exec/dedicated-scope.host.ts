@@ -15,7 +15,7 @@ import { afterAll, expect, test } from 'vitest';
 import { AGENT_EXEC, AGENT_ROOT, AGENT_USER, agentControl, dedicatedUserIsolation, selectIsolation } from '../../src/cli/dedicated-user.ts';
 import { wrapperAgentFiles, wrapperAgentGit } from '../../src/git/agent-git.ts';
 import { installSubagents } from '../../src/exec/install.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { IsolationLayer, Launch } from '../../src/cli/isolation.ts';
 import { Launches, processInfo } from '../../src/exec/launches.ts';
 import { GitRepository } from '../../src/git/repository.ts';
@@ -245,11 +245,14 @@ test.runIf(installed && wrapperCurrent)(mismatch('작업 폴더 삭제: Agent가
   const source = join(root, 'source'), remote = join(root, 'remote.git');
   const git = (cwd: string, ...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgSign=false', ...args],
     { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }).stdout.trim();
-  const repositoryId = `host-perms-${String(process.pid)}`;
+  const repositoryId = `host-perms-${randomUUID()}`;
   const area = join(AGENT_ROOT, 'worktrees', repositoryId);
+  const inputs = join(AGENT_ROOT, 'inputs', repositoryId);
   const launches = new Launches(root, { hostId: 'host', bootId: 'boot' });
   try {
     await mkdir(join(source, 'src'), { recursive: true });
+    await mkdir(join(source, 'prototype/docs'), { recursive: true });
+    await writeFile(join(source, 'prototype/docs/guide.md'), 'host input');
     git(source, 'init', '-b', 'main');
     await writeFile(join(source, 'src/a.ts'), 'a');
     git(source, 'add', '-A'); git(source, 'commit', '-m', 'base');
@@ -257,13 +260,23 @@ test.runIf(installed && wrapperCurrent)(mismatch('작업 폴더 삭제: Agent가
     git(source, 'init', '--bare', '-b', 'main', remote);
     git(source, 'push', remote, 'main');
     const repo = await GitRepository.clone(join(root, 'runner'), repositoryId, remote, { agentRoot: AGENT_ROOT });
+    const input = await repo.checkoutInput('v1', base);
+    const guide = join(input, 'prototype/docs/guide.md');
     // 새 래퍼의 임의 명령(ci-run)은 실행마다 새 HOME(.awbs-home)이 있는 검사 사본에서만 돈다(조정자 결정 8). 실제 Runner도 ci-run은 검사 사본에만 쓴다.
     // 옛 래퍼 갈래(bwrap run)는 보통 작업 폴더에서 돈다. 어느 쪽이든 같은 removeWorktree 경로로 지운다.
     const work = wrapperCurrent ? await repo.createTaskCheckWorktree('task-1', base) : await repo.createWorktree('task-1', 'agent/TASK-1', base);
-    const launch = agentCommand(layer, work, ['sh', '-c', 'mkdir -p locked/inner && echo x > locked/inner/f && chmod 000 locked/inner locked && echo done']);
+    // 입력 EACCES와 Codex sandbox 초기화 실패를 모델 호출 없이 구분한다.
+    const sandbox = layer.wrap({ file: join(AGENT_ROOT, 'cli/codex/current/bin/codex'), args: ['-c', 'check_for_update_on_startup=false', '-c', 'sandbox_mode="read-only"', 'sandbox', '--', 'sh', '-c', 'test -r "$1" && cat "$1"', '_', guide], cwd: work, env: {}, stdin: '' }, 'Codex');
+    const sandboxOut: Buffer[] = [], sandboxErr: Buffer[] = [];
+    const sandboxResult = await runProcess({ launches, job: { id: 'input-sandbox', fence: 1, epoch: 0 }, launch: sandbox, register: async () => undefined, graceMs: 200,
+      stdout: bytes => { sandboxOut.push(bytes); }, stderr: bytes => { sandboxErr.push(bytes); } });
+    facts.inputSandbox = { code: sandboxResult.code, stderr: Buffer.concat(sandboxErr).toString('utf8') };
+    expect(sandboxResult.code).toBe(0);
+    expect(Buffer.concat(sandboxOut).toString('utf8')).toBe('host input');
+    const launch = agentCommand(layer, work, ['sh', '-c', 'test "$(id -u)" = "$3" && test -r "$1" && test ! -w "$1" && test ! -w "$2" && cat "$1" && mkdir -p locked/inner && echo x > locked/inner/f && chmod 000 locked/inner locked && echo done', '_', guide, input, String(agentUid)]);
     const out: Buffer[] = [];
     const result = await runProcess({ launches, job: { id: 'perms', fence: 1, epoch: 0 }, launch, register: async () => undefined, graceMs: 200, stdout: bytes => { out.push(bytes); } });
-    expect(Buffer.concat(out).toString('utf8').trim()).toBe('done');
+    expect(Buffer.concat(out).toString('utf8').trim()).toBe('host inputdone');
     expect(result.code).toBe(0);
     // Runner 계정은 Agent 소유 000 폴더를 열 수 없다.
     await expect(readdir(join(work, 'locked'))).rejects.toMatchObject({ code: 'EACCES' });
@@ -271,13 +284,20 @@ test.runIf(installed && wrapperCurrent)(mismatch('작업 폴더 삭제: Agent가
     expect(existsSync(work)).toBe(false);
     expect(await repo.recordedWorktrees()).toEqual([]);
     facts.removeWorktree = { work, agentChmod000: true, removedAfterFixPerms: true };
+    facts.inputAccess = { input, uid: agentUid, read: true, fileWritable: false, directoryWritable: false };
   } finally {
-    if (existsSync(area)) {
-      const control = agentControl(cfg, { kind: 'fix-perms', path: area });
-      await run(control.file, control.args);
-      await rm(area, { recursive: true, force: true });
+    try {
+      if (existsSync(area)) {
+        const control = agentControl(cfg, { kind: 'fix-perms', path: area });
+        await run(control.file, control.args);
+        await rm(area, { recursive: true, force: true });
+      }
+    } finally {
+      try {
+        spawnSync('chmod', ['-R', 'u+rwX', '--', inputs]);
+        await rm(inputs, { recursive: true, force: true });
+      } finally { await rm(root, { recursive: true, force: true }); }
     }
-    await rm(root, { recursive: true, force: true });
   }
 });
 

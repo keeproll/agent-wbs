@@ -417,10 +417,16 @@ cmd_fix_perms() {
   echo fixed
 }
 
+input_find() {
+  # 저장소 바로 아래의 비공개 복사만 뺀다. 공개 입력 안의 같은 이름은 반드시 검사한다.
+  find -P "$INPUTS_DIR" -regex "$INPUTS_DIR/[^/]+/\\.copy-[^/]+" -type d -prune -o "$@" -print -quit 2> /dev/null
+}
+
 # 그 폴더 아래(자신 포함)에 Agent가 쓸 수 있는 것이 하나라도 있으면 성공(0). 다 읽지 못하면 2(=확인 못 함).
 writable_below() {
   local found
-  found=$(find -P "$1" -writable -print -quit 2> /dev/null) || return 2
+  if [[ $1 == "$INPUTS_DIR" ]]; then found=$(input_find -writable) || return 2
+  else found=$(find -P "$1" -writable -print -quit 2> /dev/null) || return 2; fi
   [[ -n $found ]]
 }
 
@@ -442,6 +448,11 @@ cmd_check() {
   # 입력 자료 사본도 안쪽 파일까지 하나도 쓸 수 없어야 한다.
   rc=0; writable_below "$INPUTS_DIR" || rc=$?
   case $rc in 0) fail inputs_writable ;; 2) fail inputs_unverified ;; esac
+  # find의 폴더 순회만으로는 0400 파일의 읽기 실패를 알 수 없다.
+  local unreadable
+  rc=0; unreadable=$(input_find \( ! -readable -o \( -type d ! -executable \) \)) || rc=$?
+  if ((rc != 0)); then fail inputs_unverified
+  elif [[ -n $unreadable ]]; then fail inputs_unreadable; fi
   if [[ ! -x $NODE_DIR/node ]]; then fail node_missing; fi
   # DNS 설정을 읽을 수 있어야 Claude·Codex 서버 이름을 찾는다. WSL 링크(/etc/resolv.conf → /mnt/wsl/...)가 그대로면
   # /mnt가 막힌 Agent는 못 읽는다(fix7). 설정 파일이 아예 없는 PC는 여기서 보지 않는다.

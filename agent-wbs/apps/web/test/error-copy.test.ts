@@ -161,6 +161,20 @@ describe('조사 을/를', () => {
 
 /* ---------------- Codex 3차 리뷰 ---------------- */
 import { errorCopy, fieldLabel, lookup, readinessText, taskKeysOf } from '../src/shared/ui/errors.ts';
+
+it.each(['claude', 'codex', 'inputs'])('준비 점검 %s의 그룹 갱신 실패는 고정 안내로 표시한다', key => {
+  const detail = `${key === 'inputs' ? '입력 자료를 Agent가 읽을 수 없음: ' : ''}Runner 그룹 갱신 필요: secret-token`;
+  const shown = readinessText({ key, status: 'fail', detail });
+  expect(shown.result).toBe('Runner 그룹 갱신이 필요합니다.');
+  expect(shown.fix).toContain('사용자 서비스 관리자 재시작');
+  expect(JSON.stringify(shown)).not.toContain('secret-token');
+});
+
+it('준비 점검 입력 오류는 외부 경로를 노출하지 않고 읽기 권한 안내를 표시한다', () => {
+  const shown = readinessText({ key: 'inputs', status: 'fail', detail: 'EACCES /private/input.md' });
+  expect(shown.result).toBe('입력 자료의 Agent 읽기 권한을 확인하지 못했습니다.');
+  expect(JSON.stringify(shown)).not.toContain('/private');
+});
 import { holdReasonText, issueText } from '../src/features/change/model.ts';
 import { deliveryError } from '../src/features/settings/notify/NotifyTab.tsx';
 import { errorText } from '../src/features/settings/notify/Connection.tsx';
