@@ -463,6 +463,7 @@ describe.skipIf(!usable)('awbs-agent-exec 실행 래퍼(bash, 실제 실행)', (
     const cliArgs = l.args.slice(l.args.lastIndexOf('--') + 2);
     expect(got.args).toEqual(cliArgs);
     expect(got.args).toContain('sandbox_mode="workspace-write"');
+    expect(got.args).toContain('default_permissions="awbs-workspace"');
     expect(got.stdin).toBe('TASK-0001 지시문');
     expect(got.cwd).toBe(worktree);
     expect(got.env.HOME).toBe(home);

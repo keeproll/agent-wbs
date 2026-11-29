@@ -117,6 +117,19 @@ describe('sessionOptions — 관측 등급 조합의 「옵션」(readiness cli[
     }
   });
 
+  test('읽기 전용: 격리 계층의 readOnlyFlags는 sandbox_mode="read-only" 뒤에 붙고, 없으면 sandbox_mode만 쓴다', () => {
+    const profiled: IsolationLayer = { ...TEST_ISOLATION, readOnlyFlags: (agent) => (agent === 'Codex' ? ['-c', 'default_permissions="ro"'] : ['--never-used']) };
+    const ro = buildLaunch('Codex', '/bin/codex', { ...spec, readOnly: true }, { ...opts, isolation: profiled });
+    const at = ro.args.indexOf('sandbox_mode="read-only"');
+    expect(ro.args.slice(at - 1, at + 3)).toEqual(['-c', 'sandbox_mode="read-only"', '-c', 'default_permissions="ro"']);
+    expect(sessionOptions('Codex', profiled, 'new', true)).toMatch(/-c sandbox_mode="read-only" -c default_permissions="ro"$/);
+    expect(buildLaunch('Codex', '/bin/codex', spec, { ...opts, isolation: profiled }).args).not.toContain('default_permissions="ro"');
+    // Claude 읽기 전용은 도구 제한이다. Codex 전용 옵션이 섞이지 않는다.
+    expect(buildLaunch('Claude', '/bin/claude', { ...spec, readOnly: true }, { ...opts, isolation: profiled }).args).not.toContain('--never-used');
+    const plain = buildLaunch('Codex', '/bin/codex', { ...spec, readOnly: true }, opts);
+    expect(plain.args.filter((a) => a.startsWith('default_permissions'))).toEqual([]);
+  });
+
   test('Planning 읽기 전용·재개는 각각 별도 조합이며 차단 옵션을 유지한다', () => {
     for (const agent of ['Codex', 'Claude'] as const) for (const readOnly of [false, true]) for (const kind of ['new', 'resume'] as const) {
       const launch = buildLaunch(agent, '/bin/x', { ...spec, readOnly, ...(kind === 'resume' && { resume: 'session-1' }) }, opts);
