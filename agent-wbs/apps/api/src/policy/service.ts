@@ -8,6 +8,7 @@ import { ApiError, assertSameVersion, invalid, isUuid, json } from '../changes/h
 import { requestEstimate } from '../planning/estimate.ts';
 import { writeResumeRegrade } from './resume.ts';
 import { capPlanningGrade } from './effort-cap.ts';
+import { DEFAULT_SUBAGENTS_ENABLED } from './subagents-enabled.ts';
 import { resolveGrade } from '../runner/service.ts';
 import { RunnerRepository } from '../runner/repository.ts';
 import { touchSetting, type SettingGroup } from '../settings/version.ts';
@@ -27,7 +28,7 @@ const PLANNING = 'Planning Agent';
 const TERMINAL: readonly TaskStatus[] = ['done', 'cancelled'];
 
 /** G§4.6 「Claude 개발 → Codex QA」를 기본 Workflow로 한다(milestones §1 담당 기준과 같다). */
-const DEFAULT_WORKFLOW = { devAgent: 'Claude', qaAgent: 'Codex', subagentsEnabled: false } as const;
+const DEFAULT_WORKFLOW = { devAgent: 'Claude', qaAgent: 'Codex', subagentsEnabled: DEFAULT_SUBAGENTS_ENABLED } as const;
 
 interface WorkflowJson { devAgent?: Agent; qaAgent?: Agent; subagentsEnabled?: boolean }
 

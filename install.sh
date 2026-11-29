@@ -440,6 +440,8 @@ AWBS_WEB_PORT=$web_port
 AWBS_PROD_HOME=$P/etc
 AWBS_SECRET_GID=$gid
 AWBS_DB_NAME=awbs
+# 최대 Effort 상한(low·medium·high). Runner 설정(agent-runner etc)의 AWBS_AGENT_MAX_EFFORT와 같은 값을 둔다.
+AWBS_AGENT_MAX_EFFORT=high
 EOF
   install -o "$OWNER" -g "$OWNER_GROUP" -m 0644 "$t" "$ENV_FILE"; rm -f "$t"
   changed "etc/agent-wbs.env"
@@ -447,7 +449,13 @@ else
   kept "etc/agent-wbs.env"
   grep -qx "AWBS_SECRET_GID=$gid" "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_SECRET_GID가 그룹 $SECRET_GROUP($gid)과 다릅니다. 손으로 확인하세요."
   grep -qx "AWBS_STACK=$stack" "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_STACK이 --stack=$stack 과 다릅니다."
+  # 옛 설치 설정에는 Effort 상한 줄이 없다. 기본 high를 한 번만 덧붙인다(있으면 owner 값을 그대로 둔다).
+  if ! grep -q '^AWBS_AGENT_MAX_EFFORT=' "$ENV_FILE"; then
+    printf '%s\n' '# 최대 Effort 상한(low·medium·high). Runner 설정의 AWBS_AGENT_MAX_EFFORT와 같은 값을 둔다.' 'AWBS_AGENT_MAX_EFFORT=high' >> "$ENV_FILE"
+    changed "etc/agent-wbs.env: AWBS_AGENT_MAX_EFFORT=high 추가"
+  fi
 fi
+grep -Eq '^AWBS_AGENT_MAX_EFFORT=(low|medium|high)$' "$ENV_FILE" || die "etc/agent-wbs.env의 AWBS_AGENT_MAX_EFFORT는 low·medium·high 중 하나여야 합니다(Runner와 같은 규칙)." 
 
 say "6. 이미지"
 if [[ -n "$image_tag" ]]; then kept "이미지 awbs-app:$tag·awbs-web:$tag (--image-tag)"

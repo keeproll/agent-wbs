@@ -9,6 +9,7 @@
 - `AWBS_IMAGE_TAG`: 필수 이미지 꼬리표. `awbs-app:<tag>`, `awbs-web:<tag>`를 먼저 빌드한다. compose는 빌드·pull하지 않는다.
 - `AWBS_WEB_PORT`: 기본 8443. 호스트 127.0.0.1에만 바인드한다. Origin은 화면의 https 주소와 맞춘다. 비밀 PIN 설정은 pin-only-interface.md를 따른다.
 - `AWBS_DB_NAME`: 기본 awbs. 볼륨 이름은 `<AWBS_STACK>-pgdata`, `<AWBS_STACK>-data` 그대로다.
+- `AWBS_AGENT_MAX_EFFORT`: 기본 high, low·medium·high만. api·worker 둘 다 받는다(최대 Effort 상한). Runner 설정과 같은 값을 둔다. 설치기는 `etc/agent-wbs.env`에 `AWBS_AGENT_MAX_EFFORT=high`를 넣고, 옛 설정 파일에 없으면 한 번 덧붙인다.
 - API만 `AWBS_TLS_CERT_FILE=/run/secrets/api_crt`, `AWBS_TLS_KEY_FILE=/run/secrets/api_key`를 받는다. DB 사용하는 모든 앱은 `/run/secrets/ca_crt`로 verify-full 한다. api에만 api 키, web에만 web 키, postgres에만 db 키를 붙인다.
 - postgres는 `user: 999:999`와 추가 그룹으로 시작한다. nginx 내부 포트는 8443, API는 같은 네트워크 공간의 127.0.0.1:3100이다.
 - API https 헬스체크용 CA 환경은 API 컨테이너에만 둔다. Runner의 CA 고정 정책과는 별개다.

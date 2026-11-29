@@ -15,6 +15,7 @@ import { GitRepo } from './git-observe.ts';
 import { draft, met, task } from './project-fixture.ts';
 import { snapshotHash, wbsSnapshot } from '../src/planning/job-snapshot.ts';
 import { judgedContentHash } from '../src/tasks/hash.ts';
+import { RUNNER_BLOCKS_SUBAGENTS } from '../src/policy/subagents-enabled.ts';
 
 /*
  * M2-03 프로젝트 등록·기술 결정·bootstrap·초기 WBS 승인·입력 변경·분석 안 함(G§4.2, contracts §2.2·§3.3).
@@ -643,9 +644,10 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
     expectShape('claimJob', 200, response.json());
     return response.json<{ job: { id: string; fence: number; kind: string; leaseUntil: string; payload: Record<string, unknown> } }>().job;
   }
-  // M5·M7 통합: M5-06부터 system seed가 검토된 하위 Agent v1을 허용 상태로 넣는다. 기대값은 지금 허용된 정의 전체다(def_key 순).
-  const allowedSubagentDefs = async () => (await ownerPool.query(`select distinct on (def_key) id,def_key as "defKey",version,agent,role
-    from subagent_defs where allowed order by def_key,version desc`)).rows as Record<string, unknown>[];
+  // M5·M7 통합: M5-06부터 system seed가 검토된 하위 Agent v1을 허용 상태로 넣는다.
+  // FIX-S 리뷰 1: 전역 사용 기본 꺼짐이고 Runner가 하위 Agent를 막는 동안(RUNNER_BLOCKS_SUBAGENTS)은 허용 정의가 있어도 초안 요청에 넘기지 않는다.
+  const allowedSubagentDefs = async () => (RUNNER_BLOCKS_SUBAGENTS ? [] : (await ownerPool.query(`select distinct on (def_key) id,def_key as "defKey",version,agent,role
+    from subagent_defs where allowed order by def_key,version desc`)).rows) as Record<string, unknown>[];
   async function confirmed() {
     await resetDb();
     forgetRunnerView();
@@ -880,13 +882,20 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
       planning: { id: started.json<{ id: string }>().id, title: '알림 개편', scope: '알림 API' } });
   });
 
-  test('허용한 하위 Agent 정의의 ID·버전·역할을 초기 분석과 후속 job에 전달한다', async () => {
+  test('허용한 하위 Agent 정의는 전역 사용이 켜지고 Runner가 막지 않을 때만 후속 job에 전달한다', async () => {
     const id = (await ownerPool.query<{ id: string }>(`insert into subagent_defs(def_key,version,agent,role,tools,sandbox,text,hash,allowed)
       values('srv4-dev',1,'Claude','dev','{}','workspace-write','개발 역할',$1,true) returning id`, ['a'.repeat(64)])).rows[0]?.id;
+    const previous = (await ownerPool.query('select workflow from app_settings where singleton')).rows[0]?.workflow as unknown;
     try {
+      // 전역 사용을 켠다. Runner가 막는 동안에는 그래도 넘기지 않는다(FIX-S 리뷰 1).
+      await ownerPool.query("update app_settings set workflow=coalesce(workflow,'{}'::jsonb) || '{\"subagentsEnabled\":true}'::jsonb where singleton");
       const { job } = await confirmed();
-      expect(job.payload.subagentDefs).toContainEqual({ id, defKey: 'srv4-dev', version: 1, agent: 'Claude', role: 'dev' });
-    } finally { await ownerPool.query('update subagent_defs set allowed=false where id=$1', [id]); }
+      if (RUNNER_BLOCKS_SUBAGENTS) expect(job.payload.subagentDefs).toEqual([]);
+      else expect(job.payload.subagentDefs).toContainEqual({ id, defKey: 'srv4-dev', version: 1, agent: 'Claude', role: 'dev' });
+    } finally {
+      await ownerPool.query('update subagent_defs set allowed=false where id=$1', [id]);
+      await ownerPool.query('update app_settings set workflow=$1 where singleton', [previous]);
+    }
   });
 
   test('R1: 무관한 Task의 상태·내용 변경은 허용하고 인접 Task의 내용 변경은 거부한다', async () => {

@@ -5,6 +5,7 @@ import { attemptKey, placeModel, modelRanks, taskBranch, type ModelSettings, typ
 import assert from 'node:assert/strict';
 import { syncPlanningJob } from '../project/jobs.ts';
 import { PlatformError } from '../platform/errors.ts';
+import { DEFAULT_SUBAGENTS_ENABLED } from '../policy/subagents-enabled.ts';
 
 export function required<T>(value: T | null | undefined): T { assert(value !== null && value !== undefined); return value; }
 
@@ -89,7 +90,7 @@ export class RunnerRepository {
   async input(project: string, id: string | null = null) { return (await this.client.query<{ id: string; v: number; commit_sha: string }>('select id,v,commit_sha from input_versions where project_id=$1 and ($2::uuid is null or id=$2) order by v desc limit 1', [project,id])).rows[0]; }
   async subagents(task: string, role: string) {
     return (await this.client.query<typeof schema.subagentDefs.$inferSelect>(`select d.* from task_subagents s join subagent_defs d on d.id=s.subagent_id where s.task=$1 and s.role=$2
-      and coalesce((select (workflow->>'subagentsEnabled')::boolean from app_settings where singleton),false)`, [task, role])).rows;
+      and coalesce((select (workflow->>'subagentsEnabled')::boolean from app_settings where singleton),$3)`, [task, role, DEFAULT_SUBAGENTS_ENABLED])).rows;
   }
   async event(job: Job, kind: string, code: string | null = null, detail: object = {}) {
     await this.client.query('insert into runner_job_events(project_id,job,kind,code,detail) values($1,$2,$3,$4,$5)', [job.project_id, job.id, kind, code, detail]);

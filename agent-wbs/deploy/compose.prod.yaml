@@ -11,6 +11,7 @@
 #   AWBS_SECRET_GID 비밀 파일을 읽는 awbs-secret의 숫자 그룹 번호. 필수.
 #   AWBS_WEB_PORT   화면 주소의 포트. 기본 8443. 127.0.0.1에만 연다.
 #   AWBS_DB_NAME    DB 이름. 기본 awbs
+#   AWBS_AGENT_MAX_EFFORT  최대 Effort 상한(B-5). 기본 high, low·medium·high만. api·worker 모두 받는다. Runner(etc/agent-runner.env)와 같은 값을 둔다.
 #   AWBS_IMAGE_TAG  이미지 꼬리표. **꼭 정한다(기본값 없음).** 보통 $AWBS_PROD_HOME/deploy.env에 적어 두고 --env-file로 넘긴다.
 #
 # 이 파일은 이미지를 만들지 않는다(build 항목 없음, pull_policy: never).
@@ -28,6 +29,8 @@ x-app: &app
     AWBS_DB_HOST: postgres
     AWBS_DB_NAME: ${AWBS_DB_NAME:-awbs}
     LOG_LEVEL: ${LOG_LEVEL:-info}
+    # 서버의 Effort 상한(B-5). Runner와 다르면 서버가 허용한 등급을 Runner가 거부한다 — 두 설정을 같이 바꾼다.
+    AWBS_AGENT_MAX_EFFORT: ${AWBS_AGENT_MAX_EFFORT:-high}
   group_add:
     - ${AWBS_SECRET_GID:?AWBS_SECRET_GID(비밀 파일 그룹 번호)를 정하세요}
   secrets:

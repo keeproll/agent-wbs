@@ -1,13 +1,19 @@
 import { capGrade, DEFAULT_EFFORT_CAP, EFFORT_CAPS, effortCapNote, isEffortCap, type Agent, type EffortCap } from '@awbs/shared';
 
+/** 운영에서 받는 값. Runner `PaidCalls`(agent-runner src/exec/paid-calls.ts)와 같은 범위다. */
+export const OPERATING_EFFORT_CAPS: readonly EffortCap[] = ['low', 'medium', 'high'];
+
 /**
  * 서버가 아는 최대 Effort 상한(B-5). Runner와 같은 환경 변수 `AWBS_AGENT_MAX_EFFORT`를 읽는다(기본 high, low·medium·high만).
  * 왜 환경 변수인가: 상한은 owner가 유료 검증 예산과 함께 정하는 운영 값이고, Runner 쪽 값과 같은 이름·같은 규칙이어야 둘이 어긋나지 않는다.
+ * 운영 compose는 api·worker에 같은 값을 넘긴다(deploy/compose.prod.yaml, 설치 설정 etc/agent-wbs.env).
+ * xhigh·max는 시험(NODE_ENV=test)에서만 받는다: 상한 없는 등급 정책(G§7.3 상향)을 검사하는 기존 시험용이며, 운영 Runner는 그 값을 거부한다.
  * 시작할 때 `loadConfig`가 한 번 검사하므로 잘못된 값이면 API·worker·관리 명령이 뜨지 않는다.
  */
 export function effortCap(env: NodeJS.ProcessEnv = process.env): EffortCap {
   const value = env.AWBS_AGENT_MAX_EFFORT ?? DEFAULT_EFFORT_CAP;
-  if (!isEffortCap(value)) throw new Error(`AWBS_AGENT_MAX_EFFORT는 ${EFFORT_CAPS.join('·')} 중 하나여야 합니다.`);
+  const allowed: readonly string[] = env.NODE_ENV === 'test' ? EFFORT_CAPS : OPERATING_EFFORT_CAPS;
+  if (!isEffortCap(value) || !allowed.includes(value)) throw new Error(`AWBS_AGENT_MAX_EFFORT는 ${OPERATING_EFFORT_CAPS.join('·')} 중 하나여야 합니다(Runner와 같은 범위).`);
   return value;
 }
 

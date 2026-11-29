@@ -10,7 +10,7 @@ import { assertEditable, assertVersion, changed, LEAD, lockGraph, lockTask, reco
 import { ApiError } from '../changes/http.ts';
 import { applyRegrade } from '../policy/service.ts';
 import { capPlanningGrade } from '../policy/effort-cap.ts';
-import { subagentsEnabled } from '../policy/subagents-enabled.ts';
+import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { judgedTasks } from '../policy/judged.ts';
 import { assertGradeChange, assertJob } from './jobs.ts';
 import { clientOf } from './proposals.ts';
@@ -169,9 +169,9 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
       await history({ kind: '등급', text: `${role} 등급 ${grade.modelId} ${grade.effort} — ${grade.reason}`, before: current ? `${current.model_id} ${current.effort}` : null, after: `${grade.modelId} ${grade.effort}`, ref: { field: `grades.${role}` } });
     }
     // 하위 Agent 사용이 꺼져 있으면(B-4) 지정을 바꾸지 않는다. 거부하지 않는 이유: Task 판단은 유료 호출이고, 끈 동안 지정은 실행에 쓰이지 않는다.
-    const enabled = await subagentsEnabled(client);
+    const enabled = await subagentDesignationAllowed(client);
     if (!enabled && (body.subagents.dev.length || body.subagents.qa.length)) {
-      await history({ kind: '하위 Agent', text: `하위 Agent 사용이 꺼져 있어 지정하지 않음 — 제안 개발 ${body.subagents.dev.join(', ') || '없음'} · 검증 ${body.subagents.qa.join(', ') || '없음'}`,
+      await history({ kind: '하위 Agent', text: `하위 Agent 사용이 꺼져 있거나 Runner가 하위 Agent를 막고 있어 지정하지 않음 — 제안 개발 ${body.subagents.dev.join(', ') || '없음'} · 검증 ${body.subagents.qa.join(', ') || '없음'}`,
         before: null, after: null, ref: { field: 'subagents' } });
     }
     for (const role of enabled ? ['dev', 'qa'] as const : []) {

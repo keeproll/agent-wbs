@@ -55,8 +55,8 @@
   - FK 기본 `ON DELETE RESTRICT`. (가리키는 행이 있으면 지우지 못하게 막는다.)
   - 이력·추가 전용·실행 기록은 초기화 함수에서만 물리 삭제한다.
   - 계약에 삭제 API가 있는 비이력 관계·설정·토큰은 아래 표에서만 앱이 직접 삭제할 수 있다. 삭제하는 트랜잭션에서 이력을 함께 남긴다.
-    - 표: `task_dependencies`, `checklist_items`, `task_specs`, `task_designs`, `task_outputs`, `task_grades`, `task_subagents`, `task_design_items`, `task_source_links`, `mail_recipients`, `blackout_days`, `lead_sessions`, `login_guards`, `remembered_devices`, `runner_tokens`, `secrets`, `file_delete_queue`.
-    - 쓰이는 곳의 예: 의존성 삭제(`DELETE /api/dependencies/:id`), 체크리스트 삭제, 등급 해제, 수신자 삭제, 로그아웃·토큰 폐기, 파일 삭제 worker의 성공 처리.
+    - 표: `task_dependencies`, `checklist_items`, `task_specs`, `task_designs`, `task_outputs`, `task_grades`, `task_subagents`, `task_design_items`, `task_source_links`, `mail_recipients`, `blackout_days`, `lead_sessions`, `login_guards`, `remembered_devices`, `runner_tokens`, `secrets`, `file_delete_queue`, `cli_observation_grades`(0051).
+    - 쓰이는 곳의 예: 의존성 삭제(`DELETE /api/dependencies/:id`), 체크리스트 삭제, 등급 해제, 수신자 삭제, 로그아웃·토큰 폐기, 파일 삭제 worker의 성공 처리, 관측 등급 해제(`agent-wbs grades unset`, 해제 전 값은 `task_history` 설정 이력에 남는다).
     - 예: 선행 관계 삭제는 허용하지만 Task 이력 삭제는 금지다.
   - `change_events`는 7일 보존 정리 함수로만 지운다.
   - Task는 `deleted_at` soft delete, CP 취소는 `cancelled`. soft delete는 행을 지우지 않고 「지움」 표시만 하는 방식이다.

@@ -1,5 +1,6 @@
 // M8 실행 전 서버 쪽 막힘·위험 고치기(FIX-S): B-2 관측 등급 관리 명령, B-4 하위 Agent 사용 끄기, B-5 최대 Effort 상한 — 실제 PostgreSQL.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { gradeLockKey } from '../src/platform/grades-cli.ts';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
 import { judgedTasks } from '../src/policy/judged.ts';
 import { applyRegrade } from '../src/policy/service.ts';
@@ -92,6 +93,43 @@ describe('B-2 관측 등급 관리 명령(agent-wbs grades → auth grades)', ()
   });
 });
 
+describe('B-2 동시 최초 등록(FIX-S 리뷰 3)', () => {
+  const run = (...args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+    const child = spawn(process.execPath, ['--conditions=awbs-source', new URL('../src/platform/auth-cli.ts', import.meta.url).pathname, 'grades', ...args],
+      { env: { DATABASE_URL: appUrl } });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (b: Buffer) => { stdout += b.toString(); });
+    child.stderr.on('data', (b: Buffer) => { stderr += b.toString(); });
+    child.on('close', (status) => { done({ status, stdout, stderr }); });
+  });
+
+  test('같은 새 키를 두 명령이 동시에 등록하면 두 번째 이력의 변경 전 값은 첫 번째 등급이다', async () => {
+    const key = { cli: 'Claude' as const, version: '9.9.9', model: 'claude-opus-5-5', options: '-p --race' };
+    const args = ['--cli', key.cli, '--version', key.version, '--model', key.model, '--options', key.options];
+    // 시험 연결이 같은 잠금을 먼저 잡아 두 명령이 모두 「변경 전 값 읽기」 앞에서 기다리게 한 뒤 놓는다.
+    const holder = await h.owner.connect();
+    try {
+      await holder.query('begin');
+      await holder.query('select pg_advisory_xact_lock(hashtextextended($1,0))', [gradeLockKey(key)]);
+      const a = run('set', ...args, '--grade', 'verified');
+      const b = run('set', ...args, '--grade', 'partial');
+      const waiting = async () => (await h.owner.query<{ n: number }>("select count(*)::int n from pg_locks where locktype='advisory' and not granted")).rows[0]?.n ?? 0;
+      for (let i = 0; i < 300 && await waiting() < 2; i++) await new Promise((r) => setTimeout(r, 50));
+      expect(await waiting()).toBe(2);
+      await holder.query('commit');
+      const results = await Promise.all([a, b]);
+      for (const r of results) expect(r.status, r.stderr).toBe(0);
+    } finally { holder.release(); }
+    const history = (await h.owner.query<{ before: { grade: string } | null; after: { grade: string } }>(
+      "select before,after from task_history where ref->>'key'='obs-grades' and after->>'version'='9.9.9' order by at,id")).rows;
+    expect(history).toHaveLength(2);
+    expect(history[0]?.before).toBeNull();
+    expect(history[1]?.before?.grade).toBe(history[0]?.after.grade);
+    const final = (await h.owner.query<{ grade: string }>("select grade from cli_observation_grades where version='9.9.9'")).rows;
+    expect(final).toHaveLength(1);
+  });
+});
+
 describe('B-5 최대 Effort 상한(AWBS_AGENT_MAX_EFFORT, 기본 high)', () => {
   test('팀장 고정 등급은 상한을 넘으면 저장하지 않는다(400 EFFORT_LIMIT)', async () => {
     const view = (await h.lead('GET', '/api/tasks/TASK-0001')).body;
@@ -163,7 +201,31 @@ describe('B-4 하위 Agent 사용 끄기', () => {
     expect(plan.status, JSON.stringify(plan.body)).toBe(204);
     expect((await h.owner.query('select count(*)::int n from task_subagents where task=$1', [f.tasks['TASK-0002']])).rows[0]?.n).toBe(0);
     expect((await h.owner.query("select kind,text from task_history where task=$1 and kind='하위 Agent'", [f.tasks['TASK-0002']])).rows)
-      .toEqual([{ kind: '하위 Agent', text: expect.stringContaining('하위 Agent 사용이 꺼져 있어 지정하지 않음') }]);
+      .toEqual([{ kind: '하위 Agent', text: expect.stringContaining('하위 Agent 사용이 꺼져 있거나 Runner가 하위 Agent를 막고 있어 지정하지 않음') }]);
     await setSubagents(true);
+  });
+
+  test('전역 사용을 켜도 Runner가 하위 Agent를 막는 동안에는 Task 판단의 지정을 바꾸지 않는다(FIX-S 리뷰 1)', async () => {
+    const def = (await subagentSettings()).defs.find((d) => d.agent === 'Claude' && d.allowed);
+    await setSubagents(true);
+    expect((await subagentSettings()).enabled).toBe(true);
+    const jobId = await job(['TASK-0003']);
+    const plan = await h.runner('POST', '/api/planning/tasks/TASK-0003/plan', {
+      jobId, fence: 1, grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: '구현' }, qa: { modelId: 'gpt-6.2-sol', effort: 'high', reason: '검증' } },
+      subagents: { dev: [def?.id], qa: [], basis: '도움' }, conflictGroup: null,
+    });
+    expect(plan.status, JSON.stringify(plan.body)).toBe(204);
+    expect((await h.owner.query('select count(*)::int n from task_subagents where task=$1', [f.tasks['TASK-0003']])).rows[0]?.n).toBe(0);
+    expect((await h.owner.query("select text from task_history where task=$1 and kind='하위 Agent'", [f.tasks['TASK-0003']])).rows)
+      .toEqual([{ text: expect.stringContaining('Runner가 하위 Agent를 막고 있어 지정하지 않음') }]);
+  });
+
+  test('저장값이 없으면(빈 DB) 화면·Planning·실행 모두 꺼짐으로 읽는다', async () => {
+    const previous = (await h.owner.query('select workflow from app_settings where singleton')).rows[0]?.workflow as unknown;
+    try {
+      await h.owner.query('update app_settings set workflow=null where singleton');
+      expect((await subagentSettings()).enabled).toBe(false);
+      expect((await h.runner('GET', '/api/runner/tasks/TASK-0001/subagents?role=dev')).body).toEqual({ enabled: false, items: [] });
+    } finally { await h.owner.query('update app_settings set workflow=$1 where singleton', [previous]); }
   });
 });

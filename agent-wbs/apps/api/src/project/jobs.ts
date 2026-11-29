@@ -1,5 +1,5 @@
 import { changeEvent, enqueueJob, iso, type Db } from './db.ts';
-import { subagentsEnabled } from '../policy/subagents-enabled.ts';
+import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { ProjectError } from './errors.ts';
 import { BOOT_STEPS, INPUT_STEPS, LEAD_STEPS, waitingForLead, type StepStatus } from './steps.ts';
 import { techSnapshot, wbsSnapshot } from '../planning/job-snapshot.ts';
@@ -113,7 +113,7 @@ export async function followUpJob(db: Db, job: PlanningJob, epoch: number, chang
   const context = job.kind === 'input_diff' ? { wbs: await wbsSnapshot(db, job.project_id) } : {
     techConstraints: (await db.query('select id,name,level,condition from tech_constraints where project_id=$1 order by name,id', [job.project_id])).rows,
     // 하위 Agent 사용을 끄면 정의를 넘기지 않는다(B-4). Planning은 빈 목록이면 Task에 하위 Agent를 지정하지 않는다(Runner 초안 검사도 빈 목록 기준).
-    subagentDefs: await subagentsEnabled(db)
+    subagentDefs: await subagentDesignationAllowed(db)
       ? (await db.query('select distinct on (def_key) id,def_key as "defKey",version,agent,role from subagent_defs where allowed order by def_key,version desc')).rows
       : [],
     ...await techSnapshot(db, job.project_id),

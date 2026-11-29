@@ -13,7 +13,7 @@ import {
 import { draftErrors, draftHolds, draftSplitSummary, storeDraft, type DraftInput, type StoredDraft } from './draft.ts';
 import { ProjectError } from './errors.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
-import { subagentsEnabled } from '../policy/subagents-enabled.ts';
+import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { nextMdList, type PathChange } from './inputs.ts';
 import {
   bootstrapJob, createPlanningJob, currentRunnerJob, followUpJob, lockPlanningJob, log, resetSteps, setStep, steps, syncPlanningJob, type PlanningJob,
@@ -303,10 +303,10 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
     }
   });
   // 하위 Agent 사용이 꺼져 있으면 정의를 넘기지 않았으므로(B-4) 지정도 받지 않는다. Runner 초안 검사(빈 허용 목록)와 같은 판단이다.
-  if (!await subagentsEnabled(db)) {
+  if (!await subagentDesignationAllowed(db)) {
     draft.tasks.forEach((task, i) => {
       for (const role of ['dev', 'qa'] as const) {
-        if (task.subagents[role].length) errors.push({ path: `tasks.${String(i)}.subagents.${role}`, rule: 'disabled', message: '하위 Agent 사용이 꺼져 있습니다. 하위 Agent를 지정하지 마세요.' });
+        if (task.subagents[role].length) errors.push({ path: `tasks.${String(i)}.subagents.${role}`, rule: 'disabled', message: '하위 Agent 사용이 꺼져 있거나 Runner가 하위 Agent를 막고 있습니다. 하위 Agent를 지정하지 마세요.' });
       }
     });
   }

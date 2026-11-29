@@ -79,6 +79,9 @@ export function parseGrades(args: readonly string[]): Parsed {
   return out;
 }
 
+/** 같은 관측 키(CLI·버전·모델·옵션)의 관리 명령을 줄 세우는 잠금 이름. */
+export const gradeLockKey = (key: GradeKey) => `obs-grade:${JSON.stringify([key.cli, key.version, key.model, key.options])}`;
+
 interface GradeRow { cli: string; version: string; model: string; options: string; grade: string; verified_at: Date | null; notes: string; updated_at: Date }
 const view = (r: GradeRow) => ({ cli: r.cli, version: r.version, model: r.model, options: r.options, grade: fromDb(OBSERVATION_GRADE, r.grade),
   verifiedAt: r.verified_at?.toISOString() ?? null, notes: r.notes, updatedAt: r.updated_at.toISOString() });
@@ -110,6 +113,8 @@ export async function gradesCommand(pool: Pool, args: readonly string[], write: 
     await client.query('begin');
     const where = 'cli=$1 and version=$2 and model=$3 and options=$4';
     const values = [key.cli, key.version, key.model, key.options];
+    // 처음 등록하는 키는 잠글 행이 없다. 같은 네 키의 set·unset을 트랜잭션 잠금으로 줄 세운 뒤 변경 전 값을 읽는다(FIX-S 리뷰 3).
+    await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))', [gradeLockKey(key)]);
     const before = (await client.query<GradeRow>(`select cli,version,model,options,grade,verified_at,notes,updated_at from cli_observation_grades where ${where} for update`, values)).rows[0];
     let after: GradeRow | undefined;
     if (parsed.command === 'set') {

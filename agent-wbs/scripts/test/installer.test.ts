@@ -130,6 +130,8 @@ describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', (
     expect(env).toContain(`AWBS_PROD_HOME=${P}/etc`);
     expect(env).toContain(`AWBS_SECRET_GID=${myGid}`);
     expect(env).toContain('AWBS_WEB_PORT=8443');
+    // FIX-S 리뷰 2: 서버 Effort 상한도 설치 설정에 둔다(Runner와 같은 기본 high).
+    expect(env).toMatch(/^AWBS_AGENT_MAX_EFFORT=high$/m);
     expect(await readlink(join(P, 'current'))).toBe(`releases/${head}`);
     expect(existsSync(join(P, 'current/contracts.sha256'))).toBe(true);
     expect(existsSync(join(P, 'current/deploy/compose.prod.yaml'))).toBe(true);
@@ -157,6 +159,28 @@ describe('T-17 설치·두 번 실행·업그레이드·되돌리기·제거', (
     // 두 번째는 다시 빌드하지 않는다
     expect((await calls(state)).match(/docker build .*awbs-app/g)?.length).toBe(1);
   });
+
+  test('옛 설치 설정에 Effort 상한이 없으면 high를 한 번만 덧붙이고, owner 값은 그대로 두며, 잘못된 값은 거부한다(FIX-S 리뷰 2)', async () => {
+    const state = await newState('effort');
+    const prefix = join(root, 'p-effort');
+    const envFile = join(prefix, 'agent-wbs/etc/agent-wbs.env');
+    expect((await install(state, prefix)).code).toBe(0);
+    const original = await readFile(envFile, 'utf8');
+    await writeFile(envFile, original.split('\n').filter((l) => !l.includes('AWBS_AGENT_MAX_EFFORT') && !l.includes('최대 Effort')).join('\n'));
+    const upgraded = await install(state, prefix);
+    expect(upgraded.code, upgraded.out).toBe(0);
+    expect(upgraded.out).toContain('AWBS_AGENT_MAX_EFFORT=high 추가');
+    expect((await readFile(envFile, 'utf8')).match(/^AWBS_AGENT_MAX_EFFORT=/gm)).toEqual(['AWBS_AGENT_MAX_EFFORT=']);
+    const again = await install(state, prefix);
+    expect(again.out).toContain('완료: 바뀐 것 0 개');
+    await writeFile(envFile, (await readFile(envFile, 'utf8')).replace('AWBS_AGENT_MAX_EFFORT=high', 'AWBS_AGENT_MAX_EFFORT=medium'));
+    expect((await install(state, prefix)).code).toBe(0);
+    expect(await readFile(envFile, 'utf8')).toMatch(/^AWBS_AGENT_MAX_EFFORT=medium$/m);
+    await writeFile(envFile, (await readFile(envFile, 'utf8')).replace('AWBS_AGENT_MAX_EFFORT=medium', 'AWBS_AGENT_MAX_EFFORT=max'));
+    const bad = await install(state, prefix);
+    expect(bad.code).not.toBe(0);
+    expect(bad.out).toContain('AWBS_AGENT_MAX_EFFORT는 low·medium·high');
+  }, 120_000);
 
   test('계약이 바뀐 판은 --contract-change-checked 없이 멈추고, 붙이면 진행 → use로 되돌리기 → 제거', async () => {
     const state = await newState('t17u');
