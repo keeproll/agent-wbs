@@ -12,6 +12,7 @@ import { atomicWrite } from '../state/files.ts';
 import type { Entry, ReportId } from '../state/state.ts';
 
 export const CHECK_KINDS = ['repo_check', 'github_check'] as const;
+const NO_SLOT_KINDS: readonly ClaimedJob['kind'][] = [...CHECK_KINDS, 'merge_followup'];
 export const EXTRA_KINDS = ['deploy_check', 'design_apply', 'merge_followup'] as const;
 interface Event { operation: ReportId; request: Entry['request'] }
 interface Saved { version: 1; epoch: number; identity?: { hostId: string; bootId: string }; job: ClaimedJob; events: Record<string, Event>; outputs?: Record<string, unknown>; outcome?: PlanningOutcome }
@@ -33,7 +34,7 @@ export class QueuedJobs {
   constructor(options: QueuedOptions) { this.options = options; this.directory = join(options.home, 'state', 'queued-jobs'); }
 
   runNext(capacity: number, signal?: AbortSignal): Promise<void> {
-    if (this.#active || !this.options.ready() || capacity <= 0) return Promise.resolve();
+    if (this.#active || !this.options.ready() || capacity < 0) return Promise.resolve();
     const task = this.#next(capacity, signal);
     this.#active = task;
     void task.finally(() => { this.#active = undefined; }).catch(() => undefined);
@@ -73,6 +74,7 @@ export class QueuedJobs {
       this.#saved = saved ?? undefined;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if (this.#saved && this.#saved.epoch !== d.epoch()) { this.#saved = undefined; await this.#save(); }
+    if (this.#saved && capacity === 0 && !NO_SLOT_KINDS.includes(this.#saved.job.kind)) return;
     if (!this.#saved) {
       const kinds = await d.kinds();
       if (!kinds.length) return;
@@ -119,7 +121,7 @@ export class QueuedJobs {
         signal.throwIfAborted();
         extend((await d.api('renewJob', { epoch, params: { id: job.id }, idempotencyKey: randomUUID(), body: { fence: job.fence } })).body.leaseUntil);
         await this.report('start', 'startJob', { epoch, params: { id: job.id }, body: { fence: job.fence, ...d.identity(), installedSubagents: [], ...(job.kind === 'deploy_check' && { headSha: job.payload.commit }) } });
-        if (!CHECK_KINDS.includes(job.kind as typeof CHECK_KINDS[number])) await this.report('initial-slots', 'releaseJobSlots', { epoch, params: { id: job.id }, body: { fence: job.fence, hostId: d.identity().hostId, proof: { kind: 'no_process', bootId: d.identity().bootId }, at: at('initial-slots') } });
+        if (!NO_SLOT_KINDS.includes(job.kind)) await this.report('initial-slots', 'releaseJobSlots', { epoch, params: { id: job.id }, body: { fence: job.fence, hostId: d.identity().hostId, proof: { kind: 'no_process', bootId: d.identity().bootId }, at: at('initial-slots') } });
         try { saved.outcome = await d.execute(job, signal, this.report.bind(this), this.remember.bind(this)); signal.throwIfAborted(); }
         catch (error) {
           if (signal.aborted || retryable(error) || error instanceof GitPushUnknownError || error instanceof GitPushAbortedError || authenticationFailed(error) || error instanceof ApiError && ['LEASE_LOST', 'EPOCH_MISMATCH', 'EXTERNAL_WRITE_BLOCKED'].includes(error.error?.code ?? '')) throw error;
@@ -136,7 +138,7 @@ export class QueuedJobs {
       if (!outcome) throw new Error('작업 결과를 확인하지 못했습니다.');
       // github_check 결과 보고는 서버가 job도 닫는다(project/github.ts). 같은 job에 finish를 덧붙이지 않는다.
       if (job.kind !== 'github_check') await this.report('finish', 'finishJob', { epoch, params: { id: job.id }, body: { fence: job.fence, ...outcome } });
-      if (!CHECK_KINDS.includes(job.kind as typeof CHECK_KINDS[number])) {
+      if (!NO_SLOT_KINDS.includes(job.kind)) {
         const hold = (await d.api('getExecutionHolds', { epoch })).body.holds.find(h => h.job === job.id && h.fence === job.fence && !h.closed_at);
         if (hold) {
           if (hold.slot_state !== 'none' || hold.host_id !== d.identity().hostId || hold.boot_id !== d.identity().bootId) throw new Error('작업 프로세스의 종료를 확인하지 못했습니다. 기록을 보존합니다.');

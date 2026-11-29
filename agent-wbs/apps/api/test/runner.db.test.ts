@@ -39,6 +39,7 @@ describe('runner 실제 PostgreSQL 검증', () => {
   const lead = () => ({ cookie, origin, 'x-csrf-token': csrf, 'idempotency-key': randomUUID() });
   const post = (path: string, payload: object) => app.inject({ method: 'POST', url: `/api/runner/${path}`, headers: headers(), payload });
   const now = () => new Date().toISOString();
+  const freePayload = (kind: string) => kind === 'repo_check' ? { repoCheckId: randomUUID(), url: 'https://github.com/test/runner' } : kind === 'github_check' ? { mode: 'gh' } : { pr: 1 };
   async function task(group: string | null = null) {
     const key = `TASK-${String(++sequence).padStart(4, '0')}`;
     const row = (await owner.query(`insert into tasks(project_id,task_key,wbs_node_id,sort_order,title,work_type,primary_domain,related_domains,priority,assignee_agent,verifier_agent,status,verif_state,conflict_group)
@@ -1021,6 +1022,54 @@ describe('runner 실제 PostgreSQL 검증', () => {
     await owner.query("insert into runner_jobs(project_id,kind,payload,state,epoch,dedup_key) values($1,'stop_attempt',$2,'queued',1,'중단')",[project,{ attemptId:started.json().attemptId,reason:'manual' }]);
     const stop=await post('jobs/claim',{ kinds:['stop_attempt'],capacity:0 });
     expect(stop.statusCode,stop.body).toBe(200);
+  });
+
+  test.each(['swap', 'memory', 'slots', 'agent', 'heavy', 'capacity'])('%s 제한은 AI·CI를 막지만 무료 조회·보고에는 적용하지 않는다', async resource => {
+    const t = await task();
+    expect((await request(t.key)).statusCode).toBe(202);
+    const kinds = ['bootstrap', 'input_diff', 'planning', 'estimate', 'split', 'design_apply', 'integrate', 'ci_retry', 'deploy_check'];
+    for (const kind of kinds) await owner.query("insert into runner_jobs(project_id,epoch,kind,payload,dedup_key,state) values($1,1,$2::job_kind,'{}',$2::text,'queued')", [project, kind]);
+    expect((await post('concurrency', { at: now(), limit: 25, running: { Claude: 0, Codex: 0 }, subagents: 0, heavyJobs: 0, sessions: [],
+      resources: { cpuPct: 0, memFreeGB: resource === 'memory' ? 3 : 20, swapGB: resource === 'swap' ? 28 / 1024 : 0 } })).statusCode).toBe(200);
+    if (['slots', 'agent', 'heavy'].includes(resource)) {
+      for (let i = 0; i < (resource === 'heavy' ? 6 : 1); i++) {
+        const id = (await owner.query("insert into runner_jobs(project_id,epoch,kind,payload,dedup_key,state) values($1,1,'planning','{}',$2,'started') returning id", [project, `held:${i}`])).rows[0].id;
+        await owner.query("insert into execution_holds(project_id,job,epoch,host_id,boot_id,fence,agent,slots,heavy,slot_state,lock_state) values($1,$2,1,'host-a','boot-a',0,'Codex',$3,$4,'reserved','none')", [project, id, resource === 'slots' ? 25 : resource === 'agent' ? 19 : 1, resource === 'heavy']);
+      }
+    }
+    const capacity = resource === 'capacity' ? 0 : 25;
+    for (const kind of ['attempt', ...kinds]) {
+      const result = await post('jobs/claim', { kinds: [kind], capacity });
+      expect(result.statusCode, `${kind}: ${result.body}`).toBe(resource === 'heavy' && kind === 'attempt' ? 200 : 204);
+    }
+    for (const kind of ['repo_check', 'github_check', 'merge_followup']) {
+      await owner.query("insert into runner_jobs(project_id,epoch,kind,payload,dedup_key,state) values($1,1,$2::job_kind,$3,$2::text,'queued')", [project, kind, freePayload(kind)]);
+      const result = await post('jobs/claim', { kinds: [kind], capacity });
+      expect(result.statusCode, `${kind}: ${result.body}`).toBe(200);
+      const job = result.json().job;
+      expect(await hold(job.id)).toBeUndefined();
+      expect((await post(`jobs/${job.id}/renew`, { fence: job.fence + 1 })).statusCode).toBe(409);
+      const body = { fence: job.fence, hostId: 'host-a', bootId: 'boot-a', installedSubagents: [] };
+      expect((await post(`jobs/${job.id}/start`, { ...body, hostId: 'old-host' })).statusCode).toBe(409);
+      expect((await post(`jobs/${job.id}/start`, { ...body, bootId: 'old-boot' })).statusCode).toBe(409);
+      expect((await post(`jobs/${job.id}/start`, body)).statusCode).toBe(200);
+    }
+  });
+
+  test('무료 확인의 capacity 0도 cleanup·epoch·외부 권한 관문을 유지한다', async () => {
+    for (const kind of ['repo_check', 'github_check', 'merge_followup']) {
+      await owner.query("insert into runner_jobs(project_id,epoch,kind,payload,dedup_key,state) values($1,1,$2::job_kind,$3,$2::text,'queued')", [project, kind, freePayload(kind)]);
+    }
+    const payload = { kinds: ['repo_check', 'github_check', 'merge_followup'], capacity: 0 };
+    const wrongEpoch = await app.inject({ method: 'POST', url: '/api/runner/jobs/claim', headers: { ...headers(), 'x-project-epoch': '2' }, payload });
+    expect(wrongEpoch.statusCode, wrongEpoch.body).toBe(409);
+    expect(wrongEpoch.json().error.code).toBe('EPOCH_MISMATCH');
+    await owner.query("update system_state set cleanup_status='pending' where id=1");
+    expect((await post('jobs/claim', payload)).json().error.code).toBe('CLEANUP_PENDING');
+    await owner.query("update system_state set cleanup_status='none' where id=1");
+    await owner.query("update external_write_authority set state='blocked' where singleton");
+    expect((await post('jobs/claim', { kinds: ['merge_followup'], capacity: 0 })).statusCode).toBe(204);
+    expect((await post('jobs/claim', { kinds: ['repo_check', 'github_check'], capacity: 0 })).statusCode).toBe(200);
   });
 
   test('조회 전용 job만 만료 뒤 새 fence로 임대하고 낡은 갱신을 거부한다', async () => {

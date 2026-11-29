@@ -762,6 +762,8 @@ Runner 앱의 수신 담당·기본값·유료 호출 한도는 [Runner README](
 규칙:
 
 1. 정리 명령이 남아 있으면 claim은 409 CLEANUP_PENDING.
+   - 무료 조회·보고(`repo_check`·`github_check`·`merge_followup`)와 `stop_attempt`는 AI 실행 슬롯을 예약하지 않으며 메모리·swap·슬롯·heavy·capacity 제한을 받지 않는다. capacity 0에서도 수신한다. 인증·epoch·임대/fence·현재 host/boot 검사는 그대로이며, `merge_followup`의 외부 쓰기 권한 검사도 유지한다.
+   - AI 호출이 없어도 실제 빌드·시험을 실행하는 `integrate`·`ci_retry`·`deploy_check`는 자원 검사를 받는다. AI·CI의 자원 압박 판정은 G §6.6의 「메모리 여유 < 예비 또는 swap 사용」을 그대로 따른다.
 2. **`attempt` claim과 start**
    - `attempt` claim 시 서버가 한 트랜잭션에서 아래를 모두 확인한다: 선행·Task 상태·상한·Agent 상한·충돌 묶음·readiness·사용량·관측 미확인·등급과 **다른 job의 미해제 보유**.
    - 통과하면 슬롯 `reserved`·잠금 `held`로 예약한다(인계받은 job은 자기 잠금을 그대로 사용).

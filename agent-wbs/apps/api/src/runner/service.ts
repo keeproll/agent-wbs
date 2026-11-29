@@ -14,6 +14,7 @@ import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
+const NO_SLOT_JOBS = ['repo_check', 'github_check', 'merge_followup', 'stop_attempt'];
 function rejection(reasons: string[]): never { throw new PlatformError('CLAIM_REJECTED', { reasons }); }
 const kindOf = (job: Job) => job.payload.kind as AttemptKind;
 const previous = (history: Attempt[]) => history.at(-1);
@@ -154,7 +155,7 @@ export async function checkedJob(repo: RunnerRepository, id: string, fence: numb
 export async function claim(repo: RunnerRepository, kinds: string[], capacity: number, epoch: number, principal: string) {
   await repo.lock();
   if (await repo.cleanup()) throw new PlatformError('CLEANUP_PENDING');
-  if (capacity === 0 && !kinds.includes('stop_attempt')) return null;
+  if (capacity === 0 && !kinds.some(kind => NO_SLOT_JOBS.includes(kind))) return null;
   const cfg = await caps(repo);
   for (const candidate of await repo.candidates(kinds, epoch)) {
     let task: Task | undefined;
@@ -165,7 +166,7 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
         if (!task) continue;
         const check = await checkAttempt(repo, candidate, task, capacity);
         agent = check.grade.agent; slots = check.slots;
-      } else if (candidate.kind !== 'stop_attempt') {
+      } else if (!NO_SLOT_JOBS.includes(candidate.kind)) {
         if (candidate.kind === 'integrate' && typeof candidate.payload.taskKey === 'string') {
           task = await repo.task(candidate.payload.taskKey as string);
           if (!task || task.status !== 'gate') continue;
@@ -182,7 +183,7 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
       if (hold && !hold.closed_at && hold.agent !== agent) await repo.release(hold,hold.release_proof ?? 'no_process',true);
       const job = await repo.lease(candidate, principal, authority?.generation ?? null,agent);
       // 조회 전용 작업은 이전 임대의 프로세스를 보유하지 않는다.
-      if (!['repo_check', 'github_check', 'stop_attempt'].includes(job.kind)) await repo.reserve(job, cfg.host.host_id, required(cfg.host.boot_id), agent, slots, job.kind !== 'attempt', task);
+      if (!NO_SLOT_JOBS.includes(job.kind)) await repo.reserve(job, cfg.host.host_id, required(cfg.host.boot_id), agent, slots, job.kind !== 'attempt', task);
       await repo.event(job, 'prepared');
       return { id: job.id, kind: job.kind, payload: job.payload, fence: job.fence, leaseUntil: required(job.lease_until).toISOString() };
     } catch (error) {

@@ -60,7 +60,7 @@ export function queuedServer(jobs: ClaimedJob[], extra: (operation: OperationId)
       const job = index >= 0 ? jobs.splice(index, 1)[0] : undefined;
       if (job) {
         result = { job };
-        if (!['repo_check', 'github_check'].includes(job.kind)) holds.set(job.id, { id: job.id, job: job.id, epoch: 0, fence: job.fence, project_id: null, task: null, attempt: null, host_id: hostId, boot_id: bootId,
+        if (!['repo_check', 'github_check', 'merge_followup'].includes(job.kind)) holds.set(job.id, { id: job.id, job: job.id, epoch: 0, fence: job.fence, project_id: null, task: null, attempt: null, host_id: hostId, boot_id: bootId,
           pgid: null, cgroup: null, agent: 'Codex', slots: 1, heavy: true, slot_state: 'reserved', lock_state: 'none', conflict_group: null, lock_from_job: null, handed_to_job: null, release_proof: null, closed_at: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
       }
     }
