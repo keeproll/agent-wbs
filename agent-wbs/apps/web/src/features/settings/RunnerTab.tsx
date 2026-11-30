@@ -349,7 +349,9 @@ function CapacityCard({ runner }: { runner: RunnerState | undefined }) {
             const usage = runner?.usage.find((u) => u.agent === agent);
             const mark = agentMark(agent);
             const remain = usage?.remainPct;
-            const st = remain === undefined ? { l: '보고 없음', c: 'sc sc-none' }
+            // 보고가 없으면 「사용량 모름」이다. 모름은 실행을 막지 않는다 — 0%만 막는다(G §6.2·§7.3, 2026-11-30 운영 409).
+            // Codex CLI는 실행 출력에 남은 사용량을 주지 않아 늘 모름이고, Claude도 첫 실행 전에는 모른다.
+            const st = remain === undefined ? { l: '사용량 모름', c: 'sc sc-none' }
               : remain <= 0 ? { l: '한도 — 배정 보류', c: 'sc sc-bad' } : remain < 20 ? { l: '여유 적음', c: 'sc sc-warn' } : { l: '정상', c: 'sc sc-ok' };
             return (
               <div key={agent} className="agbox">
@@ -361,7 +363,8 @@ function CapacityCard({ runner }: { runner: RunnerState | undefined }) {
                   <span className="kv-l">남은 사용량</span>
                   <span className="kv-v">
                     <span className="bar" style={{ width: 140 }}><span className="bar-f" style={{ width: `${String(remain ?? 0)}%` }} /></span>
-                    <span className="mono">{remain === undefined ? '—' : `${String(remain)}%`}</span><span className="muted">보고 {at(usage?.at)}</span>
+                    <span className="mono">{remain === undefined ? '모름' : `${String(remain)}%`}</span>
+                    <span className="muted">{remain === undefined ? '실행은 막지 않습니다' : `보고 ${at(usage?.at)}`}</span>
                   </span>
                   <span className="kv-l">리셋 예정</span><span className="kv-v mono">{at(usage?.resetAt)}</span>
                 </div>

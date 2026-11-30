@@ -249,6 +249,41 @@ test('BLOCKED는 체크리스트와 상태를 보존하고 자동 반복하지 �
   expect((await get(`tasks/${a.key}/verifications`)).json().items.map((v: { result: string }) => v.result).sort()).toEqual(['BLOCKED','PASS']);
 });
 
+// 운영 재현(2026-11-30 00abe79): agent_usage 0행에서 팀장 실행 요청이 409 「사용량 보고가 필요합니다.」로 항상 거부됐다.
+// 설계(G §6.2·§7.3, open-questions 「사용량 조회 방법」: 불가하면 「미보고」)는 미보고를 모름(null)으로 판정하고 0%만 막는다.
+test('사용량 보고가 없어도(모름) 팀장 실행 요청을 받고, 남은 사용량 0%만 이유 문장과 함께 거부한다', async () => {
+  const a = await running('qa'); await check(a);
+  expect((await report(a,'BLOCKED')).statusCode).toBe(201);
+  await owner.query('set session_replication_role=replica'); await owner.query('truncate agent_usage'); await owner.query('set session_replication_role=origin');
+  const request = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/runs`,headers:lead(),payload:{ updatedAt:await version(a.key),kind:'qa' } });
+  expect(request.statusCode,request.body).toBe(202);
+  const retry = await next(a); expect(retry.attempt).not.toBe(a.attempt);
+  expect((await owner.query('select model_id,effort from task_attempts where id=$1',[retry.attempt])).rows).toEqual([{ model_id:'gpt-6.1-sol',effort:'high' }]);
+  expect((await report(retry,'BLOCKED')).statusCode).toBe(201);
+  expect((await post('usage',{ agent:'Codex',remainPct:0 })).statusCode).toBe(204);
+  const exhausted = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/runs`,headers:lead(),payload:{ updatedAt:await version(a.key),kind:'qa' } });
+  expect(exhausted.statusCode,exhausted.body).toBe(409);
+  expect(exhausted.json().error).toMatchObject({ code:'CLAIM_REJECTED',details:{ reasons:['USAGE_EXHAUSTED'] } });
+});
+
+// Codex 교차 리뷰 1: 0% 보고의 리셋 시각이 지나면 그 보고는 만료다. 현재 사용량은 모름(null)으로 판정한다(G L693 「0%면 리셋 시각 전까지」).
+// 100%로 지어내지 않는다. 최신 보고를 먼저 고른 뒤 만료를 본다(더 오래된 보고로 되돌아가지 않는다).
+test('0% 보고는 리셋 시각 전까지만 막고, 리셋이 지나면 새 보고 전이라도 실행 요청을 받는다', async () => {
+  const a = await running('qa'); await check(a);
+  expect((await report(a,'BLOCKED')).statusCode).toBe(201);
+  await owner.query('set session_replication_role=replica'); await owner.query('truncate agent_usage'); await owner.query('set session_replication_role=origin');
+  const request = async () => app.inject({ method:'POST',url:`/api/tasks/${a.key}/runs`,headers:lead(),payload:{ updatedAt:await version(a.key),kind:'qa' } });
+  // 더 오래된 보고(0%, 리셋 전)가 있어도 최신 보고만 본다.
+  expect((await post('usage',{ agent:'Codex',remainPct:0,resetAt:new Date(Date.now() + 3_600_000).toISOString() })).statusCode).toBe(204);
+  const before = await request();
+  expect(before.statusCode,before.body).toBe(409);
+  expect(before.json().error).toMatchObject({ code:'CLAIM_REJECTED',details:{ reasons:['USAGE_EXHAUSTED'] } });
+  expect((await post('usage',{ agent:'Codex',remainPct:0,resetAt:new Date(Date.now() - 60_000).toISOString() })).statusCode).toBe(204);
+  const after = await request();
+  expect(after.statusCode,after.body).toBe(202);
+  const retry = await next(a); expect(retry.attempt).not.toBe(a.attempt);
+});
+
 test('QA 프로세스 오류는 검증 FAIL이 아니며 같은 종류의 새 시도를 자동으로 두 번만 만든다', async () => {
   let a = await running('qa'); await check(a);
   for (let i = 0; i < 3; i++) {

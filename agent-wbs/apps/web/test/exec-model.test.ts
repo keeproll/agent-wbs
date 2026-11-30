@@ -126,6 +126,14 @@ describe('실행할 수 없는 이유(P capReason L6097, 보고값 기반)', () 
     expect(runnerReason(runner({ usage: [{ agent: 'Claude', remainPct: 0, resetAt: '2026-11-05T12:00:00.000Z' }] }), 'Claude', 'T'))
       .toBe('Claude 사용량 한도 — 2026-11-05 21:00 리셋 후 실행합니다.');
   });
+  it('Codex 교차 리뷰 1: 0% 보고의 리셋 시각이 지났으면 막지 않는다(서버도 만료된 보고를 모름으로 판정한다)', () => {
+    const r = runner({ usage: [{ agent: 'Claude', remainPct: 0, resetAt: '2026-11-05T12:00:00.000Z' }] });
+    const reset = Date.parse('2026-11-05T12:00:00.000Z');
+    expect(runnerReason(r, 'Claude', 'T', reset - 1)).toBe('Claude 사용량 한도 — 2026-11-05 21:00 리셋 후 실행합니다.');
+    expect(runnerReason(r, 'Claude', 'T', reset)).toBe('');
+    // 리셋 시각을 모르면 지났는지 알 수 없어 계속 막는다(서버와 같다).
+    expect(runnerReason(runner({ usage: [{ agent: 'Claude', remainPct: 0, resetAt: null }] }), 'Claude', 'T', reset)).toContain('리셋 시각 미보고');
+  });
   it('이 Task의 보유가 미확인이면 종료 확인 전까지 보류', () => {
     expect(runnerReason(runner({ unconfirmedHolds: [{ taskKey: 'T' }] }), 'Claude', 'T'))
       .toBe('Runner 연결이 끊겨 이전 실행의 프로세스 종료를 확인하지 못했습니다 — 종료가 확인될 때까지 새 실행 · 재개를 보류합니다.');

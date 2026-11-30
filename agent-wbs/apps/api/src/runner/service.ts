@@ -38,10 +38,14 @@ export async function caps(repo: RunnerRepository) {
 /**
  * 실행 직전 등급(run-grade, M2-05)과 재개 등급(M2-08 `resumeGrade`)이 함께 쓰는 판정(M1-06 `resolveRunGrade`, D-29).
  * - 저장된 Task 등급이 없으면 `missing: 'grade'`.
- * - `requireUsage`이면 사용량 보고가 없을 때 `missing: 'usage'`. 아니면 남은 사용량을 모르는 채(null)로 판정한다.
+ * - 사용량 보고가 없으면 남은 사용량을 모르는 채(null)로 판정한다. 남은 사용량 0%만 막는다(G §6.2·§7.3).
+ * - 최신 보고의 리셋 시각이 지났으면 그 보고는 만료다. 역시 모름(null)이다. 100%로 지어내지 않는다.
+ *   왜: G L693 「0%면 **리셋 시각 전까지**」. 만료된 0%로 계속 막으면 실행을 못 해 새 사용량도 얻지 못한다(Codex 교차 리뷰 1).
+ *   왜: 설계는 「조회 불가하면 미보고」다(open-questions 「사용량 조회 방법」). Codex `exec --json`은 사용량을 주지 않고,
+ *   Claude도 첫 실행 전에는 알 수 없다. 미보고를 거부하면 첫 실행을 할 수 없어 영영 보고가 생기지 않는다(2026-11-30 운영 409).
  * - `history`를 주면 그 시도 이력으로 판정한다(재개할 시도까지의 이력).
  */
-export async function resolveGrade(repo: RunnerRepository, task: Task, kind: AttemptKind, options: { history?: Attempt[]; requireUsage?: boolean } = {}) {
+export async function resolveGrade(repo: RunnerRepository, task: Task, kind: AttemptKind, options: { history?: Attempt[] } = {}) {
   const role = roleOf(kind);
   const agent = role === 'dev' ? task.assignee_agent : task.verifier_agent;
   const grades = await repo.grades(task.id);
@@ -55,16 +59,15 @@ export async function resolveGrade(repo: RunnerRepository, task: Task, kind: Att
   const dev = grades.find(g => g.role === 'dev');
   const floorTask = { primaryDomain: task.primary_domain, relatedDomains: task.related_domains, devLevel: dev ? effortLevel(task.assignee_agent, dev.model_id, dev.effort) : null };
   const usage = await repo.usage(agent);
-  if (!usage && options.requireUsage) return { missing: 'usage' as const };
   // 최대 Effort 상한(B-5): 상향·하향은 상한 안에서만 하고, 상한 밖 등급은 Runner가 차감 전에 거부하기 전에 여기서 거절한다.
   const result = resolveRunGrade({ kind, taskGrade: { modelId: stored.model_id, effort: stored.effort, locked: stored.locked }, task: floorTask,
-    history: domainHistory(history), catalog, policy, remainPct: usage ? Number(usage.remain_pct) : null, effortCap: effortCap() });
+    history: domainHistory(history), catalog, policy, remainPct: usage && !usage.expired ? Number(usage.remain_pct) : null, effortCap: effortCap() });
   return { result, history, agent, stored, policy, catalog, floorTask, role };
 }
 
 export async function runGrade(repo: RunnerRepository, task: Task, kind: AttemptKind) {
-  const resolved = await resolveGrade(repo, task, kind, { requireUsage: true });
-  if ('missing' in resolved) rejection([resolved.missing === 'grade' ? 'Planning의 실행 등급 판단이 필요합니다.' : '사용량 보고가 필요합니다.']);
+  const resolved = await resolveGrade(repo, task, kind);
+  if ('missing' in resolved) rejection(['Planning의 실행 등급 판단이 필요합니다.']);
   const { result, history, agent, stored, policy, catalog, floorTask, role } = resolved;
   if (!result.ok) rejection([result.code === 'EFFORT_LIMIT' ? `EFFORT_LIMIT: 최대 Effort 상한(${effortCap()})을 넘는 등급입니다. Task 등급을 상한 이하로 고치세요.` : result.code]);
   const adjust = gradeAdjust(result, stored.reason);

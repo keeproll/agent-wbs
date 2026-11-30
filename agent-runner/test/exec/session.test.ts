@@ -15,6 +15,7 @@ import { CliReportError, Execution } from '../../src/exec/session.ts';
 import { PaidCalls } from '../../src/exec/paid-calls.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import { ResourceReporter } from '../../src/resources/reporter.ts';
+import { UsageTracker } from '../../src/resources/usage.ts';
 import { installFakeCli } from '../fakes/cli.ts';
 import type { ClaimedJob, ExecutionHold } from '../../src/api/generated/client.ts';
 import type { ExecutionOptions } from '../../src/exec/session.ts';
@@ -767,4 +768,85 @@ test('시도 실행 뒤 취소는 이미 허가한 호출을 돌려주지 않고
   await expect.poll(() => t.fake.calls().length).toBe(1);
   controller.abort(); await attempt.catch(() => undefined);
   expect(await t.options.paidCalls.snapshot()).toMatchObject({ used: 1, calls: [{ result: 'cancelled' }] });
+});
+
+// 2026-11-30 운영: Runner가 남은 사용량을 한 번도 보고하지 않아 서버가 실행을 늘 거부했다(UsageTracker.update를 부르는 곳이 없었음).
+const rateLimitLine = (utilization: number) => ({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1796558400, rateLimitType: 'seven_day',
+  unifiedWindows: { seven_day: { utilization, resetsAt: 1796558400, status: 'allowed' } } } });
+
+test('사용량 보고: 시도 세션의 Claude rate_limit_event를 UsageTracker로 모아 POST /runner/usage로 보낸다', async () => {
+  const t = await setup({ cliAgent: 'Claude', lines: [rateLimitLine(0.1), { type: 'result', subtype: 'success', is_error: false, result: '끝' }, rateLimitLine(0.25)] });
+  const tracker = new UsageTracker();
+  t.options.usage = (agent, reading) => { tracker.update(agent, reading); };
+  await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  const reporter = new ResourceReporter({ api: t.api, epoch: () => t.state.snapshot.epoch, heavy: t.heavy });
+  await reporter.reportUsage(tracker);
+  expect(t.requests.filter(r => r.path.endsWith('/runner/usage')).map(r => r.body)).toEqual([
+    { agent: 'Claude', remainPct: 75, resetAt: new Date(1796558400 * 1000).toISOString() },
+  ]);
+});
+
+test('사용량 보고: Planning 명령(유료 호출)의 rate_limit_event도 넘기고, 넘기기 실패는 실행 결과를 바꾸지 않는다', async () => {
+  const t = await setup({ cliAgent: 'Claude', lines: [rateLimitLine(0.5), { type: 'result', subtype: 'success', is_error: false, result: '{}' }] });
+  t.options.paidCalls = new PaidCalls(t.home, 2);
+  const seen: unknown[] = [];
+  t.options.usage = (agent, reading) => { seen.push({ agent, ...reading }); throw new RangeError('시험: 값 거부'); };
+  const result = await t.exec.agent({ id: 'analysis', fence: 1, epoch: 0 }, 'Claude', { cwd: t.home, model: 'claude-opus-5-5', effort: 'high', prompt: 'fake' });
+  expect(result.code).toBe(0);
+  expect(seen).toEqual([{ agent: 'Claude', remainPct: 50, resetAt: new Date(1796558400 * 1000) }]);
+});
+
+test('사용량 보고: Codex 출력에는 남은 사용량이 없어 아무것도 넘기지 않는다(모름 — 서버는 막지 않는다)', async () => {
+  const t = await setup();
+  const seen: unknown[] = [];
+  t.options.usage = (...args) => { seen.push(args); };
+  await t.exec.run(job);
+  expect(seen).toEqual([]);
+});
+
+test('사용량 보고(운영 앱 조립): 앱의 Execution이 Claude 사용량을 app.usage에 모으고 주기 보고가 보낸다', async () => {
+  const t = await setup({ cliAgent: 'Claude', lines: [rateLimitLine(0.4), { type: 'result', subtype: 'success', is_error: false, result: '끝' }] });
+  const directory = join(t.home, 'cli/claude/current/bin');
+  await mkdir(directory, { recursive: true }); await symlink(t.fake.path, join(directory, 'claude'));
+  const isolation = { name: 'fake', flags: () => [], wrap: <T>(l: T) => l };
+  const app = new RunnerApp({ home: t.home, state: t.state, api: t.api, version: 'test', env: { PATH: process.env.PATH },
+    warn: () => undefined, hostSources: nodeHostSources(), agentCallLimit: 30, cliRun: async () => ({ code: 0, stdout: '2.1.332', stderr: '' }),
+    cliRegistry: { latest: async () => '2.1.332', install: async () => undefined, probe: async () => undefined },
+    execution: { prepare: t.options.prepare, isolation } });
+  vi.spyOn(app, 'identity', 'get').mockReturnValue({ hostId: 'host', bootId: 'boot' });
+  vi.spyOn(app.runner, 'ready', 'get').mockReturnValue(true);
+  vi.spyOn(app.updater, 'applyPending').mockResolvedValue(undefined);
+  app.runner.policy = { caps: { total: 6, Claude: 6, Codex: 6, heavy: 1, memReserveGB: 4 }, subagentBudget: { dev: 2, qa: 2 }, heartbeatSeconds: 60, inputCheckMinutes: 5,
+    inputRecheck: 0, githubMode: 'gh', ci: { nightAt: '02:00', retry: 1, deployUrl: null, quarantined: [] }, claudeModels: [], cliGrades: [] };
+  await app.reporter.reportHost({ hostId: 'host', bootId: 'boot', cpu: 'fake', cores: 4, memGB: 16, swapGB: 0, diskFreeGB: 100, os: 'fake' });
+  await app.execution.recover();
+  await app.execution.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  await app.reporter.reportUsage(app.usage);
+  expect(t.requests.filter(r => r.path.endsWith('/runner/usage')).map(r => r.body)).toEqual([
+    { agent: 'Claude', remainPct: 60, resetAt: new Date(1796558400 * 1000).toISOString() },
+  ]);
+});
+
+test('Codex 교차 리뷰 2: 범위 밖 리셋 시각이 든 rate_limit_event가 있어도 시도는 성공하고 사용량 숫자만 넘긴다', async () => {
+  const bad = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1e308, unifiedWindows: { seven_day: { utilization: 0.3, resetsAt: 10000000000000, status: 'allowed' } } } };
+  const t = await setup({ cliAgent: 'Claude', lines: [bad, { type: 'result', subtype: 'success', is_error: false, result: '끝' }] });
+  const seen: unknown[] = [];
+  t.options.usage = (agent, reading) => { seen.push({ agent, ...reading }); };
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  expect(result.code).toBe(0);
+  expect(seen).toEqual([{ agent: 'Claude', remainPct: 70 }]);
+});
+
+test.each(['five_hour 먼저', 'seven_day 먼저'])('Codex 재리뷰: 두 창이 모두 0%%면 순서와 무관하게 가장 늦은 리셋으로 /runner/usage를 보낸다(%s)', async (order) => {
+  const five = { status: 'rejected', resetsAt: 1796000000 }, seven = { status: 'rejected', resetsAt: 1796558400 };
+  const windows = order === 'five_hour 먼저' ? { five_hour: five, seven_day: seven } : { seven_day: seven, five_hour: five };
+  const t = await setup({ cliAgent: 'Claude', lines: [{ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1796000000, unifiedWindows: windows } },
+    { type: 'result', subtype: 'success', is_error: false, result: '끝' }] });
+  const tracker = new UsageTracker();
+  t.options.usage = (agent, reading) => { tracker.update(agent, reading); };
+  await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  await new ResourceReporter({ api: t.api, epoch: () => t.state.snapshot.epoch, heavy: t.heavy }).reportUsage(tracker);
+  expect(t.requests.filter(r => r.path.endsWith('/runner/usage')).map(r => r.body)).toEqual([
+    { agent: 'Claude', remainPct: 0, resetAt: new Date(1796558400 * 1000).toISOString() },
+  ]);
 });

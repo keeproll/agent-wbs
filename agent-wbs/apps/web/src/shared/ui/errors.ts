@@ -9,6 +9,8 @@
  * - **서버가 보낸 자유 글(message·fix·errors[].message·details.reasons·결과의 error 원문)은 화면에 쓰지 않는다.**
  *   화면 문장은 오직 이 파일의 표에서 나온다(Codex 재리뷰 error-copy-2: 글자 패턴으로 거르는 방식은 소문자·숫자·문장부호로 우회됐다).
  *   서버 자유 글은 개발자용으로 콘솔(reportError·reportResult)에만 남는다.
+ *   단, 실행 거부(CLAIM_REJECTED)의 details.reasons는 서버 코드가 만드는 **정해진 문장과 정확히 같을 때만**
+ *   표(claim-reasons.ts)의 화면 문장으로 바꿔 보인다. 글을 그대로 옮기지 않고, 표에 없는 이유는 보이지 않는다.
  * - 400·409의 「그 요청만의 이유」는 서버가 주는 **구조화된 값**(코드·필드 path·rule·details의 키 목록)을 표로 바꿔 만든다(reasonOf).
  *   구조화 값이 없으면 코드별 일반 문구다. 구조화 값도 모양을 확인한 것만 쓴다(예: TD 키는 /^TD-\d+$/).
  * - 외부 시스템이 준 결과 문구(SMTP 응답·Runner/Agent 실패 사유 등)는 원본에 그 자리가 있는 화면에서만
@@ -17,6 +19,7 @@
  * - 문구 톤은 원본 errFlags(P L6846–6851)·불러오기 실패 카드(P L695–697)와 같다: 「…하지 못했습니다」 + 「…하세요」.
  */
 import type { ApiError, ErrorKind } from '../api/client.ts';
+import { claimReasons } from './claim-reasons.ts';
 
 /**
  * 문구 표 조회. 서버가 준 문자열(코드·rule·key)로 표를 찾을 때는 반드시 이것을 쓴다.
@@ -266,6 +269,8 @@ export function splitHoldCounts(items: unknown): string {
 const REASON_FROM_DETAILS: Partial<Record<string, (details: Record<string, unknown>) => string>> = {
   DECISIONS_PENDING: (d) => { const keys = keysOf(d.pending, /^TD-\d{1,6}$/); return keys.length ? `정하지 않은 결정이 있습니다: ${keys.join(', ')}` : ''; },
   SPLIT_JUDGEMENT_REQUIRED: (d) => splitHoldCounts(d.items),
+  // 실행 거부 이유: 서버가 만드는 정해진 문장·등급 코드만 표(claim-reasons.ts)로 바꿔 보인다(2026-11-30 운영: 이유 없이 일반 문구만 보여 원인을 알 수 없었다).
+  CLAIM_REJECTED: claimReasons,
   DEPENDENCY_CYCLE: (d) => { const keys = keysOf(d.path, /^TASK-\d{1,6}$/); return keys.length ? `순환 경로: ${keys.join(' → ')}` : ''; },
 };
 /**

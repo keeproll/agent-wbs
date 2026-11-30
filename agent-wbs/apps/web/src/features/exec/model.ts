@@ -172,13 +172,17 @@ export interface RunnerSlice {
   };
 }
 
-/** 실행할 수 없는 이유(P capReason L6097). 보고된 값만 보고 첫 사유 하나를 돌려준다. 없으면 ''. */
-export function runnerReason(runner: RunnerSlice, agent: string, taskKey: string): string {
+/**
+ * 실행할 수 없는 이유(P capReason L6097). 보고된 값만 보고 첫 사유 하나를 돌려준다. 없으면 ''.
+ * `now`(ms)를 주면 리셋 시각이 지난 0% 보고는 만료로 보고 막지 않는다(서버 run-grade와 같은 판정, Codex 교차 리뷰 1).
+ */
+export function runnerReason(runner: RunnerSlice, agent: string, taskKey: string, now?: number): string {
   if (!runner.connection.online) return 'Runner 연결 끊김 — 재연결 후 실행합니다.';
   const ready = runner.readiness?.items.find((x) => x.key === agent.toLowerCase());
   if (ready?.status === 'fail') { const r = readinessText(ready); return `${agent} 실행 준비 안 됨 — ${r.result} ${r.fix}`; }
   const usage = runner.usage.find((u) => u.agent === agent);
-  if (usage && usage.remainPct <= 0) return `${agent} 사용량 한도 — ${usage.resetAt ? formatDateTime(usage.resetAt) : '리셋 시각 미보고'} 리셋 후 실행합니다.`;
+  const expired = now !== undefined && usage?.resetAt != null && Date.parse(usage.resetAt) <= now;
+  if (usage && usage.remainPct <= 0 && !expired) return `${agent} 사용량 한도 — ${usage.resetAt ? formatDateTime(usage.resetAt) : '리셋 시각 미보고'} 리셋 후 실행합니다.`;
   if (runner.unconfirmedHolds.some((h) => h.taskKey === taskKey)) {
     return 'Runner 연결이 끊겨 이전 실행의 프로세스 종료를 확인하지 못했습니다 — 종료가 확인될 때까지 새 실행 · 재개를 보류합니다.';
   }

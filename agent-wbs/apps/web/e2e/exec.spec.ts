@@ -69,6 +69,12 @@ test.describe('UAT-EXEC-UI 3영역·6단계·다음 작업', () => {
     // 서버 자유 글(message)은 화면에 쓰지 않는다 — 코드별 표 문구(error-copy). 원문은 콘솔에만.
     await expect(page.getByRole('alert')).toContainText('다른 실행이 이미 이 작업을 맡았거나 지금은 맡을 수 없습니다.');
     await expect(page.getByRole('alert')).not.toContainText('Codex 사용량 한도');
+    // 서버가 만든 정해진 이유 문장(details.reasons)은 표(claim-reasons)로 바꿔 보인다. 코드값·모르는 글은 보이지 않는다.
+    api.on('POST /api/tasks/TASK-0006/runs', (route) => json(route, 409, errorBody('CLAIM_REJECTED', { details: { reasons: ['USAGE_EXHAUSTED', '준비 점검이 필요합니다: claude', '내부 비밀 sk-123'] } })));
+    await start.click();
+    await expect(page.getByRole('alert')).toContainText('이유: 이 Agent의 남은 사용량이 0%입니다. 리셋 시각이 지나면 다시 요청하세요. Runner 준비 점검(Claude Code CLI)을 통과하지 못했습니다.');
+    await expect(page.getByRole('alert')).not.toContainText('USAGE_EXHAUSTED');
+    await expect(page.getByRole('alert')).not.toContainText('sk-123');
     const body = api.requests('POST /api/tasks/TASK-0006/runs')[0]?.postDataJSON() as unknown;
     expect(body).toEqual({ updatedAt: '2026-11-03T10:58:00.000Z', kind: 'dev' });
 
