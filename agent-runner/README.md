@@ -69,7 +69,7 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
 
 ```sh
 pnpm -C agent-runner install --frozen-lockfile
-pnpm -C agent-runner check     # typecheck + lint + test. 실제 Claude/Codex/GitHub를 호출하지 않는다
+pnpm -C agent-runner check     # typecheck + lint + test + 배포 빌드(tsconfig.build.json). 실제 Claude/Codex/GitHub를 호출하지 않는다
 pnpm -C agent-runner dev       # 저장소 안 개발 HTTP·환경 토큰(.env.example 참고)
 pnpm -C agent-runner start     # 엄격 검사: HTTPS·CA·파일 토큰 필요
 ```

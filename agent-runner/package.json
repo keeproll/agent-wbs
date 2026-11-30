@@ -22,7 +22,7 @@
     "test:github:real": "node scripts/github.real.ts",
     "client:generate": "node scripts/client.ts",
     "client:check": "node scripts/client.ts --check",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run test"
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build"
   },
   "dependencies": {
     "ajv": "8.20.0",

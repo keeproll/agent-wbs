@@ -20,7 +20,7 @@ export const LEASE_GRACE_SECONDS = 5;
  * - system_state·runner_commands: 초기화 정리 대기, external_write_authority: GitHub 쓰기 권한
  */
 
-interface Step { key: string; status: StepStatus; at: string | null }
+export interface Step { key: string; status: StepStatus; at: string | null }
 export type WaitReason = 'paid_limit' | 'runner_offline' | 'lease_expired' | 'resources' | 'busy' | 'github' | 'cleanup' | 'reconcile' | 'pending';
 
 export interface PaidLedger {
@@ -145,10 +145,10 @@ export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: 
   return progress('waiting', wait('pending'));
 }
 
-type State = 'running' | 'waiting' | 'failed' | 'lead' | 'done';
+export type State = 'running' | 'waiting' | 'failed' | 'lead' | 'done';
 const SCOPES = ['contents', 'pulls', 'statuses', 'metadata'] as const;
-type Scope = (typeof SCOPES)[number];
-interface Wait {
+export type Scope = (typeof SCOPES)[number];
+export interface Wait {
   reason: WaitReason; paidUsed: number | null; paidLimit: number | null; lastHeartbeatAt: string | null; retryAt: string | null; busyJobs: number;
   github: { problem: 'authority' | 'failed' | 'missing_scope' | 'expired'; missing: Scope[] } | null; leaseUntil: string | null;
 }
