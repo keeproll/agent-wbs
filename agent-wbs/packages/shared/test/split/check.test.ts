@@ -25,6 +25,20 @@ describe('ten rules at their boundaries', () => {
   test.each([
     ['one', { title: 'A 및 B' }, '의심'], ['one', { title: 'A 그리고 B' }, '의심'], ['one', { title: 'A/B' }, '의심'],
     ['one', { title: 'A + B' }, '의심'], ['one', { title: 'C++ 및정' }, '통과'],
+    // 괄호 안 보충 설명·파일 경로의 /는 목적 나열이 아니다(2026-11-30 운영 초안 r1 거짓 의심).
+    ['one', { title: 'greetEn(name) 영어 인사 함수 추가 (src/greet.js)' }, '통과'],
+    ['one', { title: 'greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)' }, '통과'],
+    ['one', { title: 'apps/web/src/main.tsx 진입점 정리' }, '통과'], ['one', { title: './scripts/run.sh 권한 수정' }, '통과'],
+    ['one', { title: 'docs/ 폴더 정리' }, '통과'], ['one', { title: '설정 [config/app.json] 키 추가' }, '통과'],
+    ['one', { title: 'API/UI 구현' }, '의심'], ['one', { title: '로그인 API / 화면 구현' }, '의심'],
+    ['one', { title: '로그인 API/UI 구현 (src/login.ts)' }, '의심'], ['one', { title: 'src/a.ts 수정 및 문서 갱신' }, '의심'],
+    ['one', { title: '(src/a.ts) 수정 + 시험' }, '의심'],
+    ['one', { title: 'src/greet.js 수정' }, '통과'], ['one', { title: 'src/greet.js에 greetEn 추가' }, '통과'],
+    ['one', { title: '입력/출력 정리' }, '의심'],
+    // Codex 교차 리뷰 P2-1: /가 여럿이어도, 괄호 안이어도 경로가 아닌 목적 나열은 계속 의심이다.
+    ['one', { title: 'API/UI/DB 구현' }, '의심'], ['one', { title: '(로그인 및 회원가입) 화면 구현' }, '의심'],
+    ['one', { title: '[입력/출력] 화면 구현' }, '의심'], ['one', { title: 'A/B 화면' }, '의심'],
+    ['one', { title: '(src/a.ts, 로그인/로그아웃) 정리' }, '의심'],
     ['domain', design('API', 'FE'), '의심'], ['domain', { workType: 'Configuration', ...design('API', 'FE') }, '의심'],
     ...WORK_TYPES.map(workType => ['domain', { workType, ...design('DB', 'FE') }, '의심']),
     ['domain', { workType: 'Design', ...design('FE') }, '통과'], ['domain', design('FE'), '통과'],

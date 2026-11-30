@@ -1,0 +1,406 @@
+{
+  "wps": [
+    {
+      "ref": "WP1",
+      "title": "greetEn 추가와 greet·greetEn 단위 시험",
+      "phaseRef": "P1"
+    }
+  ],
+  "deps": [
+    {
+      "depType": "FS",
+      "predRef": "T1",
+      "succRef": "T2"
+    }
+  ],
+  "tasks": [
+    {
+      "ac": [
+        {
+          "then": "'Hello, Tom'을 돌려준다",
+          "when": "greetEn('Tom')을 부르면",
+          "given": "src/greet.js에 greetEn이 더해진 상태",
+          "method": "npm test 또는 시험 코드 실행"
+        },
+        {
+          "then": "'안녕하세요, 팀장님'을 그대로 돌려준다",
+          "when": "greet('팀장')을 부르면",
+          "given": "greetEn을 더한 뒤",
+          "method": "기존 src/greet.test.js를 npm test로 실행"
+        }
+      ],
+      "ref": "T1",
+      "spec": {
+        "req": [
+          "guide.md 12행: greetEn(name) 추가, 결과는 `Hello, <name>`",
+          "TD-02: src/greet.js에 named export, 템플릿 문자열 반환"
+        ],
+        "docs": [],
+        "work": [
+          "src/greet.js에 greetEn 함수를 더함"
+        ],
+        "files": [
+          "src/greet.js"
+        ],
+        "steps": [
+          "src/greet.js를 읽고 기존 greet 형식을 확인합니다",
+          "greet 아래에 `export function greetEn(name) { return `Hello, ${name}`; }`를 더합니다",
+          "greet는 바꾸지 않습니다"
+        ],
+        "errors": [
+          "입력 검증이나 예외 처리는 넣지 않습니다(가이드에 정해지지 않음)"
+        ],
+        "inputs": [
+          "prototype/docs/guide.md",
+          "src/greet.js"
+        ],
+        "verify": [
+          "greetEn('Tom')이 'Hello, Tom'을 돌려주는지 확인",
+          "기존 src/greet.test.js의 greet 시험이 npm test에서 통과하는지 확인"
+        ],
+        "outputs": [
+          "수정된 src/greet.js"
+        ],
+        "constraints": [
+          "새 패키지 금지",
+          "새 파일 만들지 않음(TD-02)",
+          "default export 쓰지 않음"
+        ]
+      },
+      "title": "greetEn(name) 영어 인사 함수 추가 (src/greet.js)",
+      "wpRef": "WP1",
+      "grades": {
+        "qa": {
+          "effort": "low",
+          "reason": "반환 형식과 greet 무변경만 확인하면 됩니다.",
+          "modelId": "claude-sonnet-5-5"
+        },
+        "dev": {
+          "effort": "low",
+          "reason": "한 파일에 함수 1개(3줄)를 더하는 일로 판단할 것이 거의 없습니다.",
+          "modelId": "claude-haiku-5-5"
+        }
+      },
+      "outputs": [
+        {
+          "kind": "code",
+          "name": "src/greet.js (greetEn named export 추가)",
+          "verify": "import { greetEn } from './greet.js'가 되고 결과가 'Hello, <name>'",
+          "required": true,
+          "delivered": false
+        }
+      ],
+      "estimate": {
+        "basis": "Claude: src/greet.js:2-4에는 greet 함수(3줄)만 있습니다. greetEn은 guide.md 12행과 TD-02에 따라 같은 형식의 템플릿 문자열 함수 3줄을 named export로 더하면 됩니다. 새 파일·패키지·예외 처리는 범위 밖입니다. 남는 일은 greet 무변경 확인과 npm test 확인뿐이라 편차가 작습니다.\nCodex: 기존 src/greet.js 한 파일에 반환 형식이 정해진 greetEn 함수를 named export로 추가합니다. greetEn('Tom')의 반환값과 기존 greet 시험 통과 여부를 확인하는 시간을 포함했습니다.",
+        "hiHours": 0.5,
+        "loHours": 0.1,
+        "tokensK": 15,
+        "agreedBy": [
+          "Claude",
+          "Codex"
+        ],
+        "estHours": 0.2,
+        "confidence": "상"
+      },
+      "overview": {
+        "out": [
+          "화면·서버·DB(guide.md 17행)",
+          "새 패키지 추가(guide.md 18행)",
+          "끝 문장부호 추가, 빈 이름·undefined 예외 처리(입력 자료에 정해지지 않음)",
+          "기존 greet 동작 변경",
+          "tests/contract 수정"
+        ],
+        "scope": [
+          "src/greet.js에 export function greetEn(name)을 더함",
+          "반환값은 템플릿 문자열 `Hello, ${name}`"
+        ],
+        "precond": "commit ef01266 기준 src/greet.js에 greet만 있어야 합니다.",
+        "purpose": "guide.md 12행의 해야 할 일 1을 처리합니다. 영어 인사 함수 greetEn(name)을 더하고, 이 함수는 `Hello, <name>`을 돌려줍니다.",
+        "doneCond": "src/greet.js가 greetEn을 named export하고, greetEn('Tom') === 'Hello, Tom'이며, greet('팀장') === '안녕하세요, 팀장님' 동작이 그대로입니다.",
+        "background": "src/greet.js:2-4에는 greet(name)만 있고 greetEn은 없습니다. TD-02(팀장 승인)는 src/greet.js에 named export로 더하고 템플릿 문자열 `Hello, ${name}`을 돌려주기로 정했습니다."
+      },
+      "priority": 1,
+      "workType": "Implementation",
+      "checklist": [
+        {
+          "content": "greetEn이 src/greet.js에서 named export된다",
+          "required": true,
+          "verifyMethod": "코드 확인"
+        },
+        {
+          "content": "반환값이 템플릿 문자열 `Hello, ${name}`이다(끝 문장부호 없음)",
+          "required": true,
+          "verifyMethod": "코드 확인"
+        },
+        {
+          "content": "greet 함수가 바뀌지 않았다",
+          "required": true,
+          "verifyMethod": "git diff 확인"
+        },
+        {
+          "content": "새 패키지나 새 파일이 없다",
+          "required": true,
+          "verifyMethod": "package.json·git status 확인"
+        }
+      ],
+      "subagents": {
+        "qa": [],
+        "dev": [],
+        "basis": "subagentDefs가 입력에 없어 하위 Agent를 지정하지 않습니다."
+      },
+      "splitBasis": "구현(함수 추가)과 검증(시험 정비)을 나눴습니다. 그래야 시험 Task가 구현 결과를 따로 확인할 수 있습니다. Task 2개로 instruction의 '3개 이하'를 지킵니다. 입력에 Codex 모델 ID가 없어 담당·검증 모두 Claude로 둡니다.",
+      "designItems": [],
+      "judgedRules": {
+        "items": [
+          {
+            "rule": "revert",
+            "basis": "Claude: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다. T1은 src/greet.js에 greetEn을 새로 더하는 작업(guide.md 12행)이고 steps에 'greet는 바꾸지 않습니다'라고 적혀 있습니다. 이전 커밋이나 변경을 되돌리는 내용은 scope·steps·doneCond 어디에도 없습니다.\nCodex: src/greet.js에 greetEn을 추가하고 기존 greet를 유지하는 작업으로, 기존 변경을 취소하는 단계가 없습니다.",
+            "result": "not_met",
+            "agreedBy": [
+              "Claude",
+              "Codex"
+            ],
+            "judgedAt": "2026-11-30T06:34:27.074Z",
+            "sourceRef": "sha256:396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de",
+            "subjectHash": "396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de"
+          },
+          {
+            "rule": "contract",
+            "basis": "Claude: 규칙 정의가 없어서 '계약(contracts/, tests/contract)이나 기존 공개 인터페이스를 바꾸는 작업인지'로 판단했습니다. out에 'tests/contract 수정'과 '기존 greet 동작 변경'이 빠져 있고 files는 src/greet.js 하나뿐입니다. tests/contract/shape.test.js:4-6은 mod.greet가 함수인지만 확인하는데 T1은 greet export를 그대로 둡니다. greetEn named export가 공개 인터페이스에 새로 더해지기는 하지만 기존 계약을 바꾸거나 깨지는 않습니다.\nCodex: greetEn을 새 named export로 추가하며 기존 greet의 동작을 유지합니다. tests/contract 수정은 범위에서 명시적으로 제외됩니다.",
+            "result": "not_met",
+            "agreedBy": [
+              "Claude",
+              "Codex"
+            ],
+            "judgedAt": "2026-11-30T06:34:27.074Z",
+            "sourceRef": "sha256:396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de",
+            "subjectHash": "396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de"
+          },
+          {
+            "rule": "refactor",
+            "basis": "Claude: 규칙 정의가 없어서 '동작은 같고 기존 코드의 구조만 고치는 작업인지'로 판단했습니다. T1은 greet 아래에 새 함수를 더하는 기능 추가입니다. constraints와 steps에서 기존 greet(src/greet.js:2-4)는 바꾸지 않는다고 정했고, doneCond에서도 greet('팀장') 결과가 그대로여야 합니다. 기존 코드의 구조를 고치는 내용은 없습니다.\nCodex: 기존 greet 구현을 그대로 두고 새 함수 greetEn을 추가합니다.",
+            "result": "not_met",
+            "agreedBy": [
+              "Claude",
+              "Codex"
+            ],
+            "judgedAt": "2026-11-30T06:34:27.074Z",
+            "sourceRef": "sha256:396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de",
+            "subjectHash": "396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "subjectHash": "396f588c662c9d626e6f7a0a14dd20919713f98eb71cf915d017a41abfe2d1de",
+      "assigneeAgent": "Claude",
+      "conflictGroup": null,
+      "primaryDomain": "Common",
+      "verifierAgent": "Claude",
+      "relatedDomains": []
+    },
+    {
+      "ac": [
+        {
+          "then": "greet 시험과 greetEn 시험이 각각 1건 이상 실행되고 모두 통과한다",
+          "when": "npm test를 실행하면",
+          "given": "T1이 끝나 greetEn이 있는 상태",
+          "method": "npm test 출력 확인"
+        },
+        {
+          "then": "src/greet.test.js:4-6의 greet 시험이 그대로 남아 있다",
+          "when": "기존 greet 시험을 보면",
+          "given": "src/greet.test.js 수정 후",
+          "method": "git diff 확인"
+        }
+      ],
+      "ref": "T2",
+      "spec": {
+        "req": [
+          "guide.md 13행: 두 함수 모두 단위 시험(src/*.test.js, vitest)",
+          "TD-01: 기존 vitest 5.1.1과 npm test 사용",
+          "TD-03: 기존 src/greet.test.js에 추가"
+        ],
+        "docs": [],
+        "work": [
+          "src/greet.test.js의 import에 greetEn을 더하고 greetEn 시험 추가"
+        ],
+        "files": [
+          "src/greet.test.js"
+        ],
+        "steps": [
+          "src/greet.test.js의 import를 `import { greet, greetEn } from './greet.js'`로 바꿉니다",
+          "test('greetEn: ...', () => expect(greetEn('Tom')).toBe('Hello, Tom'))을 더합니다",
+          "기존 greet 시험은 그대로 둡니다",
+          "npm test를 실행해 모두 통과하는지 확인합니다"
+        ],
+        "errors": [
+          "greetEn import에 실패하면 T1이 끝나지 않은 것이므로 T1로 되돌립니다"
+        ],
+        "inputs": [
+          "prototype/docs/guide.md",
+          "src/greet.js(T1 결과)",
+          "src/greet.test.js",
+          "package.json"
+        ],
+        "verify": [
+          "npm test 출력에서 greet·greetEn 시험이 모두 통과",
+          "git diff에서 기존 greet 시험이 바뀌지 않았는지 확인"
+        ],
+        "outputs": [
+          "수정된 src/greet.test.js",
+          "npm test 통과 기록"
+        ],
+        "constraints": [
+          "새 패키지·설정 파일 금지",
+          "새 시험 파일 만들지 않음(TD-03)"
+        ]
+      },
+      "title": "greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)",
+      "wpRef": "WP1",
+      "grades": {
+        "qa": {
+          "effort": "low",
+          "reason": "npm test 결과와 기존 시험 유지만 확인하면 됩니다.",
+          "modelId": "claude-sonnet-5-5"
+        },
+        "dev": {
+          "effort": "low",
+          "reason": "기존 시험 파일에 시험 1건과 import 1개를 더하는 단순한 일입니다.",
+          "modelId": "claude-haiku-5-5"
+        }
+      },
+      "outputs": [
+        {
+          "kind": "test",
+          "name": "src/greet.test.js (greetEn 시험 추가)",
+          "verify": "npm test 통과",
+          "required": true,
+          "delivered": false
+        },
+        {
+          "kind": "log",
+          "name": "npm test 실행 결과",
+          "verify": "실패 0건",
+          "required": true,
+          "delivered": false
+        }
+      ],
+      "estimate": {
+        "basis": "Claude: src/greet.test.js:1-6에는 vitest import와 greet 시험 1건만 있습니다. 바꿀 것은 import 1줄 수정과 greetEn 시험 1건(3줄) 추가입니다. TD-01·TD-03에 따라 기존 vitest와 npm test, 기존 파일을 씁니다. npm test 실행과 결과 확인 시간을 포함했고, 상한에는 T1 미완료로 import가 실패할 때 되돌아가는 시간을 넣었습니다.\nCodex: T1 완료 후 기존 src/greet.test.js의 import에 greetEn을 추가하고 반환값 시험 1건을 작성합니다. 기존 Vitest 환경에서 npm test를 실행해 통과 결과를 기록하고 diff로 기존 greet 시험이 유지됐는지 확인하는 시간을 포함했습니다.",
+        "hiHours": 0.75,
+        "loHours": 0.15,
+        "tokensK": 20,
+        "agreedBy": [
+          "Claude",
+          "Codex"
+        ],
+        "estHours": 0.3,
+        "confidence": "상"
+      },
+      "overview": {
+        "out": [
+          "새 시험 도구나 패키지 도입(TD-01, guide.md 18행)",
+          "새 시험 파일 생성(TD-03)",
+          "tests/contract 수정",
+          "빈 이름·undefined 등 정해지지 않은 동작에 대한 시험"
+        ],
+        "scope": [
+          "src/greet.test.js에 greetEn 시험 1건 이상 추가",
+          "기존 greet 시험 유지 확인",
+          "npm test 실행으로 전체 통과 확인"
+        ],
+        "precond": "T1이 끝나 src/greet.js가 greetEn을 named export해야 합니다.",
+        "purpose": "guide.md 13행의 해야 할 일 2를 처리합니다. greet와 greetEn 두 함수 모두 vitest 단위 시험을 둡니다.",
+        "doneCond": "src/greet.test.js에 기존 greet 시험이 그대로 있고 greetEn 시험이 1건 이상 있으며, npm test(vitest run src)가 모두 통과합니다.",
+        "background": "src/greet.test.js:4-6에 greet 시험 1건이 이미 있습니다. package.json에는 vitest 5.1.1과 'test: vitest run src'가 있습니다. TD-01은 기존 vitest와 npm test를 쓰기로, TD-03은 기존 src/greet.test.js에 greetEn 시험을 더하기로 정했습니다."
+      },
+      "priority": 1,
+      "workType": "Test",
+      "checklist": [
+        {
+          "content": "greetEn 시험이 1건 이상 있다",
+          "required": true,
+          "verifyMethod": "코드 확인"
+        },
+        {
+          "content": "기존 greet 시험이 그대로 있다",
+          "required": true,
+          "verifyMethod": "git diff 확인"
+        },
+        {
+          "content": "npm test(vitest run src)가 모두 통과한다",
+          "required": true,
+          "verifyMethod": "npm test 실행"
+        },
+        {
+          "content": "package.json과 새 파일 변경이 없다",
+          "required": true,
+          "verifyMethod": "git status 확인"
+        }
+      ],
+      "subagents": {
+        "qa": [],
+        "dev": [],
+        "basis": "subagentDefs가 입력에 없어 하위 Agent를 지정하지 않습니다."
+      },
+      "splitBasis": "시험은 T1 구현 결과를 따로 검증하는 일이라 별도 Task로 둡니다. 대상 파일도 src/greet.test.js 하나로 T1과 겹치지 않습니다.",
+      "designItems": [],
+      "judgedRules": {
+        "items": [
+          {
+            "rule": "revert",
+            "basis": "Claude: 규칙 정의가 없어서 '변경을 되돌리는 작업인지'로 판단했습니다. T2는 src/greet.test.js에 greetEn 시험을 더하는 작업(guide.md 13행, TD-03)입니다. errors에 있는 'T1로 되돌립니다'는 greetEn import에 실패하면 작업 흐름을 T1로 돌려보낸다는 뜻이고, 코드나 커밋을 되돌리는 작업이 아닙니다.\nCodex: greetEn을 가져오지 못하면 선행 작업인 T1을 다시 확인하도록 되어 있습니다. 이미 적용한 변경을 취소하는 단계는 없습니다.",
+            "result": "not_met",
+            "agreedBy": [
+              "Claude",
+              "Codex"
+            ],
+            "judgedAt": "2026-11-30T06:34:27.074Z",
+            "sourceRef": "sha256:ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e",
+            "subjectHash": "ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e"
+          },
+          {
+            "rule": "contract",
+            "basis": "Claude: 규칙 정의가 없어서 '계약(contracts/, tests/contract)을 바꾸는 작업인지'로 판단했습니다. out에 'tests/contract 수정'이 빠져 있고 files는 src/greet.test.js 하나뿐입니다. 실행 대상도 package.json의 test 스크립트(vitest run src)뿐이며, contract 스크립트(vitest run tests/contract)의 대상 파일은 건드리지 않습니다.\nCodex: 수정 범위는 src/greet.test.js의 단위 시험이며, tests/contract 수정은 명시적으로 제외됩니다.",
+            "result": "not_met",
+            "agreedBy": [
+              "Claude",
+              "Codex"
+            ],
+            "judgedAt": "2026-11-30T06:34:27.074Z",
+            "sourceRef": "sha256:ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e",
+            "subjectHash": "ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e"
+          },
+          {
+            "rule": "refactor",
+            "basis": "Claude: 규칙 정의가 없어서 '동작은 같고 기존 코드의 구조만 고치는 작업인지'로 판단했습니다. T2는 import에 greetEn을 더하고 시험 1건을 추가하는 작업입니다. steps와 ac에서 기존 greet 시험(src/greet.test.js:4-6)을 그대로 두라고 정했고 git diff로 확인하게 되어 있습니다. 기존 시험의 구조를 고치는 내용은 없습니다.\nCodex: 기존 greet 시험을 유지한 채 import에 greetEn을 포함하고 새 단위 시험을 추가합니다.",
+            "result": "not_met",
+            "agreedBy": [
+              "Claude",
+              "Codex"
+            ],
+            "judgedAt": "2026-11-30T06:34:27.074Z",
+            "sourceRef": "sha256:ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e",
+            "subjectHash": "ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "subjectHash": "ca90255f745ab533f9a8722bf055ee47e0b56da62b1fb247715c677281d96f4e",
+      "assigneeAgent": "Claude",
+      "conflictGroup": null,
+      "primaryDomain": "QA",
+      "verifierAgent": "Claude",
+      "relatedDomains": [
+        "Common"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "ref": "P1",
+      "title": "인사말 모듈 「해야 할 일」 처리 (guide.md 10~13행)"
+    }
+  ],
+  "techDecisionVersion": "65cae3f0b2768f6257858b56ffe6ce74c5ad5325912f2541aee7b27640790f00"
+}

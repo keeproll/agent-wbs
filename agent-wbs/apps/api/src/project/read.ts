@@ -1,7 +1,7 @@
 import { iso, systemState, type Db } from './db.ts';
 import { substantive } from './ledger.ts';
-import { inputHead } from './service.ts';
-import type { StoredDraft } from './draft.ts';
+import { inputHead, splitSettings } from './service.ts';
+import { draftSplitSummary, type StoredDraft } from './draft.ts';
 import { jobView, type PlanningJob } from './jobs.ts';
 import { BOOT_STEPS, INPUT_STEPS } from './steps.ts';
 
@@ -97,12 +97,14 @@ export async function projectState(db: Db) {
       `select ${iso('max(planning_approved_at)')} at,count(*)::int n from tasks t join input_versions v on v.id=t.src_input_version where v.project_id=$1 and v.v=1`, [p.id])).rows[0];
     return { state: 'active' as const, ...registered, approvedAt: approved?.at ?? p.updated_at, approvedTaskCount: approved?.n ?? 0 };
   }
-  const draft = job ? (await db.query<{ revision: number; content: StoredDraft; split_check: { pass: number; suspect: number; violation: number } }>(
-    "select revision,content,split_check from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1", [job.id])).rows[0] : undefined;
+  const draft = job ? (await db.query<{ revision: number; content: StoredDraft }>(
+    "select revision,content from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1", [job.id])).rows[0] : undefined;
   if (!job) throw new Error('초기 분석 작업이 없는 boot 프로젝트');
   return {
     state: 'boot' as const, ...registered,
     bootstrap: { ...(await view(db, job, BOOT_STEPS)), decisions: await decisions(db, p.id), revision: draft?.revision ?? null,
-      draft: draft ? { ...publicDraft(draft.content), splitCheck: draft.split_check } : null },
+      // 분할 점검 요약은 읽을 때 지금 규칙·설정으로 다시 센다. 저장된 split_check는 등록 당시 값이라
+      // 점검 규칙을 고친 뒤(예: 제목 속 파일 경로의 /) 이미 있던 초안에 낡은 의심이 남는다(2026-11-30 운영 r1).
+      draft: draft ? { ...publicDraft(draft.content), splitCheck: draftSplitSummary(draft.content, await splitSettings(db)) } : null },
   };
 }

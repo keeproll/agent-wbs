@@ -162,6 +162,50 @@ test('승인 거부 409 SPLIT_JUDGEMENT_REQUIRED: 오류 막대로 이유를 보
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
 });
 
+// 2026-11-30 운영 초안 r1 재현: 판단 기록은 있는데 결과가 불충족이라 보류됐다. 화면이 「기록이 없어」라고 단정하지 않고
+// 어떤 Task의 어떤 규칙이 왜 불충족인지(판단 근거 첫 문장)와 다음 할 일을 보인다. 코드값은 보이지 않는다.
+test('승인 보류: 불충족은 Task·규칙·근거·재분석 안내로, 기록 없음은 따로 보인다', async ({ page }) => {
+  const project = bootProject({ steps: steps('approve'), draft: true, revision: 1 });
+  const judged = (rule: string, basis: string) => ({ rule, result: 'not_met', basis, agreedBy: ['Claude', 'Codex'], judgedAt: '2026-11-30T06:34:27.074Z', sourceRef: `sha256:${'a'.repeat(64)}`, subjectHash: 'a'.repeat(64) });
+  const draft = (project as unknown as { bootstrap: { draft: { tasks: Record<string, unknown>[] } } }).bootstrap.draft;
+  draft.tasks = draft.tasks.map((t) => (t.ref === 'T1' ? { ...t, judgedRules: { schemaVersion: 1, items: [
+    judged('revert', "Claude: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다. 둘째 문장.\nCodex: 취소 단계 없음."),
+  ] } } : t));
+  const api = await openBoot(page, project);
+  api.on('POST /api/project/bootstrap/approve', (route) => json(route, 409, errorBody('SPLIT_JUDGEMENT_REQUIRED', { message: '서버 자유 글', fix: '서버 조치 글', details: { items: [
+    { ref: 'T1', title: 'Drizzle Schema 설계', rule: 'revert', code: 'JUDGEMENT_NOT_MET', reason: '불충족 — 서버 자유 글' },
+    { ref: 'T2', title: 'Task API', rule: 'contract', code: 'JUDGEMENT_MISSING', reason: '기록 없음' },
+  ] } })));
+  await page.getByRole('button', { name: '초기 WBS 승인' }).click();
+  const bar = page.getByRole('alert');
+  await expect(bar).toContainText('분할 판단 필요');
+  await expect(bar).not.toContainText('기록이 없어');
+  await expect(bar).toContainText('판단 결과가 「기준을 지키지 않음」인 항목 1개 · 판단 기록이 없거나 판단 뒤 내용이 바뀐 항목 1개');
+  const list = bar.getByRole('list', { name: '승인을 막은 판단' });
+  await expect(list.getByRole('listitem')).toHaveText([
+    "「Drizzle Schema 설계」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다.",
+    '「Task API」 · 규칙 7 「공유 계약 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.',
+  ]);
+  await expect(bar).toContainText('다음 할 일: 판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요.');
+  for (const raw of ['JUDGEMENT_', 'SPLIT_JUDGEMENT_REQUIRED', 'revert', 'contract', '서버 자유 글', '서버 조치 글']) await expect(bar).not.toContainText(raw);
+  await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
+});
+
+// Codex 교차 리뷰 P2-2·재리뷰 1·2 재현: 판단 결과 코드는 구두점 앞에서도 바꾸고, 규칙 키와 같은 일반 단어(git revert)는 뜻을 바꾸지 않는다.
+test('승인 보류: 판단 근거 속 판단 결과 코드(not_met)는 문장 끝 마침표 앞에서도 바꾸고, git revert 같은 일반 설명은 그대로 둔다', async ({ page }) => {
+  const project = bootProject({ steps: steps('approve'), draft: true, revision: 1 });
+  const draft = (project as unknown as { bootstrap: { draft: { tasks: Record<string, unknown>[] } } }).bootstrap.draft;
+  draft.tasks = draft.tasks.map((t) => (t.ref === 'T1' ? { ...t, judgedRules: { schemaVersion: 1, items: [
+    { rule: 'revert', result: 'not_met', basis: 'Claude: git revert 한 번으로는 되돌릴 수 없어 판단 결과는 not_met.\nCodex: 공통 코드와 사용처를 함께 바꿉니다.', agreedBy: ['Claude', 'Codex'], judgedAt: '2026-11-30T06:34:27.074Z', sourceRef: `sha256:${'a'.repeat(64)}`, subjectHash: 'a'.repeat(64) },
+  ] } } : t));
+  const api = await openBoot(page, project);
+  api.on('POST /api/project/bootstrap/approve', (route) => json(route, 409, errorBody('SPLIT_JUDGEMENT_REQUIRED', { details: { items: [{ ref: 'T1', rule: 'revert', code: 'JUDGEMENT_NOT_MET' }] } })));
+  await page.getByRole('button', { name: '초기 WBS 승인' }).click();
+  const bar = page.getByRole('alert');
+  await expect(bar.getByRole('listitem')).toHaveText(['「Drizzle Schema 설계」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: git revert 한 번으로는 되돌릴 수 없어 판단 결과는 불충족.']);
+  for (const raw of ['not_met', 'JUDGEMENT_']) await expect(bar).not.toContainText(raw);
+});
+
 test('승인 500 → 같은 멱등 키로 다시 시도', async ({ page }) => {
   const api = await openBoot(page, bootProject({ steps: steps('approve'), draft: true, revision: 1 }));
   api.on('POST /api/project/bootstrap/approve', (route) => json(route, 500, errorBody('INTERNAL')));

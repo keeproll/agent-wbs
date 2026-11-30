@@ -20,6 +20,11 @@ export interface ErrorBarState {
   retrying?: boolean;
   /** 덧붙일 안내 한 줄(예: 이전 요청 결과를 모를 때) */
   extra?: string;
+  /**
+   * 이 요청만의 항목 목록(예: 초기 WBS 승인을 막은 Task·규칙과 그 이유)과 다음 할 일.
+   * 문장은 화면 코드가 만든다(서버의 message·fix 자유 글은 쓰지 않는다).
+   */
+  items?: { label: string; lines: string[]; next?: string };
   /** 이 막대를 띄운 쪽. clear(owner)는 자기 막대만 닫는다. */
   owner?: symbol;
   /** 사용자가 「닫기」를 눌렀을 때 */
@@ -41,6 +46,12 @@ export function ErrorBar({ state, onClose }: { state: ErrorBarState; onClose: ()
             {fields.map((field) => <li key={`${field.path}:${field.rule}`}>{fieldLabel(field.path)} — {field.message}</li>)}
           </ul>
         )}
+        {state.items && state.items.lines.length > 0 && (
+          <ul className="errbar-fields" aria-label={state.items.label}>
+            {state.items.lines.map((line, i) => <li key={i}>{line}</li>)}
+          </ul>
+        )}
+        {state.items?.next && <div><b>다음 할 일:</b> {state.items.next}</div>}
         {error.kind === 'rateLimited' && error.retryAfterSec !== null && <div>{error.retryAfterSec}초 뒤에 다시 시도할 수 있습니다.</div>}
         {state.extra && <div><b>{state.extra}</b></div>}
         <div className="muted">대상: {target} · {formatDateTime(at)}</div>

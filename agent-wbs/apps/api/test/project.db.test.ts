@@ -3,6 +3,7 @@ import { scheduleInput as baselineInput } from '../src/project/baseline.ts';
 import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@awbs/db';
 import { OPERATIONS } from '@awbs/shared/api';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
 import { buildApp } from './pin-fixture.ts';
@@ -447,6 +448,29 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
       const held = await lead('POST', '/api/project/bootstrap/approve', { revision: 1 });
       expect((errorOf(held).details.items as { rule: string }[]).map((i) => i.rule)).toEqual(['contract', 'refactor']);
     } finally { await ownerPool.query("update app_settings set split=jsonb_set(split,'{on,revert}','true')"); }
+  });
+
+  // 2026-11-30 운영 초기 분석 초안 r1(읽기 전용으로 가져온 content 그대로) 재현. 판단 기록 6개는 승인 경로가 찾지만 결과가 불충족이라
+  // 보류는 그대로다(D-33). 화면 요약은 읽을 때 지금 규칙으로 다시 세어, 제목 속 파일 경로의 / 거짓 의심(등록 당시 의심 2)이 사라진다.
+  test('운영 r1 모양 초안: 판단 6개를 모두 찾고 불충족으로 보류하며, 분할 점검 요약은 읽을 때 다시 센다', async () => {
+    const row = (await ownerPool.query<{ id: string; content: { techDecisionVersion: string }; split_check: unknown }>(
+      "select id,content,split_check from wbs_drafts where status='pending'")).rows[0];
+    if (!row) throw new Error('승인 대기 초안 없음');
+    const r1 = JSON.parse(readFileSync(new URL('./bootstrap-r1-draft.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+    await ownerPool.query('update wbs_drafts set content=$2::jsonb,split_check=$3::jsonb where id=$1',
+      [row.id, JSON.stringify({ ...r1, techDecisionVersion: row.content.techDecisionVersion }), JSON.stringify({ pass: 0, suspect: 2, violation: 0 })]);
+    try {
+      const held = await lead('POST', '/api/project/bootstrap/approve', { revision: 1 });
+      expect(held.statusCode).toBe(409);
+      const error = errorOf(held);
+      expect(error.code).toBe('SPLIT_JUDGEMENT_REQUIRED');
+      expect((error.details.items as { ref: string; rule: string; code: string }[]).map((i) => `${i.ref}:${i.rule}:${i.code}`)).toEqual(
+        ['T1', 'T2'].flatMap((ref) => ['revert', 'contract', 'refactor'].map((rule) => `${ref}:${rule}:JUDGEMENT_NOT_MET`)));
+      expect((await state()).bootstrap.draft?.splitCheck).toEqual({ pass: 2, suspect: 0, violation: 0 });
+      expect(await count('select count(*) n from tasks')).toBe(0);
+    } finally {
+      await ownerPool.query('update wbs_drafts set content=$2::jsonb,split_check=$3::jsonb where id=$1', [row.id, JSON.stringify(row.content), JSON.stringify(row.split_check)]);
+    }
   });
 
   test('재분석은 확정된 기술 결정을 유지하고 Codex 분석부터 새 회차를 시작한다', async () => {
