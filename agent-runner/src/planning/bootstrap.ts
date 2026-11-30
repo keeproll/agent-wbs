@@ -6,6 +6,7 @@ import { judgedOfDraftTask } from './judged.ts';
 import type { BootstrapPayload } from './payload.ts';
 import { decisionGuide } from './instructions.ts';
 import { agreeEstimates, agreeJudgements, type Disagreement } from './consensus.ts';
+import { draftProblem } from './output-contract.ts';
 import { runSteps, type Step } from './steps.ts';
 import { JobRun, PlanningAgentFailed, type PlanningOutcome } from './run.ts';
 
@@ -126,13 +127,9 @@ function required<T>(value: T | undefined): T {
 async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./agents.ts').PlanningAgent['draft']>[0]) {
   const content = await run.ask(LABELS.draft ?? '', (a) => a.draft(request), { ...request, jobId: undefined });
   // 하위 Agent는 허용된 정의 id만 쓴다. 다른 id는 서버가 거부하므로 보내기 전에 Agent 출력 오류로 멈춘다.
-  const allowed = new Map(request.subagentDefs.map((d) => [d.id, d.role]));
-  for (const task of content.tasks) {
-    for (const role of ['dev', 'qa'] as const) {
-      const unknown = task.subagents[role].find((id) => !allowed.has(id));
-      if (unknown) throw new PlanningAgentFailed(run.author.name, LABELS.draft ?? '', `${task.ref}의 ${role} 하위 Agent ${unknown}는 허용된 정의가 아닙니다.`);
-    }
-  }
+  // 실제 CLI 어댑터는 같은 검사를 형식 수정 루프 안에서 먼저 한다(output-contract.ts). 여기는 저장된 답·다른 어댑터를 위한 경계다.
+  const problem = draftProblem(content, request);
+  if (problem) throw new PlanningAgentFailed(run.author.name, LABELS.draft ?? '', problem);
   const refs = content.tasks.map((t) => t.ref);
   const subjects = content.tasks.map((t) => ({ target: t.ref, content: t }));
   // 추정은 판단 기록이 아니므로 작성자 초안을 보여 준다.

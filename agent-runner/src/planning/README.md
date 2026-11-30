@@ -289,6 +289,14 @@ pnpm -C agent-runner test -- planning
 - `app.ts`의 예약 반복 → `jobs/queued.ts`의 claim·start·renew·finish → `jobs/queued-work.ts` → `runPlanningJob`이다.
 - 작업 공간은 기존 Git 안전 계층을 쓴다. 입력은 고정 커밋의 읽기 전용 사본이다. 없는 작업 구역의 생성 커밋은 bare 저장소에서 만들고 기존 외부 쓰기 관문·시스템 배포 키로만 push한다.
 - `cli.ts`는 생성된 보고 스키마에서 질문별 출력 계약을 만들고, 기존 JSONL 해석기의 정상 종료·최종 JSON·출력 스키마를 모두 확인한다. 형식이 틀리면 분석 성공을 지어내지 않는다.
+- 답 하나는 형식 수정 루프(최대 2회 호출) 안에서 세 번 검사한다(`output-contract.ts`).
+  1. JSON Schema(JSON 답의 필수 항목과 자료형 규칙) 검사.
+  2. 정규화: 계약이 생략을 허용한 선택 항목을 빈 목록으로 채운다. 예: 교차 검토의 조건부 선호 판단(`tech.conditionJudgements`). 유료 재요청 없이 받는다.
+  3. Runner 검사: 저장 guard·합의 전 검사·요청과의 대조를 뒤 단계와 **같은 함수**로 한다. 걸리면 이유를 붙여 형식 수정을 요청한다.
+  - 왜: 운영 #14(2026-11-30)에서 첫 검사가 허용한 생략을 저장 검사가 거부했다. 유료 답 한 번을 버리고 형식 수정 요청도 없이 실패했다.
+  - 계약이 허용하는 최소 답이 뒤 단계 검사도 통과하는지는 `test/planning/output-contract.test.ts`가 질문마다 고정한다.
+  - 화면 문구는 항목 이름을 한국어로 바꾼 문장이다(`FIELD_LABELS`). JSON 문법 오류도 「분석 답의 JSON 문법이 올바르지 않습니다」처럼 문장으로만 낸다.
+  - 메서드 이름·검사 도구·JSON 해석기 원문은 Agent에게 보내는 형식 수정 요청과 Runner 로그(`warn`)에만 쓴다.
 - 켜짐 조건·전체 호출 예산·시험은 [Runner README](../../README.md)를 따른다.
 
 ## 용어

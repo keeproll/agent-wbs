@@ -71,7 +71,7 @@ export async function executeQueued(app: RunnerApp, d: RunnerAppDeps, job: Claim
       const model = d.env[agent === 'Codex' ? 'AWBS_PLANNING_CODEX_MODEL' : 'AWBS_PLANNING_CLAUDE_MODEL'];
       if (!model) throw new Error('Planning 모델이 설정되지 않았습니다.');
       return app.execution.agent(ref, agent, { model, effort: d.agentMaxEffort ?? 'high', cwd, prompt, readOnly: true, ...(resume && { resume }) }, signal);
-    });
+    }, { warn: d.warn });
     try {
       return await runPlanningJob(planning, { api: d.api, epoch, runnerId: d.state.snapshot.runnerId, checkpoints, agents, signal,
         workspace: {
