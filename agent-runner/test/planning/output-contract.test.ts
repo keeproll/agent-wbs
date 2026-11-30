@@ -38,13 +38,15 @@ beforeEach(async () => ({ home, cleanup } = await tempHome()));
 afterEach(async () => cleanup());
 
 /** 실제 CLI 어댑터(planningAgents)에 가짜 CLI 출력을 물린다. 유료 호출 없음. */
-function cliAgents(answer: (agent: Agent, prompt: string) => unknown) {
+function cliAgents(answer: (agent: Agent, prompt: string) => unknown, raw = false) {
   const calls: { agent: Agent; prompt: string }[] = [];
+  const warnings: string[] = [];
   const agents = planningAgents(async (agent, prompt) => {
     calls.push({ agent, prompt });
-    return reply(agent, JSON.stringify(answer(agent, prompt)));
-  });
-  return { agents, calls };
+    const value = answer(agent, prompt);
+    return reply(agent, raw ? String(value) : JSON.stringify(value));
+  }, { warn: (message) => { warnings.push(message); } });
+  return { agents, calls, warnings };
 }
 
 describe('운영 #14 재현: 교차 검토 답이 조건부 선호 판단을 생략', () => {
@@ -216,5 +218,26 @@ describe('형식 수정 루프: 저장 검사에 걸릴 답은 루프 안에서 
     const checkpoint = await (await PlanningCheckpoints.open(home)).load(1, 'work', 1);
     const error = await checkpoint.saveOutput('cross', { summary: '요약', reviews: [], tech: { decisions: [] } } as never, isCross).then(() => null, (e: unknown) => e as Error);
     expect(error?.message).toBe('AI 답의 형식이 틀려 저장하지 않습니다: 기술 결정 제안의 조건부 선호 판단이 목록이 아닙니다');
+  });
+});
+
+describe('화면 문구: JSON 문법 오류 원문을 단계 메모에 내지 않는다(PR #44 Codex 리뷰 P2)', () => {
+  test('두 번 모두 JSON 문법이 틀리면 단계 메모는 한국어 문장만 담고, 원문은 로그와 형식 수정 요청에만 남는다', async () => {
+    const fake = fakeApi();
+    const { agents, calls, warnings } = cliAgents(() => '{"summary":,"items":[]}', true);
+    const { ctx } = await context(home, fake.api, { agents });
+    const outcome = await runPlanningJob(bootstrapJob(), ctx);
+
+    expect(outcome).toMatchObject({ status: 'failed' });
+    expect(calls).toHaveLength(2);
+    const fail = fake.calls.filter((c) => c.op === 'reportBootstrapProgress').at(-1)?.request.body;
+    expect(fail).toMatchObject({ stepKey: 'codex', status: 'fail' });
+    const note = String(fail?.note);
+    expect(note).toBe('Codex 독립 분석 실패: Codex Codex 독립 분석: 형식 수정을 한 번 요청했지만 다시 맞지 않았습니다. 분석 답의 JSON 문법이 올바르지 않습니다');
+    for (const raw of ['Unexpected', 'valid JSON', 'summary', 'items', 'analyze']) expect(note).not.toContain(raw);
+    // Agent가 고칠 수 있게 형식 수정 요청에는 원문을, 운영자가 원인을 볼 수 있게 로그에도 원문을 남긴다.
+    expect(calls[1]?.prompt).toContain('Unexpected');
+    expect(warnings).toHaveLength(2);
+    expect(warnings.every((w) => w.includes('Unexpected'))).toBe(true);
   });
 });

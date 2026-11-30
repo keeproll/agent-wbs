@@ -113,7 +113,8 @@ export function planningOutputSchema(method: PlanningMethod): Schema {
   return { ...PLANNING_OUTPUTS[method], components };
 }
 
-export function planningAgents(run: (agent: Agent, prompt: string, resume?: string) => Promise<CommandResult>): PlanningAgents {
+/** `warn`: 형식 오류 원문(JSON 해석기·검사 도구 문구)을 남기는 Runner 로그. 화면 문구에는 원문을 넣지 않는다. */
+export function planningAgents(run: (agent: Agent, prompt: string, resume?: string) => Promise<CommandResult>, options: { warn?: (message: string) => void } = {}): PlanningAgents {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   const validators = Object.fromEntries(Object.keys(PLANNING_OUTPUTS).map((method) => [method, ajv.compile(planningOutputSchema(method as PlanningMethod))]));
   const make = (name: Agent): PlanningAgent => {
@@ -122,34 +123,35 @@ export function planningAgents(run: (agent: Agent, prompt: string, resume?: stri
       // 분할 규칙 판단은 규칙 키만으로는 질문 방향이 뒤집힐 수 있어 가이드 정의를 요청 본문에 붙인다(rule-guide.ts).
       const request = method === 'judgeRules' ? { ...(input as RulesRequest), ruleGuide: ruleGuide((input as RulesRequest).rules) } : input;
       const prompt = `Planning 질문: ${method}\n입력 자료만 읽고 분석하세요. 파일 수정·명령 설치·외부 쓰기·하위 Agent 호출은 금지합니다. 판단 근거를 지어내지 마세요. decisionGuide가 있으면 그대로 따르세요. ruleGuide가 있으면 그 정의대로 판단하세요.\n마지막 메시지는 아래 JSON Schema를 만족하는 JSON 하나만 내세요. agreedBy·judgedRules는 Runner가 계산합니다.\n출력 계약: ${JSON.stringify(planningOutputSchema(method as PlanningMethod))}\n요청: ${JSON.stringify(request)}`;
+      const label = QUESTION_LABELS[method as PlanningMethod];
+      /**
+       * 답 하나의 형식 검사. 틀리면 두 문구를 만든다.
+       * - screen: 화면·단계 메모에 나가는 사람이 읽는 한국어 문장. 검사 도구·JSON 해석기 원문과 항목 이름(코드값)을 넣지 않는다.
+       * - detail: Agent가 고칠 수 있게 원문을 담은 설명. 형식 수정 요청과 Runner 로그에만 쓴다.
+       * JSON·계약과 무관한 Runner 오류는 형식 오류가 아니므로 그대로 던진다(유료 재호출하지 않음).
+       */
+      const examine = (text: string): { value: unknown } | { screen: string; detail: string } => {
+        let parsed: unknown;
+        try { parsed = planningJson(text); }
+        catch (error) { return { screen: `${label} 답의 JSON 문법이 올바르지 않습니다`, detail: `JSON 문법: ${error instanceof Error ? error.message : String(error)}` }; }
+        const validate = validators[method];
+        if (!validate?.(parsed)) return { screen: `${label} 답이 출력 계약과 다릅니다: ${describeSchemaErrors(validate?.errors)}`, detail: `출력 계약 위반: ${ajv.errorsText(validate?.errors)}` };
+        // 계약이 생략을 허용한 선택 항목은 빈 값으로 채워 받는다(유료 재요청 없음). 그 뒤 Runner 검사를 저장 guard와 같은 함수로 한다.
+        const value = normalizeOutput(method as PlanningMethod, parsed);
+        const problem = outputProblem(method as PlanningMethod, value, input);
+        return problem ? { screen: `${label} 답을 받을 수 없습니다: ${problem}`, detail: `Runner 검사: ${problem}` } : { value };
+      };
       let next = prompt, resume: string | undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         // 실행·임대·예산 오류는 형식 오류가 아니므로 다시 호출하지 않는다.
         const result = planningResult(name, await run(name, next, resume));
-        // 형식 수정 요청에는 Agent가 고칠 수 있게 항목 이름을 그대로 쓴 설명(detail)을 붙이고, 화면 문구(error)에는 사람이 읽는 문장만 쓴다.
-        let detail: string | undefined;
-        try {
-          const parsed = planningJson(result.text);
-          const validate = validators[method];
-          if (!validate?.(parsed)) {
-            detail = `출력 계약 위반: ${ajv.errorsText(validate?.errors)}`;
-            throw new Error(`${QUESTION_LABELS[method as PlanningMethod]} 답이 출력 계약과 다릅니다: ${describeSchemaErrors(validate?.errors)}`);
-          }
-          // 계약이 생략을 허용한 선택 항목은 빈 값으로 채워 받는다(유료 재요청 없음). 그 뒤 Runner 검사를 저장 guard와 같은 함수로 한다.
-          const value = normalizeOutput(method as PlanningMethod, parsed);
-          const problem = outputProblem(method as PlanningMethod, value, input);
-          if (problem) {
-            detail = `Runner 검사: ${problem}`;
-            throw new Error(`${QUESTION_LABELS[method as PlanningMethod]} 답을 받을 수 없습니다: ${problem}`);
-          }
-          return value;
-        } catch (error) {
-          if (attempt === 1) throw error instanceof Error ? new Error(`형식 수정을 한 번 요청했지만 다시 맞지 않았습니다. ${error.message}`) : error;
-          detail ??= `JSON 문법: ${error instanceof Error ? error.message : String(error)}`;
-          resume = result.sessionId;
-          const fix = `\n형식 수정 요청(1회): 직전 답은 JSON 문법 또는 출력 계약에 맞지 않습니다. 같은 요청의 답을 계약에 맞는 JSON 하나로 다시 내세요.\n직전 답의 문제: ${detail}\n요청: `;
-          next = prompt.replace('\n요청: ', () => fix);
-        }
+        const checked = examine(result.text);
+        if ('value' in checked) return checked.value;
+        options.warn?.(`Planning ${name} ${method} 답 형식 오류(${String(attempt + 1)}/2회): ${checked.detail}`);
+        if (attempt === 1) throw new Error(`형식 수정을 한 번 요청했지만 다시 맞지 않았습니다. ${checked.screen}`);
+        resume = result.sessionId;
+        const fix = `\n형식 수정 요청(1회): 직전 답은 JSON 문법 또는 출력 계약에 맞지 않습니다. 같은 요청의 답을 계약에 맞는 JSON 하나로 다시 내세요.\n직전 답의 문제: ${checked.detail}\n요청: `;
+        next = prompt.replace('\n요청: ', () => fix);
       }
       throw new Error('Planning 형식 수정을 마치지 못했습니다.');
     };
