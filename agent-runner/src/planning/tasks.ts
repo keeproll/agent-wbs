@@ -9,6 +9,7 @@ import { judgeChanges, plainOps, proposalBind, sendProposal, splitContext } from
 import { splitTasksOf } from './judged.ts';
 import { bindingProblem, bound, boundRef, fingerprint, judgedContentHash } from './binding.ts';
 import { PlanningCheckpointError } from './checkpoint.ts';
+import { splitProblem } from './output-contract.ts';
 import { JobRun, PlanningAgentFailed, type PlanningOutcome } from './run.ts';
 
 /*
@@ -219,11 +220,10 @@ export async function runSplit(run: JobRun<Job<'split'>>): Promise<PlanningOutco
   const splitShown = (ops: AnyOp[]) => ({ ops, splitTasks: splitTasksOf(ops, task.taskKey, wbs) });
   const response = await sendProposal(run, async () => {
     const content = await run.ask('분할 제안', (a) => a.proposeSplit({ jobId: run.job.id, task, policy, wbs }));
-    const adds = content.ops.flatMap((op) => (op.op === 'add' ? [op] : []));
-    if (adds.length === 0) throw new PlanningAgentFailed(run.author.name, '분할 제안', '나눈 새 Task가 없습니다.');
     // 분할 CP의 새 Task는 분할 근거가 필수다(contracts §2.1). 비었으면 문구를 지어 넣지 않고 실패한다(data-model §2.3 basis).
-    const blank = adds.find((op) => !op.t.splitBasis.trim());
-    if (blank) throw new PlanningAgentFailed(run.author.name, '분할 제안', `${blank.ref}의 분할 근거가 비었습니다.`);
+    // 실제 CLI 어댑터는 같은 검사를 형식 수정 루프 안에서 먼저 한다(output-contract.ts splitProblem).
+    const problem = splitProblem(content);
+    if (problem) throw new PlanningAgentFailed(run.author.name, '분할 제안', problem);
     const { ops, taskJudgements, disagreements } = await judgeChanges(run, content.ops, wbs, splitContext(plainOps(content.ops), original));
     const shownOps = plainOps(content.ops);
     const answers = await run.both('분할 판단', (a) => a.judgeSplit({ jobId: run.job.id, rules: CP_RULES, ops: shownOps as never, splitTasks: splitShown(shownOps).splitTasks }));

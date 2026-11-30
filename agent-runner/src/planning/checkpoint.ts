@@ -110,7 +110,8 @@ export class PlanningCheckpoint {
 
   /** 불러올 때와 같은 guard로 먼저 검사한다. 틀린 값은 디스크에 쓰지 않는다. */
   async saveOutput<T>(name: string, value: T, guard: Guard<T>): Promise<void> {
-    if (!guard(value)) throw new PlanningOutputInvalid(`「${name}」 결과의 형식이 틀려 저장하지 않습니다: ${guard.problem?.(value) ?? '모양이 다릅니다'}`);
+    // 화면에 나가는 문구다. 저장 키(name)는 코드값이라 넣지 않고, guard가 설명하는 이유를 쓴다.
+    if (!guard(value)) throw new PlanningOutputInvalid(`AI 답의 형식이 틀려 저장하지 않습니다: ${guard.problem?.(value) ?? '필요한 항목이 빠졌거나 자료형이 다릅니다'}`);
     const run = String(this.runNo);
     await this.write({ ...this.doc, outputs: { ...this.doc.outputs, [run]: { ...this.doc.outputs[run], [name]: structuredClone(value) } } });
   }
