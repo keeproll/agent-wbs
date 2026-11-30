@@ -17,6 +17,7 @@
 | `labels.ts` | — | 원본 문구·단계 이름·표(출처 P 줄 번호) |
 | `github.ts` | — | GitHub 연결 상태 읽기(§4 참고) |
 | `reload.ts` | — | 충돌 창 「최신 내용 불러오기」용 실제 다시 읽기(실패는 그대로 던짐, §4-2) |
+| `progress.ts` | UI-02B | 초기 분석 진행 표시 문구 — 실행 중 · 대기 이유 · 실패(§4-4) |
 
 - 상태 고르기 규칙: 응답에 `bootstrap`이 있으면 초기 분석, `approvedAt`이 있으면 진행 중, 둘 다 없으면 등록 전이다.
   - 왜 `state` 값으로 고르지 않나: 계약의 열거값이 TypeScript에서 `string | number`라 타입이 좁혀지지 않는다(shared/README §8).
@@ -114,6 +115,26 @@
   - 왜: 창을 닫은 뒤 새로 고른 기술 결정이나 새로 쓴 지시가 늦게 온 응답에 지워지면 안 된다.
 - `reapplyRequest`도 같은 규칙으로 `{ signal }`을 받는다(공통 useSave에 선택 인수로 추가, 하위 호환).
 
+## 4-4. 초기 분석 진행 표시(2026-11-30 owner 요청)
+
+owner 요청: 「WBS 초안 작성 중 화면에 변화가 없어 Runner·Agent가 동작 중인지, 계속 기다려도 되는지 알 수 없다.」
+운영에서는 유료 호출 한도(19/19)에 닿아 「다시 시도」 job이 대기(queued)로 남았는데 화면에 아무 이유도 없었다.
+
+- 서버가 `bootstrap.progress`를 계산한다(apps/api/src/project/progress.ts). 화면은 값만 받아 문장으로 바꾼다(`progress.ts`).
+  - 왜 서버에서: Runner job 상태·임대·이벤트·준비 점검(paid_calls·resources)·생존 보고는 화면이 따로 읽을 수 없거나 여러 요청을 맞춰야 한다.
+- 실행 중(running): 진행 중 단계 카드에 원본 버튼 스피너(.bspin, P L595)와 「Runner가 Claude를 실행 중입니다 (이번 분석의 5번째 유료 호출)」, 그 아래 「시작 뒤 12분 34초」.
+  - 원본에는 실행 중 표시가 없다(Mock이라 단계가 스스로 넘어감). 원본 스피너와 카드 설명 줄 크기(12px)만 써서 최소로 더했다(product.css `.bs-live`).
+  - 진행 막대는 두지 않았다. 남은 시간을 알 수 없어 막대가 거짓 진척을 보이기 때문이다.
+- 대기(waiting): 원본 waitRunner 배너(P L751, 노란 banner warn) 자리에 이유 · 할 일 · 기다린 시간 · 직전 실패를 보인다. 다음 단계 카드에는 「시작 대기 — 유료 호출 한도 도달」처럼 짧게 적는다.
+  - 이유: 유료 호출 한도 도달 · Runner 연결 끊김(마지막 생존 보고 시각) · Runner 응답 없음(임대 만료) · 자원 보류 · 다른 작업 처리 중 · GitHub(연결 실패 · 권한 누락 · 토큰 만료 · 쓰기 허가 없음) · 초기화 정리 · 이전 실행 확인 · Runner 시작 대기.
+  - GitHub 원인은 배정(claim)과 같은 판정(runner/service.ts `githubProblem`)을 쓴다. 왜: 표시 조건이 실제 시작 조건과 다르면 「곧 시작합니다」를 보고 끝없이 기다린다(PR #45 리뷰 P2-1).
+  - 임대(lease) 기한이 5초 넘게 지난 job은 「실행 중」이 아니다. 서버가 그 job의 보고를 409 LEASE_LOST로 거부하기 때문이다(리뷰 P2-2). 5초는 시계 흔들림 여유다.
+- 실패(failed): 실패 단계 카드는 Runner 원문 대신 원인과 「다음 할 일」을 보인다. 원문은 실패 배너의 「외부 응답 원문」 접힘 상자에만 있다(P L752 failMsg 자리).
+  - 한도에 닿은 채로 「다시 시도」하면 job만 생기고 시작하지 않는다. 그래서 실패 배너에 「지금 한도 도달 — 다시 시도해도 대기」를 미리 알린다.
+- 「Runner 보고」 줄은 서버가 코드값 없이 쓴다(shared `stopLogText`). 예전 판이 남긴 「분석 중단 — 코드: 원문」 줄은 읽을 때 문장으로 바꾼다(shared `readableRunnerLog`).
+- 실행·대기 중에는 5초마다 다시 읽는다(useApiQuery `refetchInterval`). 생존 보고 끊김·시간 경과에는 변경 이벤트가 없기 때문이다.
+- 시험: `e2e/project-boot-progress.spec.ts`(4상태), `apps/api/test/boot-progress.db.test.ts`, `test/boot-progress.test.ts`, shared `run-failure.test.ts`.
+
 ## 5. 시각 비교
 
 - 조건: 1920×1080, 배율 1, ko-KR, Asia/Seoul, 시계 2026-11-05 20:00 KST, 애니메이션 끔, 마우스는 화면 구석.
@@ -136,3 +157,6 @@
 | recheck | 입력 이력 재작성 뒤, 복구했으니 다시 확인해 달라는 요청 |
 | overlay | 모달 뒤에서 화면 전체를 덮는 반투명 판. 그 아래 버튼은 누를 수 없다 |
 | 세션 초안 | 로그인이 끊겼을 때 입력을 탭 안에 잠시 보관했다가 다시 로그인하면 복원하는 기능 |
+| 생존 보고(heartbeat) | Runner가 「살아 있다」고 서버에 주기적으로 보내는 신호. 일정 횟수 넘게 안 오면 연결 끊김으로 본다 |
+| 유료 호출 한도 | owner가 Runner에 허용한 유료 AI(Codex·Claude) 실행 횟수. 다 쓰면 Runner가 분석 작업을 가져가지 않는다 |
+| queued(대기) | Runner job이 만들어졌지만 Runner가 아직 가져가지 않은 상태 |

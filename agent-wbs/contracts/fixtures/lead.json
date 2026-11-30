@@ -363,6 +363,30 @@
       "suspect": 1,
       "violation": 1
      }
+    },
+    "progress": {
+     "at": "2026-11-25T01:10:00.000000Z",
+     "state": "failed",
+     "runnerJob": {
+      "state": "failed",
+      "since": "2026-11-25T01:03:00.000000Z"
+     },
+     "step": null,
+     "calls": {
+      "count": 2,
+      "current": null
+     },
+     "wait": null,
+     "failure": {
+      "kind": "unknown",
+      "at": "2026-11-25T01:09:00.000000Z",
+      "current": true
+     },
+     "paid": {
+      "used": 2,
+      "limit": 30,
+      "reached": false
+     }
     }
    },
    "description": "",
@@ -479,7 +503,31 @@
     },
     "decisions": [],
     "revision": null,
-    "draft": null
+    "draft": null,
+    "progress": {
+     "at": "2026-11-25T01:10:00.000000Z",
+     "state": "failed",
+     "runnerJob": {
+      "state": "failed",
+      "since": "2026-11-25T01:03:00.000000Z"
+     },
+     "step": null,
+     "calls": {
+      "count": 2,
+      "current": null
+     },
+     "wait": null,
+     "failure": {
+      "kind": "unknown",
+      "at": "2026-11-25T01:09:00.000000Z",
+      "current": true
+     },
+     "paid": {
+      "used": 2,
+      "limit": 30,
+      "reached": false
+     }
+    }
    },
    "description": "",
    "startDate": "2026-11-25",

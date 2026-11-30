@@ -45181,7 +45181,8 @@
                   "fail",
                   "decisions",
                   "revision",
-                  "draft"
+                  "draft",
+                  "progress"
                 ],
                 "properties": {
                   "jobId": {
@@ -45952,6 +45953,357 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "progress": {
+                    "type": "object",
+                    "required": [
+                      "at",
+                      "state",
+                      "runnerJob",
+                      "step",
+                      "calls",
+                      "wait",
+                      "failure",
+                      "paid"
+                    ],
+                    "properties": {
+                      "at": {
+                        "$ref": "#/components/schemas/Timestamp"
+                      },
+                      "state": {
+                        "enum": [
+                          "running",
+                          "waiting",
+                          "failed",
+                          "lead",
+                          "done"
+                        ]
+                      },
+                      "runnerJob": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "state",
+                              "since"
+                            ],
+                            "properties": {
+                              "state": {
+                                "enum": [
+                                  "queued",
+                                  "leased",
+                                  "started",
+                                  "reconcile",
+                                  "done",
+                                  "failed",
+                                  "cancelled"
+                                ]
+                              },
+                              "since": {
+                                "$ref": "#/components/schemas/Timestamp"
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "step": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "key",
+                              "startedAt"
+                            ],
+                            "properties": {
+                              "key": {
+                                "enum": [
+                                  "check",
+                                  "unzip",
+                                  "repo",
+                                  "codex",
+                                  "claude",
+                                  "cross",
+                                  "tech",
+                                  "draft",
+                                  "approve"
+                                ]
+                              },
+                              "startedAt": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "calls": {
+                        "type": "object",
+                        "required": [
+                          "count",
+                          "current"
+                        ],
+                        "properties": {
+                          "count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "current": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "required": [
+                                  "n",
+                                  "agent",
+                                  "at"
+                                ],
+                                "properties": {
+                                  "n": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 2147483647
+                                  },
+                                  "agent": {
+                                    "enum": [
+                                      "Codex",
+                                      "Claude"
+                                    ]
+                                  },
+                                  "at": {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  }
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "wait": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "reason",
+                              "paidUsed",
+                              "paidLimit",
+                              "lastHeartbeatAt",
+                              "retryAt",
+                              "busyJobs",
+                              "github",
+                              "leaseUntil"
+                            ],
+                            "properties": {
+                              "reason": {
+                                "enum": [
+                                  "paid_limit",
+                                  "runner_offline",
+                                  "lease_expired",
+                                  "resources",
+                                  "busy",
+                                  "github",
+                                  "cleanup",
+                                  "reconcile",
+                                  "pending"
+                                ]
+                              },
+                              "paidUsed": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "paidLimit": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "lastHeartbeatAt": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "retryAt": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "busyJobs": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "github": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "required": [
+                                      "problem",
+                                      "missing"
+                                    ],
+                                    "properties": {
+                                      "problem": {
+                                        "enum": [
+                                          "authority",
+                                          "failed",
+                                          "missing_scope",
+                                          "expired"
+                                        ]
+                                      },
+                                      "missing": {
+                                        "type": "array",
+                                        "items": {
+                                          "enum": [
+                                            "contents",
+                                            "pulls",
+                                            "statuses",
+                                            "metadata"
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "leaseUntil": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "failure": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "at",
+                              "current"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "paid_limit",
+                                  "effort_limit",
+                                  "output_invalid",
+                                  "runner_lost",
+                                  "incomplete",
+                                  "checkpoint",
+                                  "stale",
+                                  "auth",
+                                  "payload",
+                                  "unknown"
+                                ]
+                              },
+                              "at": {
+                                "$ref": "#/components/schemas/Timestamp"
+                              },
+                              "current": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "paid": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "used",
+                              "limit",
+                              "reached"
+                            ],
+                            "properties": {
+                              "used": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "limit": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reached": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
                   }
                 }
               }

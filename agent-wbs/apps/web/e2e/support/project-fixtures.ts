@@ -68,13 +68,33 @@ export const DRAFT = {
   splitCheck: { pass: 2, suspect: 1, violation: 0 },
 };
 
-export function bootProject(over: { steps?: Step[]; decisions?: Decision[]; draft?: boolean; revision?: number; runNo?: number; fail?: { reason: string; fix: string } | null; cleanup?: string; logs?: { at: string; text: string }[] } = {}): ProjectState {
+export type Progress = Boot['bootstrap']['progress'];
+const LEAD = ['tech', 'approve'];
+/**
+ * 진행 표시(bootstrap.progress) 기본값: 단계에서 짐작한다 — 실패면 failed, 팀장 단계 진행이면 lead, Runner 단계 진행이면 running.
+ * 서버는 Runner job·이벤트·준비 점검으로 계산한다(apps/api/src/project/progress.ts). 시험이 상태를 정하려면 progress를 준다.
+ */
+export function defaultProgress(list: Step[], failed: boolean): Progress {
+  const run = list.find((s) => s.status === 'run' && !LEAD.includes(s.key));
+  const lead = list.some((s) => s.status === 'run' && LEAD.includes(s.key));
+  const state = failed ? 'failed' : lead ? 'lead' : run ? 'running' : 'waiting';
+  return {
+    at: T0, state, runnerJob: { state: run ? 'started' : 'queued', since: T0 }, step: run ? { key: run.key, startedAt: T0 } : null,
+    calls: { count: 0, current: null },
+    wait: state === 'waiting' ? { reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null } : null,
+    failure: failed ? { kind: 'unknown', at: T0, current: true } : null, paid: null,
+  } as Progress;
+}
+
+export function bootProject(over: { steps?: Step[]; decisions?: Decision[]; draft?: boolean; revision?: number; runNo?: number; fail?: { reason: string; fix: string } | null; cleanup?: string; logs?: { at: string; text: string }[]; status?: string; progress?: Partial<Progress> } = {}): ProjectState {
+  const list = over.steps ?? steps('check');
   return {
     state: 'boot', ...registered, cleanup: over.cleanup ?? 'none',
     bootstrap: {
-      jobId: JOB_ID, runNo: over.runNo ?? 1, status: over.fail ? 'failed' : 'running', steps: over.steps ?? steps('check'),
+      jobId: JOB_ID, runNo: over.runNo ?? 1, status: over.status ?? (over.fail ? 'failed' : 'running'), steps: list,
       logs: over.logs ?? [{ at: T0, text: '프로젝트 등록 — Runner의 초기 분석을 기다립니다' }], fail: over.fail ?? null,
       decisions: over.decisions ?? [], revision: over.draft ? (over.revision ?? 1) : null, draft: over.draft ? DRAFT : null,
+      progress: { ...defaultProgress(list, Boolean(over.fail)), ...over.progress },
     },
   } as unknown as ProjectState;
 }

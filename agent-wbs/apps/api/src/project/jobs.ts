@@ -1,3 +1,4 @@
+import { readableRunnerLog, runFailureKind, stopLogText } from '@awbs/shared';
 import { changeEvent, enqueueJob, iso, type Db } from './db.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { ProjectError } from './errors.ts';
@@ -85,7 +86,8 @@ export async function syncPlanningJob(db: Db, runnerId: string, state: string, e
     const failed = keys.find((key) => progress.get(key) === 'fail') ?? keys.find((key) => progress.get(key) === 'run') ?? keys.find((key) => progress.get(key) !== 'done');
     if (failed) await setStep(db, id, failed, 'fail', reason);
     await db.query("update planning_jobs set status='failed',fail=$2::jsonb where id=$1", [id, JSON.stringify(fail)]);
-    await log(db, job, `분석 중단 — ${fail.code}: ${reason}`);
+    // 코드값은 「Runner 보고」 줄에 싣지 않는다(원문·코드는 planning_jobs.fail에 남고 실패 배너의 「외부 응답 원문」으로 본다).
+    await log(db, job, stopLogText(runFailureKind(fail.code, reason)));
   }
   await changeEvent(db, job.project_id, { kind: 'planning_job', id }, 'planning');
 }
@@ -150,6 +152,8 @@ export async function jobView(db: Db, job: PlanningJob) {
   const stepRows = (await db.query<{ key: string; status: StepStatus; at: string | null; note: string | null }>(
     `select step_key as key,status,${iso('coalesce(finished_at,started_at)')} as at,note from planning_job_steps where job=$1`, [job.id])).rows;
   const fail = (await db.query<{ fail: { reason: string; fix: string } | null }>('select fail from planning_jobs where id=$1', [job.id])).rows[0]?.fail ?? null;
-  const logs = (await db.query<{ at: string; text: string }>(`select ${iso('at')} as at,text from planning_job_logs where job=$1 order by record_no`, [job.id])).rows;
+  // 예전 판이 남긴 코드값 줄도 읽을 때 사람이 읽는 문장으로 바꾼다.
+  const logs = (await db.query<{ at: string; text: string }>(`select ${iso('at')} as at,text from planning_job_logs where job=$1 order by record_no`, [job.id])).rows
+    .map((row) => ({ at: row.at, text: readableRunnerLog(row.text) }));
   return { jobId: job.id, runNo: job.run_no, status: job.status, stepRows, logs, fail };
 }

@@ -2,13 +2,17 @@
  * UI-02B 초기 분석 진행(P L749–758) + UI-02C 기술 결정 확정(P L760–773) + UI-02D WBS 초안·최초 승인(P L774–786).
  *
  * - 단계는 Runner 보고(GET /api/project의 bootstrap.steps)만 보여 준다. 화면이 시간 경과로 단계를 넘기지 않는다(UAT-PROJECT-04).
+ * - 진행 표시(bootstrap.progress): 실행 중이면 그 단계 카드에 스피너·경과 시간·몇 번째 유료 호출인지, 대기 중이면 단계 표 위 노란 배너에
+ *   이유와 할 일, 실패면 단계 카드에 사람이 읽는 원인과 다음 할 일을 보인다(progress.ts). 실행·대기 중에는 5초마다 다시 읽는다
+ *   — Runner 생존 보고 끊김·한도 도달은 변경 이벤트가 없기 때문이다.
  *   원본의 「일시정지 (Mock)」 버튼은 Mock 전용이라 만들지 않는다.
  * - 기술 결정 승인·반려는 결정 id(안정 키)로 모아 두었다가 「기술 결정 확정」 한 번에 보낸다(confirmTech).
  * - 승인·재분석은 화면이 본 초안 revision을 보낸다. 그사이 새 초안이 왔으면 409 충돌이고, 본 적 없는 새 초안을 자동으로 승인하지 않는다(UAT-PROJECT-07).
  */
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { readableRunnerLog, RUN_FAILURE_COPY, type RunFailureKind } from '@awbs/shared';
+import { Link, useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { invalidateTopics, useApiQuery } from '../../shared/api/queries.ts';
@@ -28,6 +32,21 @@ import { staleTargetError } from '../../shared/api/client.ts';
 import { RESULT_COPY } from '../../shared/ui/errors.ts';
 import { draftHoldItems } from './draftHolds.ts';
 import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
+import { failureCopy, formatElapsed, runningLine, sinceOf, waitCopy, } from './progress.ts';
+
+/**
+ * 경과 시간(1초마다 갱신). 서버 시각(progress.at) 기준 「since부터 응답 시각까지」에 「응답을 받은 뒤 흐른 시간」을 더한다.
+ * PC 시계가 서버와 달라도 틀리지 않게 하려는 것이다. 새 응답마다 key(progress.at)로 다시 시작한다.
+ */
+function Elapsed({ since, serverAt }: { since: string; serverAt: string }) {
+  const [received] = useState(() => Date.now());
+  const [now, setNow] = useState(received);
+  useEffect(() => {
+    const timer = setInterval(() => { setNow(Date.now()); }, 1000);
+    return () => { clearInterval(timer); };
+  }, []);
+  return <>{formatElapsed(Date.parse(serverAt) - Date.parse(since) + (now - received))}</>;
+}
 
 type Pick = 'approve' | 'reject';
 type Draft = NonNullable<BootProject['bootstrap']['draft']>;
@@ -72,6 +91,16 @@ export function BootView({ project }: { project: BootProject }) {
   const stepOf = (key: string) => b.steps.find((s) => s.key === key)?.status as StepStatus | undefined;
   const failed = b.steps.find((s) => s.status === 'fail');
   const waitRunner = online === false || project.cleanup !== 'none';
+  const progress = b.progress;
+  const live = progress.state === 'running' || progress.state === 'waiting';
+  // 실행·대기 중에는 5초마다 다시 읽는다(Shell과 같은 query라 화면 전체가 같은 값을 본다).
+  useApiQuery('getProject', {}, { topics: ['project', 'planning', 'design', 'task'], refetchInterval: live ? 5_000 : false });
+  const since = live ? sinceOf(progress) : null;
+  const elapsed = since ? <Elapsed key={progress.at} since={since} serverAt={progress.at} /> : null;
+  const wait = progress.state === 'waiting' && progress.wait ? waitCopy(progress.wait) : null;
+  /** 대기 표시를 붙일 단계: 진행 중 단계, 없으면 아직 시작하지 않은 첫 단계 */
+  const waitStep = wait ? (progress.step?.key ?? b.steps.find((s) => s.status === 'wait')?.key) : undefined;
+  const earlier = progress.state === 'waiting' && progress.failure && !progress.failure.current ? progress.failure : null;
   const input = project.inputs.find((i) => i.v === 1) ?? project.inputs[0];
   const [resetOpen, setResetOpen] = useState(false);
   /**
@@ -93,8 +122,22 @@ export function BootView({ project }: { project: BootProject }) {
         </div>
         <button type="button" className="btn ghost" onClick={() => { setResetOpen(true); }}>등록 취소 (초기화)</button>
       </div>
-      {waitRunner && <div className="banner warn" role="status"><div className="banner-b">{project.cleanup !== 'none' ? '이전 초기화의 Runner 정리가 끝나야 진행됩니다 — Runner를 연결하세요.' : 'Runner 연결이 끊겨 초기 분석이 멈춰 있습니다 — 다시 연결되면 이어서 진행합니다.'}</div></div>}
-      {b.fail && <BootFailure project={project} stepLabel={failed ? BOOT_STEPS[String(failed.key)]?.[0] ?? String(failed.key) : '초기 분석'} onCancel={() => { setResetOpen(true); }} />}
+      {wait && progress.wait ? (
+        // 원본 waitRunner 배너(P L751)와 같은 자리·모양. 이유마다 무슨 일과 할 일을 보인다.
+        <div className="banner warn" role="status" data-testid="boot-wait" data-reason={progress.wait.reason}>
+          <div className="banner-b">
+            <div>{wait.what}</div>
+            {wait.next && <div style={{ marginTop: 4 }}>{wait.next}{['paid_limit', 'pending', 'resources', 'github', 'lease_expired'].includes(progress.wait.reason) && <> <Link to={LINK.settings('runner')}>Runner 준비 점검 보기</Link></>}</div>}
+            {(elapsed ?? earlier) && (
+              <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                {elapsed && <>기다린 시간 {elapsed}</>}{elapsed && earlier && ' · '}
+                {earlier && `직전 실행은 ${formatDateTime(earlier.at)}에 멈췄습니다 — ${RUN_FAILURE_COPY[earlier.kind].what}`}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : waitRunner && <div className="banner warn" role="status"><div className="banner-b">{project.cleanup !== 'none' ? '이전 초기화의 Runner 정리가 끝나야 진행됩니다 — Runner를 연결하세요.' : 'Runner 연결이 끊겨 초기 분석이 멈춰 있습니다 — 다시 연결되면 이어서 진행합니다.'}</div></div>}
+      {b.fail && <BootFailure project={project} kind={progress.failure?.kind ?? 'unknown'} stepLabel={failed ? BOOT_STEPS[String(failed.key)]?.[0] ?? String(failed.key) : '초기 분석'} onCancel={() => { setResetOpen(true); }} />}
       <div className="cmp" style={{ gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.4fr)' }}>
         <section className="card" aria-labelledby="bs-h">
           <div className="dp-h"><h2 id="bs-h">진행 단계</h2><span className="fhint">Runner 보고에 따라 진행됩니다</span></div>
@@ -103,12 +146,24 @@ export function BootView({ project }: { project: BootProject }) {
               const [l, d] = BOOT_STEPS[String(s.key)] ?? [String(s.key), ''];
               const st = s.status as StepStatus;
               const [c, sl] = STEP_CHIP[st];
+              const runningHere = progress.state === 'running' && progress.step?.key === s.key;
+              const copy = st === 'fail' ? failureCopy(progress) : null;
               return (
                 <li key={String(s.key)} className={`bs bs-${st}`} data-step={s.key}>
                   <span className="bs-n">{i + 1}</span>
                   <div><b>{l}</b> <span className={c}>{s.key === 'approve' && st === 'run' ? '팀장 확인 대기' : sl}</span>
                     <div className="muted" style={{ fontSize: 12 }}>{d}</div>
-                    {s.note && <div style={{ fontSize: 12 }}>{s.note}</div>}
+                    {runningHere && (
+                      <div data-testid="boot-live">
+                        <div className="bs-live"><span className="bspin" aria-hidden="true" /><span>{runningLine(progress)}</span></div>
+                        {elapsed && <div className="muted" style={{ fontSize: 12 }}>시작 뒤 {elapsed} · 화면은 5초마다 새로 읽습니다</div>}
+                      </div>
+                    )}
+                    {wait && waitStep === s.key && <div className="bs-live" data-testid="boot-step-wait"><span className="sc sc-warn">{st === 'run' ? '멈춤' : '시작 대기'}</span> {wait.short} — 위 안내를 확인하세요.</div>}
+                    {/* 실패 단계는 Runner 원문(코드값이 섞일 수 있음) 대신 원인과 다음 할 일을 보인다. 원문은 실패 배너의 「외부 응답 원문」 */}
+                    {copy ? (
+                      <div data-testid="boot-step-fail" style={{ fontSize: 12 }}><div>{copy.what}</div><div className="muted">다음 할 일: {copy.next}</div></div>
+                    ) : s.note && <div style={{ fontSize: 12 }}>{readableRunnerLog(s.note)}</div>}
                   </div>
                 </li>
               );
@@ -117,7 +172,7 @@ export function BootView({ project }: { project: BootProject }) {
           <h3 className="h4l">팀장 지시</h3><p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{project.instruction || '(지시 없음)'}</p>
           <h3 className="h4l">Runner 보고</h3>
           {b.logs.length === 0 && <p className="muted" style={{ margin: 0 }}>아직 Runner 보고가 없습니다. Runner가 단계를 시작하면 여기에 보입니다.</p>}
-          {[...b.logs].reverse().slice(0, 8).map((l, i) => <div key={`${l.at}-${String(i)}`} className="rpt-li"><span className="mono muted">{formatDateTime(l.at)}</span><span>{l.text}</span></div>)}
+          {[...b.logs].reverse().slice(0, 8).map((l, i) => <div key={`${l.at}-${String(i)}`} className="rpt-li"><span className="mono muted">{formatDateTime(l.at)}</span><span>{readableRunnerLog(l.text)}</span></div>)}
         </section>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
           {b.decisions.length > 0 && <TechPanel project={project} techStep={stepOf('tech')} onDirty={setTechDirty} />}
@@ -130,7 +185,8 @@ export function BootView({ project }: { project: BootProject }) {
 }
 
 
-function BootFailure({ project, stepLabel, onCancel }: { project: BootProject; stepLabel: string; onCancel: () => void }) {
+function BootFailure({ project, kind, stepLabel, onCancel }: { project: BootProject; kind: RunFailureKind; stepLabel: string; onCancel: () => void }) {
+  const paid = project.bootstrap.progress.paid;
   const { client } = useApi();
   const queryClient = useQueryClient();
   const b = project.bootstrap;
@@ -151,7 +207,13 @@ function BootFailure({ project, stepLabel, onCancel }: { project: BootProject; s
   });
   return (
     <div className="banner danger" data-testid="boot-fail">
-      <div className="banner-b"><b>{stepLabel} 실패</b> — {RESULT_COPY.stepFailed}
+      <div className="banner-b"><b>{stepLabel} 실패</b> — {kind === 'unknown' ? RESULT_COPY.stepFailed : `${RUN_FAILURE_COPY[kind].what} ${RUN_FAILURE_COPY[kind].next}`}
+        {/* 한도에 닿은 채로 「다시 시도」하면 job만 생기고 Runner가 가져가지 않는다(2026-11-30 재분석 멈춤 조사 §5). 누르기 전에 알린다. */}
+        {paid?.reached && (
+          <div data-testid="boot-fail-paid" style={{ marginTop: 4 }}>
+            지금 유료 AI 호출 한도에 도달해 있습니다{paid.used !== null && paid.limit !== null ? ` (${String(paid.used)}/${String(paid.limit)}회 사용)` : ''}. 「다시 시도」를 눌러도 한도가 늘기 전에는 시작하지 않고 대기합니다. <Link to={LINK.settings('runner')}>Runner 준비 점검 보기</Link>
+          </div>
+        )}
         {/* 원본 P L752(failMsg·failHint) 자리: Runner가 보고한 원문은 「외부 응답 원문」으로 따로, 비밀 가림 뒤에 */}
         <ExternalRaw text={[b.fail?.reason, b.fail?.fix].filter(Boolean).join(' — ')} />
         <div className="msg-acts" style={{ marginTop: 6 }}>

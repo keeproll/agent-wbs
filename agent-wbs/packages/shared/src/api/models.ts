@@ -1,6 +1,7 @@
 import Type, { type TProperties, type TSchema } from 'typebox';
 import * as v from '../vocabulary.ts';
 import * as c from './common.ts';
+import { RUN_FAILURE_KINDS } from '../domain/run-failure.ts';
 
 const { AnyOf, Nullable, Opt, List, Text } = c;
 
@@ -817,6 +818,42 @@ const jobView = <const T extends readonly string[]>(...keys: T) => ({
   logs: List(obj({ at: c.Timestamp, text: Str })),
   fail: Nullable(obj({ reason: Str, fix: Str })),
 });
+/**
+ * 초기 분석 진행 표시(2026-11-30 owner 요청: 「동작 중인지, 계속 기다려도 되는지」). 서버가 Runner job·임대·이벤트·준비 점검·생존 보고에서 계산한다.
+ * - state: running(Runner가 실행 중) · waiting(대기, 이유는 wait) · failed(실패, 종류는 failure) · lead(팀장 차례) · done(끝)
+ * - at: 서버 시각. 화면은 경과 시간을 이 값 기준으로 센다(PC 시계 차이 방지).
+ * - calls: 이번 분석(같은 Planning 작업)의 유료 AI 호출 수와 지금 실행 중인 호출(Runner 준비 점검 paid_calls 장부 기준).
+ * - failure: 이 분석의 가장 최근 실패. current=false면 지금 job보다 앞선 실행의 실패다(다시 시도 뒤 대기 중일 때 이유를 보인다).
+ * - paid: Runner 유료 호출 장부 요약(준비 점검 paid_calls). reached면 Runner가 분석 job을 가져가지 않는다 — 실패 상태에서 「다시 시도」 전에 알린다.
+ * 코드값은 보내지 않고 종류(kind)만 보낸다. 문장은 화면이 shared RUN_FAILURE_COPY로 만든다.
+ */
+const BootProgress = obj({
+  at: c.Timestamp,
+  state: AnyOf('running', 'waiting', 'failed', 'lead', 'done'),
+  runnerJob: Nullable(obj({ state: AnyOf('queued', 'leased', 'started', 'reconcile', 'done', 'failed', 'cancelled'), since: c.Timestamp })),
+  step: Nullable(obj({ key: AnyOf(...BOOT_STEPS), startedAt: Nullable(c.Timestamp) })),
+  calls: obj({
+    count: c.Count,
+    current: Nullable(obj({ n: c.PositiveInt4, agent: AnyOf('Codex', 'Claude'), at: c.Timestamp })),
+  }),
+  wait: Nullable(obj({
+    reason: AnyOf('paid_limit', 'runner_offline', 'lease_expired', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'),
+    paidUsed: Nullable(c.Count),
+    paidLimit: Nullable(c.Count),
+    lastHeartbeatAt: Nullable(c.Timestamp),
+    retryAt: Nullable(c.Timestamp),
+    busyJobs: c.Count,
+    /** reason=github의 원인: 서버 외부 쓰기 허가 없음 · GitHub 연결 실패 · 권한 누락(missing에 권한 이름) · 토큰 만료. 배정(claim)과 같은 판정 */
+    github: Nullable(obj({
+      problem: AnyOf('authority', 'failed', 'missing_scope', 'expired'),
+      missing: List(AnyOf('contents', 'pulls', 'statuses', 'metadata')),
+    })),
+    /** reason=lease_expired: 끝난 임대 기한. 임대가 끝난 job은 서버가 보고를 받지 않으므로 「실행 중」이 아니다(시계 여유 5초) */
+    leaseUntil: Nullable(c.Timestamp),
+  })),
+  failure: Nullable(obj({ kind: AnyOf(...RUN_FAILURE_KINDS), at: c.Timestamp, current: Type.Boolean() })),
+  paid: Nullable(obj({ used: Nullable(c.Count), limit: Nullable(c.Count), reached: Type.Boolean() })),
+});
 const projectBase = {
   epoch: c.Epoch,
   cleanup: AnyOf('none', 'pending', 'running', 'failed'),
@@ -877,6 +914,7 @@ export const ProjectState = Type.Union(
         draft: Nullable(
           obj({ ...StoredDraft, splitCheck: obj({ pass: c.Count, suspect: c.Count, violation: c.Count }) }),
         ),
+        progress: BootProgress,
       }),
     }),
     obj({ state: AnyOf('active'), ...registered, approvedAt: c.Timestamp, approvedTaskCount: c.Count }),
