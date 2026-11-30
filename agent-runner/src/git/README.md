@@ -123,6 +123,11 @@ const result = await repo.reset({
     - 왜: 범위 없는 `http.extraHeader`는 저장소의 `.lfsconfig`가 가리키는 다른 LFS 서버에도 GitHub 토큰을 보냈다(Codex 리뷰 P1).
     - LFS가 내려받기 주소로 다른 호스트(예: GitHub의 파일 저장소)를 주면 그곳에는 이 헤더가 아니라 LFS 응답에 든 일회용 인증이 쓰인다.
   - https가 아닌 원격(시험의 로컬 경로)에는 인증을 붙이지 않는다.
+  - 인증을 붙이는 실행에는 `http.followRedirects=false`도 넣는다(Codex 재리뷰 P1).
+    - 왜: git은 리다이렉트를 따라간 뒤의 후속 요청(예: `HEAD`)에 같은 헤더를 다시 붙였다. 다른 호스트·포트로 보내지면 그 서버가 토큰을 받는다.
+    - GitHub의 정상 git 통신은 리다이렉트가 필요 없다. 저장소 이름이 바뀌어 새 주소로 보내지는 경우는 실패하므로, GitHub 설정의 주소를 새 이름으로 고친다.
+  - 등록 주소는 한 표기로 고정해 저장한다: 호스트 소문자, 기본 포트(443) 생략, 포트 앞의 0 제거(Codex 재리뷰 P2).
+    - 커밋의 `.lfsconfig`가 **같은 주소(origin)**를 다른 표기로 적었으면 정규화한 주소를 `-c lfs.url=`로 넘긴다. 다른 주소면 건드리지 않는다(인증 없음).
   - 근거: 가이드 4-1. GitHub 연결(gh 로그인 또는 fine-grained 토큰)의 Contents 읽기·쓰기 = 「입력 읽기 · Task 브랜치 push」.
   - 시스템 SSH(배포 키)는 초기화 커밋을 main에 올리는 `pushSystemCommit`만 쓴다. Task 브랜치에는 쓰지 않는다.
 
