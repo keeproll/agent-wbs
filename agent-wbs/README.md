@@ -16,7 +16,7 @@ pnpm -C agent-wbs dev               # web 127.0.0.1:5173, api 127.0.0.1:3100
 
 | 명령 | 내용 |
 |---|---|
-| `pnpm check` | typecheck + lint + 단위 테스트(DB 불필요) |
+| `pnpm check` | typecheck + lint + 단위 테스트(DB 불필요) + 배포 빌드(`pnpm build`). 배포 빌드는 선언 파일(.d.ts)을 만드는 `tsconfig.build.json`으로 컴파일한다. typecheck(noEmit)만으로는 선언 파일 생성 오류(예: TS4058, 내보내지 않은 타입이 반환 타입에 섞임)를 못 잡아서 넣었다(2026-11-30 f6d6757 운영 이미지 빌드 실패). |
 | `pnpm build` | 전체 빌드 |
 | `pnpm test:db` | 실제 PostgreSQL 테스트. `TEST_DATABASE_URL`이 `awbs_test_` DB가 아니면 거부 |
 | `pnpm --filter web e2e:install` | Playwright Chromium을 사용자 캐시에 설치 |

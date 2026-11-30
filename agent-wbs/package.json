@@ -18,7 +18,7 @@
     "test:scenario": "node scripts/vitest.ts --config vitest.scenario.config.ts",
     "test:resilience": "node scripts/vitest.ts --config vitest.resilience.config.ts",
     "e2e": "pnpm --filter @awbs/web test:e2e",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run test",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build",
     "openapi:generate": "node scripts/openapi.ts",
     "openapi:check": "node scripts/openapi.ts --check",
     "db:migrate": "pnpm --filter @awbs/db run migrate",
