@@ -6,7 +6,7 @@ export type UsageReport = ApiRequest<'reportUsage'>['body'];
 
 /**
  * Agent별 남은 사용량을 모아 바뀐 것만 보고한다.
- * 값을 어디서 읽는지(CLI 출력의 사용량 이벤트 등)는 실행 어댑터(M5-01)가 정하고 여기로 넘긴다.
+ * 값은 CLI 출력에서 읽는다: Claude `rate_limit_event`(cli/claude.ts) → Execution(exec/session.ts `usage`) → 여기. Codex `exec --json`은 이 값을 주지 않아 늘 모름이다.
  * 사용량 부족 시 대기/하향 판단은 서버 `run-grade`가 한다(G §9.3-3) — Runner는 보고만 한다.
  */
 export class UsageTracker {

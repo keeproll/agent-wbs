@@ -322,6 +322,8 @@ export class RunnerApp {
       epoch: () => d.state.snapshot.epoch, ready: () => this.runner.ready,
       env: d.env, binaries: { Codex: this.bins.codex, Claude: this.bins.claude },
       paidCalls: this.paidCalls,
+      // CLI 출력의 남은 사용량(Claude rate_limit_event)을 모아 두면 주기 보고(reportUsage)가 서버로 보낸다(2026-11-30 운영 409: 보고가 한 번도 없었다).
+      usage: (agent, reading) => { this.usage.update(agent, reading); },
       sessions: this.sessions, heavy: this.heavy,
       canStart: (agent, slots, sessions) => this.reporter.canStart(agent, slots, sessions),
       budget: role => this.runner.policy?.subagentBudget[role] ?? 0,

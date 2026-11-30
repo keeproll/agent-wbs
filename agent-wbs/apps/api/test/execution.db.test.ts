@@ -249,6 +249,23 @@ test('BLOCKED는 체크리스트와 상태를 보존하고 자동 반복하지 �
   expect((await get(`tasks/${a.key}/verifications`)).json().items.map((v: { result: string }) => v.result).sort()).toEqual(['BLOCKED','PASS']);
 });
 
+// 운영 재현(2026-11-30 00abe79): agent_usage 0행에서 팀장 실행 요청이 409 「사용량 보고가 필요합니다.」로 항상 거부됐다.
+// 설계(G §6.2·§7.3, open-questions 「사용량 조회 방법」: 불가하면 「미보고」)는 미보고를 모름(null)으로 판정하고 0%만 막는다.
+test('사용량 보고가 없어도(모름) 팀장 실행 요청을 받고, 남은 사용량 0%만 이유 문장과 함께 거부한다', async () => {
+  const a = await running('qa'); await check(a);
+  expect((await report(a,'BLOCKED')).statusCode).toBe(201);
+  await owner.query('set session_replication_role=replica'); await owner.query('truncate agent_usage'); await owner.query('set session_replication_role=origin');
+  const request = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/runs`,headers:lead(),payload:{ updatedAt:await version(a.key),kind:'qa' } });
+  expect(request.statusCode,request.body).toBe(202);
+  const retry = await next(a); expect(retry.attempt).not.toBe(a.attempt);
+  expect((await owner.query('select model_id,effort from task_attempts where id=$1',[retry.attempt])).rows).toEqual([{ model_id:'gpt-6.1-sol',effort:'high' }]);
+  expect((await report(retry,'BLOCKED')).statusCode).toBe(201);
+  expect((await post('usage',{ agent:'Codex',remainPct:0 })).statusCode).toBe(204);
+  const exhausted = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/runs`,headers:lead(),payload:{ updatedAt:await version(a.key),kind:'qa' } });
+  expect(exhausted.statusCode,exhausted.body).toBe(409);
+  expect(exhausted.json().error).toMatchObject({ code:'CLAIM_REJECTED',details:{ reasons:['USAGE_EXHAUSTED'] } });
+});
+
 test('QA 프로세스 오류는 검증 FAIL이 아니며 같은 종류의 새 시도를 자동으로 두 번만 만든다', async () => {
   let a = await running('qa'); await check(a);
   for (let i = 0; i < 3; i++) {

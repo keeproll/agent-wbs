@@ -39,6 +39,11 @@ export type CliEvent =
   /** 명령 실행·파일 변경 같은 활동. 살아 있음을 아는 데 쓴다. */
   | { type: 'activity'; kind: string; status?: string }
   | { type: 'usage'; inputTokens: number; cachedInputTokens: number; outputTokens: number }
+  /**
+   * 남은 사용량(%)과 리셋 시각(ISO). 지금은 Claude `rate_limit_event`만 준다. Codex `exec --json`에는 이 정보가 없다(모름).
+   * 값을 알 수 없으면 이 이벤트를 내지 않는다 — 0%나 100%로 채우지 않는다.
+   */
+  | { type: 'rate_limit'; remainPct: number; resetAt?: string }
   | { type: 'result'; ok: boolean; reason: string; text?: string }
   | { type: 'error'; message: string; fatal: boolean }
   /** 모르는 이벤트(또는 이벤트 안의 모르는 조각). 원문 그대로 보존하고 아무것도 추정하지 않는다. `path`는 이벤트 안 위치. */

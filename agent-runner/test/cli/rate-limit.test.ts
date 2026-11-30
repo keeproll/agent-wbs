@@ -1,0 +1,49 @@
+import { expect, test } from 'vitest';
+import { createClaudeParser } from '../../src/cli/claude.ts';
+import { createCodexParser } from '../../src/cli/codex.ts';
+
+// 실제 기록(운영 Planning transcript, Claude Code 2.1.332 `-p --output-format stream-json --verbose`)과 같은 모양.
+const real = (windows: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+  type: 'rate_limit_event',
+  rate_limit_info: { status: 'allowed', resetsAt: 1796558400, rateLimitType: 'seven_day', overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled',
+    isUsingOverage: false, unifiedWindows: windows, ...extra },
+  uuid: '12ff3c35-9497-4435-92cf-50355df5f263', session_id: '8c8805af-42c9-49f8-bbe7-ca3c63b267d2',
+});
+
+test('Claude rate_limit_event: 사용률(0~1)을 남은 사용량(%)과 그 창의 리셋 시각으로 옮긴다', () => {
+  expect(createClaudeParser()(real({ seven_day: { utilization: 0.65, resetsAt: 1795953600, status: 'allowed' } }))).toEqual([
+    { type: 'rate_limit', remainPct: 35, resetAt: new Date(1795953600 * 1000).toISOString() },
+  ]);
+  expect(createClaudeParser()(real({ seven_day: { utilization: 0.02, resetsAt: 1796558400, status: 'allowed' } }))).toEqual([
+    { type: 'rate_limit', remainPct: 98, resetAt: new Date(1796558400 * 1000).toISOString() },
+  ]);
+});
+
+test('창이 여럿이면 가장 많이 쓴 창(남은 사용량이 가장 적은 창)을 쓴다', () => {
+  expect(createClaudeParser()(real({
+    seven_day: { utilization: 0.3, resetsAt: 1796558400, status: 'allowed' },
+    five_hour: { utilization: 0.9, resetsAt: 1796000000, status: 'allowed_warning' },
+  }))).toEqual([{ type: 'rate_limit', remainPct: 10, resetAt: new Date(1796000000 * 1000).toISOString() }]);
+});
+
+test('한도에 걸린 창(status rejected)은 사용률과 무관하게 0%다', () => {
+  expect(createClaudeParser()(real({ five_hour: { status: 'rejected', resetsAt: 1796000000 } }, { status: 'rejected' }))).toEqual([
+    { type: 'rate_limit', remainPct: 0, resetAt: new Date(1796000000 * 1000).toISOString() },
+  ]);
+});
+
+test('사용률을 알 수 없으면 지어내지 않는다(사용량 이벤트 없음 = 모름, 원문은 unknown으로 보존)', () => {
+  const parse = createClaudeParser();
+  for (const windows of [{}, { seven_day: { resetsAt: 1796558400 } }, { seven_day: { utilization: 1.5 } }, { seven_day: { utilization: -0.1 } }, { seven_day: { utilization: '0.5' } }, { seven_day: null }]) {
+    const line = real(windows);
+    expect(parse(line)).toEqual([{ type: 'unknown', raw: line }]);
+  }
+  expect(parse({ type: 'rate_limit_event' })).toEqual([{ type: 'unknown', raw: { type: 'rate_limit_event' } }]);
+  // 리셋 시각이 이상하면 리셋 시각만 뺀다.
+  expect(parse(real({ seven_day: { utilization: 0.5, resetsAt: 'tomorrow' } }))).toEqual([{ type: 'rate_limit', remainPct: 50 }]);
+});
+
+test('Codex exec --json은 남은 사용량을 주지 않는다 — turn.completed에서 사용량 이벤트를 만들지 않는다', () => {
+  const events = createCodexParser()({ type: 'turn.completed', usage: { input_tokens: 20716, cached_input_tokens: 12672, cache_write_input_tokens: 0, output_tokens: 365, reasoning_output_tokens: 141 } });
+  expect(events.some((e) => e.type === 'rate_limit')).toBe(false);
+});

@@ -166,5 +166,9 @@ test('UAT-EMPTY-11 (Runner): 기록이 없으면 각 영역이 없음과 생기�
   await expect(page.getByText('없음', { exact: true }).first()).toBeVisible(); // 충돌 대기 없음
   await expect(page.locator('.gtr.orow:not(.h)')).toHaveCount(0);
   await expect(page.getByText(/관측 미확인 세션/)).toHaveCount(0);
+  // 사용량 보고가 없으면 「사용량 모름」이고 실행을 막지 않는다고 알린다(2026-11-30 운영 409: 미보고를 거부해 실행을 못 했다).
+  const cap = page.getByRole('region', { name: '가용 용량 — 관측값' });
+  await expect(cap.getByText('사용량 모름')).toHaveCount(2);
+  await expect(cap.getByText('실행은 막지 않습니다')).toHaveCount(2);
   await expect(page.locator('a.tab.on .tab-c')).toHaveCount(0);
 });

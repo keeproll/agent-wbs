@@ -68,6 +68,11 @@ export interface ExecutionOptions {
   /** 전송 재시도 간격. 시험은 실제 10초 대기 대신 한 번의 재시도와 중단을 주입한다. */
   retryDelay?: typeof retryDelay;
   paidCalls?: PaidCalls;
+  /**
+   * CLI 출력에서 읽은 남은 사용량(G §6.2). 앱은 `UsageTracker.update`를 넣고, 주기 보고(POST /runner/usage)가 서버로 보낸다.
+   * 지금은 Claude `rate_limit_event`만 이 값을 준다. Codex `exec --json`에는 없어 늘 모름(미보고)이다.
+   */
+  usage?: (agent: Agent, reading: { remainPct: number; resetAt?: Date }) => void;
 }
 interface Resume { cwd: string; agent: Agent; model: string; effort: string; sessionId: string }
 class ResourceUnavailableError extends Error {}
@@ -257,6 +262,13 @@ export class Execution {
     return { ok: ok && result.code === 0, code: result.code, text: resultText ?? text };
   }
 
+  /** 남은 사용량 이벤트를 앱에 넘긴다. 넘기다 실패해도(값 거부 등) 실행은 계속한다 — 사용량은 보고용이다. */
+  #usage(agent: Agent, event: CliEvent): void {
+    if (event.type !== 'rate_limit') return;
+    try { this.#d.usage?.(agent, { remainPct: event.remainPct, ...(event.resetAt !== undefined && { resetAt: new Date(event.resetAt) }) }); }
+    catch { /* 사용량은 보고용이다. 잘못된 값 하나로 실행을 멈추지 않는다. */ }
+  }
+
   async #command(job: LaunchJob, agent: Agent, launch: Launch, signal?: AbortSignal, heavyHeld = false, prewrapped = false, paid?: Pick<RunSpec, 'model' | 'effort'> & { options: string }, transcriptId?: string) {
     const d = this.#d;
     if (!this.#isolation) throw new IsolationUndecidedError();
@@ -302,12 +314,14 @@ export class Execution {
       };
       if (paid) transcript = await openTranscript(d.home, transcriptId ?? `planning:${job.id}:${job.fence}:${randomUUID()}`, this.#secrets());
       const decoder = new JsonlDecoder(), parse = createParser(agent);
-      const guardSubagents = (records: ReturnType<JsonlDecoder['end']>) => {
-        if (paid && records.flatMap(parse).some(subagentCreated)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
+      const inspectRecords = (records: ReturnType<JsonlDecoder['end']>) => {
+        const events = records.flatMap(parse);
+        for (const event of events) this.#usage(agent, event);
+        if (paid && events.some(subagentCreated)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
       };
       const result = await runProcess({ launches: this.launches, job, launch: wrapped, signal: stopped,
-        stdout: async bytes => { capture('stdout', bytes); await transcript?.write(bytes); if (paid) guardSubagents(decoder.push(bytes)); },
-        stdoutEnd: () => { if (paid) guardSubagents(decoder.end()); },
+        stdout: async bytes => { capture('stdout', bytes); await transcript?.write(bytes); if (paid) inspectRecords(decoder.push(bytes)); },
+        stdoutEnd: () => { if (paid) inspectRecords(decoder.end()); },
         stderr: async bytes => { capture('stderr', bytes); await transcript?.write(bytes, 'stderr'); }, register: async record => {
         launchId = record.launchId;
         await transcript?.write(Buffer.from(`${JSON.stringify({ type: 'runner_call', job, agent, ...paid, question: /^Planning 질문: (\w+)/.exec(launch.stdin)?.[1], at: new Date().toISOString(), launchId })}\n`));
@@ -445,6 +459,7 @@ export class Execution {
         for (const record of records) for (const event of parse(record)) {
           observer.apply(event);
           usage.apply(event);
+          this.#usage(job.payload.agent, event);
           // 현재 두 CLI의 유효 상한은 0이다. 관측 불가 생성도 성공으로 넘기지 않고 그룹 전체를 중단한다.
           if (subagentCreated(event)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
           if (event.type === 'result') { ok = event.ok; resultEvent = event; }
