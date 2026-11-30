@@ -11,3 +11,11 @@ test('git 실패 문구는 하위 명령·종료 코드·원인 분류만 담고
   expect(gitFailure(['rev-parse', '--verify', 'x'], 1, 'fatal: Needed a single revision')).toBe('git rev-parse 실패(종료 코드 1). 저장소·커밋·도구 설치를 확인하세요.');
   expect(gitFailure(['--weird'], null, '')).toBe('git 실패(신호로 종료). 저장소·커밋·도구 설치를 확인하세요.');
 });
+
+// Codex 리뷰 P2-3: Git LFS의 인증 거절도 「인증 실패」로 분류하고, `-c 이름=값`으로 시작하는 명령도 이름을 바르게 적는다.
+test('Git LFS 인증 거절 문구는 인증 실패이고 명령 이름은 git lfs다(원문은 내보내지 않는다)', () => {
+  const text = gitFailure(['-c', 'remote.origin.url=https://github.com/o/r', 'lfs', 'fetch', 'origin', 'x'], 2,
+    "batch response: Authentication required: Authorization error: https://github.com/o/r.git/info/lfs/objects/batch\nCheck that you have proper access to the repository");
+  expect(text).toBe('git lfs 실패(종료 코드 2): 원격 저장소 인증 실패 — GitHub 연결·토큰과 저장소 접근 권한을 확인하세요.');
+  expect(text).not.toContain('github.com/o/r');
+});

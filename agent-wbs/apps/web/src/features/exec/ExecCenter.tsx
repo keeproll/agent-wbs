@@ -20,6 +20,7 @@ import type { ExecData } from './useExecData.ts';
 import { useTaskCommand } from './useTaskCommand.tsx';
 import { SubagentTags } from '../../shared/ui/SubagentTags.tsx';
 import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
+import { interruptCopy } from '@awbs/shared';
 
 type TaskRow = NonNullable<ExecData['task']>;
 
@@ -186,7 +187,8 @@ function AttemptCard({ attempt: a, verification: v, evidence, now }: { attempt: 
       </div>
       {a.summary && <p style={{ margin: '4px 0', color: '#3E4651' }}>{a.summary}</p>}
       {a.resumedFrom && <p className="fhint" style={{ margin: '4px 0' }}>중단된 시도를 이어서 재개한 새 시도입니다(같은 단계 · 같은 등급). 중단은 재시도 · 재작업 횟수에 넣지 않습니다.</p>}
-      {a.failure && <div className="banner danger"><div className="banner-b"><b>{a.status === 'interrupted' ? '중단 사유' : '실패 사유'}</b> — <ExternalRaw inline text={a.failure} /></div></div>}
+      {a.status === 'interrupted' ? <InterruptBanner reason={a.failure} cause={a.failureCause} />
+        : a.failure && <div className="banner danger"><div className="banner-b"><b>실패 사유</b> — <ExternalRaw inline text={a.failure} /></div></div>}
       {a.changedFiles.length > 0 && (
         <div className="ev"><span className="ev-l">변경 파일</span><ul className="lst mono-list" style={{ margin: 0 }}>{a.changedFiles.map((f) => <li key={f}>{f}</li>)}</ul></div>
       )}
@@ -221,4 +223,13 @@ function AttemptCard({ attempt: a, verification: v, evidence, now }: { attempt: 
       )}
     </div>
   );
+}
+
+/**
+ * 중단 사유. Runner가 보낸 사유·원인은 코드값(error, github_auth 등)이므로 그대로 보이지 않고 문장으로 바꾼다(G§0.3 오류 문구 원칙).
+ * 2026-11-30 운영: 「중단 사유 — error」만 보여 GitHub 인증 실패인지 알 수 없었다.
+ */
+function InterruptBanner({ reason, cause }: { reason: string | null; cause: ExecAttempt['failureCause'] }) {
+  const copy = interruptCopy(reason, cause);
+  return <div className="banner danger"><div className="banner-b"><b>중단 사유</b> — {copy.what}<br /><span className="fhint">할 일: {copy.next}</span></div></div>;
 }

@@ -2,6 +2,7 @@ import Type, { type TProperties, type TSchema } from 'typebox';
 import * as v from '../vocabulary.ts';
 import * as c from './common.ts';
 import { RUN_FAILURE_KINDS } from '../domain/run-failure.ts';
+import { INTERRUPT_CAUSES } from '../domain/attempt-interrupt.ts';
 
 const { AnyOf, Nullable, Opt, List, Text } = c;
 
@@ -382,6 +383,8 @@ export const Attempt = Type.Object(
     gradeAdjust: Nullable(GradeAdjust),
     summary: Nullable(Type.String()),
     failure: Nullable(Type.String()),
+    /** 중단 원인(Runner가 알아낸 경우만, 예: GitHub 인증 실패). 화면은 코드값 대신 `interruptCopy` 문장을 보인다. */
+    failureCause: Nullable(AnyOf(...INTERRUPT_CAUSES)),
     tokens: Nullable(c.Count),
     resumedFrom: Nullable(c.Id),
     baseSha: Nullable(c.Sha),

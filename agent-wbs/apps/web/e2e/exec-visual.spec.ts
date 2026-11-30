@@ -78,7 +78,7 @@ test('UI-06-offline Runner 끊김·중단 재개 대기 1920', async ({ page }) 
   await prepare(page, (api) => {
     api.state.runner = runnerState({ connection: { online: false, runnerId: null, version: null, lastHeartbeatAt: null, sessionStartedAt: null } });
     const att = api.state.attempts['TASK-0005']?.[0];
-    if (att) Object.assign(att, { status: 'interrupted', endedAt: '2026-11-03T11:03:00.000Z', failure: 'Runner 수동 중지 — 실행이 끊겨 재개가 필요합니다' });
+    if (att) Object.assign(att, { status: 'interrupted', endedAt: '2026-11-03T11:03:00.000Z', failure: 'manual' });
     const t = api.state.tasks.find((x) => x.taskKey === 'TASK-0005');
     if (t) t.lifecycleStatus = 'paused';
   });

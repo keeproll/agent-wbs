@@ -535,6 +535,12 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - `subagents.used` 제거(D-12). P의 `escalation`은 같은 `adjust` 구조로 대체(호환 입력 없음)
 - POST `/runner/attempts/:id/interrupt`
   - 200 `{taskStatus:"paused"}`, 종료된 시도 409
+  - 선택 `cause`: Runner가 알아낸 중단 원인이다. 지금 값은 `github_auth`(GitHub 인증 실패)·`github_network`(GitHub 연결 실패) 둘이다.
+    - 서버는 시도의 `failure`에 `{reason, cause}`로 저장하고, 시도 목록은 `failureCause`로 돌려준다(없으면 null).
+    - 화면은 사유·원인 코드값을 보이지 않고 사람이 읽는 문장(무슨 일·할 일)으로 바꾼다(`interruptCopy`).
+    - 왜: 2026-11-30 운영에서 결과 push의 GitHub 인증 실패가 화면에 「중단 사유 — error」로만 보였다.
+    - **배포 순서: 서버를 먼저 올리고, 새 계약이 적용된 뒤 Runner를 시작한다.** 되돌릴 때는 Runner를 먼저 멈추거나 되돌린 뒤 서버를 되돌린다.
+      - 왜: 옛 서버는 모르는 필드(`cause`)가 든 중단 보고를 400으로 거절한다. outbox는 400을 영구 거절로 옮기므로, 서버를 나중에 올려도 그 보고는 자동으로 다시 가지 않는다.
 - POST `/runner/attempts/:id/result`
   - dev·rework: summary·changedFiles·evidence·failure·tokens, 그리고 push한 PR의 `pr`·`prHead`(§3.6-1).
   - qa·reverify: **`verification{headSha,specRevision,result,cmd,expected,actual,defects[],checklist[]}`**★ 필수

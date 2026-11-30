@@ -25361,6 +25361,12 @@
                       "error"
                     ]
                   },
+                  "cause": {
+                    "enum": [
+                      "github_auth",
+                      "github_network"
+                    ]
+                  },
                   "at": {
                     "$ref": "#/components/schemas/Timestamp"
                   },
@@ -36606,6 +36612,7 @@
           "gradeAdjust",
           "summary",
           "failure",
+          "failureCause",
           "tokens",
           "resumedFrom",
           "baseSha",
@@ -36762,6 +36769,19 @@
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failureCause": {
+            "anyOf": [
+              {
+                "enum": [
+                  "github_auth",
+                  "github_network"
+                ]
               },
               {
                 "type": "null"

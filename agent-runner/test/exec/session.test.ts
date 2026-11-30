@@ -11,7 +11,10 @@ import { ApiError, ApiTransportError, createApiClient } from '../../src/api/clie
 import { Outbox } from '../../src/api/outbox.ts';
 import { Secret } from '../../src/security/secret.ts';
 import { State } from '../../src/state/state.ts';
-import { CliReportError, Execution } from '../../src/exec/session.ts';
+import { CliReportError, Execution, interruptCause } from '../../src/exec/session.ts';
+import { GitCommandError } from '../../src/git/repository.ts';
+import { GitHubError } from '../../src/github/client.ts';
+import { CredentialError } from '../../src/github/credential.ts';
 import { PaidCalls } from '../../src/exec/paid-calls.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import { ResourceReporter } from '../../src/resources/reporter.ts';
@@ -423,6 +426,43 @@ test('실행 중 중단은 그룹 종료 뒤 interrupt를 보고하고 새 시�
   await t.outbox.flush();
   expect(t.requests.find(r => r.path.endsWith('/interrupt'))?.body).toMatchObject({ fence: 9, reason: 'error' });
   expect(t.sessions).toEqual([]);
+});
+
+// 2026-11-30 운영: 개발은 성공했지만 결과 push가 GitHub 인증 실패로 멈췄고, 화면에는 「중단 사유 — error」만 보였다.
+test('결과 처리(complete)가 GitHub 인증 실패로 멈추면 interrupt에 원인(github_auth)을 함께 보고한다(오류 원문은 보내지 않는다)', async () => {
+  const t = await setup();
+  const failure = new GitCommandError('git push 실패(종료 코드 128): 원격 저장소 인증 실패 — GitHub 연결·토큰과 저장소 접근 권한을 확인하세요.', 'auth');
+  await expect(t.exec.run(job, { complete: async () => { throw failure; } })).rejects.toBe(failure);
+  await t.outbox.flush();
+  const body = t.requests.find(r => r.path.endsWith('/interrupt'))?.body;
+  expect(body).toMatchObject({ fence: 9, reason: 'error', cause: 'github_auth' });
+  expect(JSON.stringify(body)).not.toContain('push 실패');
+});
+
+// Codex 리뷰 P2-2: 자격 조회 실패·GitHub API 거절·통신 실패도 원인을 보고해야 화면이 할 일을 안내한다.
+test.each([
+  ['GitHub API 401', new GitHubError('인증 실패', 401, false), 'github_auth'],
+  ['GitHub API 권한 부족 403', new GitHubError('권한 부족', 403, false), 'github_auth'],
+  ['gh 로그인 토큰 없음', new CredentialError('gh 로그인 토큰을 읽지 못했습니다.'), 'github_auth'],
+  ['GitHub API 통신 실패', new GitHubError('통신 실패', 0, true), 'github_network'],
+])('결과 처리가 %s로 멈추면 interrupt에 원인을 보고한다', async (_name, failure, cause) => {
+  const t = await setup();
+  await expect(t.exec.run(job, { complete: async () => { throw failure; } })).rejects.toBe(failure);
+  await t.outbox.flush();
+  expect(t.requests.find(r => r.path.endsWith('/interrupt'))?.body).toMatchObject({ reason: 'error', cause });
+});
+
+test('호출량 제한(재시도하는 403·429)·서버 오류는 인증 원인으로 묶지 않는다', () => {
+  expect(interruptCause(new GitHubError('호출량 제한', 403, true, 60))).toBeUndefined();
+  expect(interruptCause(new GitHubError('호출량 제한', 429, true, 60))).toBeUndefined();
+  expect(interruptCause(new GitHubError('서버 오류', 502, true))).toBeUndefined();
+});
+
+test('중단 원인 분류: 원인 사슬의 git 인증·연결 실패만 원인으로 보고, 그 밖에는 보내지 않는다', () => {
+  expect(interruptCause(new Error('감쌈', { cause: new GitCommandError('x', 'network') }))).toBe('github_network');
+  expect(interruptCause(new GitCommandError('x', 'other'))).toBeUndefined();
+  expect(interruptCause(new Error('다른 오류'))).toBeUndefined();
+  expect(interruptCause('문자열')).toBeUndefined();
 });
 
 test('같은 job을 동시에 두 번 실행해도 두 번째 CLI를 띄우지 않는다', async () => {

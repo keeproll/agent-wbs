@@ -222,17 +222,33 @@ test.describe('UAT-EXEC-UI 3영역·6단계·다음 작업', () => {
 });
 
 test.describe('UAT-EXEC-09 중단·재개', () => {
+  // 2026-11-30 운영: 결과 push가 GitHub 인증 실패로 멈췄는데 화면에는 「중단 사유 — error」만 보였다.
+  test('중단 사유는 코드값 대신 실제 원인(GitHub 인증 실패)과 할 일을 문장으로 보인다', async ({ page }) => {
+    await open(page, '/exec/TASK-0005', (a) => {
+      const att = a.state.attempts['TASK-0005']?.[0];
+      if (!att) throw new Error('fixture');
+      Object.assign(att, { status: 'interrupted', endedAt: '2026-11-03T11:03:00.000Z', failure: 'error', failureCause: 'github_auth' });
+      const t = a.state.tasks.find((x) => x.taskKey === 'TASK-0005');
+      if (t) t.lifecycleStatus = 'paused';
+    });
+    const record = page.getByLabel('ATT-0005-1 실행 기록');
+    await expect(record).toContainText('중단 사유 — Agent 작업은 끝났지만, 결과를 GitHub에 올리는 중(push·PR) GitHub 인증에 실패해 멈췄습니다.');
+    await expect(record).toContainText('할 일: 설정 → GitHub 연결에서 인증 상태와 저장소 쓰기 권한(Contents 쓰기)을 확인한 뒤');
+    await expect(record).not.toContainText('github_auth');
+    await expect(record).not.toContainText('— error');
+  });
+
   test('중단 시도 보존·paused, 보유 미해제면 재개 거부 사유, 해제 뒤 같은 단계·등급의 새 시도', async ({ page }) => {
     const api = await open(page, '/exec/TASK-0005', (a) => {
       const att = a.state.attempts['TASK-0005']?.[0];
       if (!att) throw new Error('fixture');
-      Object.assign(att, { status: 'interrupted', endedAt: '2026-11-03T11:03:00.000Z', failure: 'Runner 수동 중지 — 실행이 끊겨 재개가 필요합니다' });
+      Object.assign(att, { status: 'interrupted', endedAt: '2026-11-03T11:03:00.000Z', failure: 'manual' });
       const t = a.state.tasks.find((x) => x.taskKey === 'TASK-0005');
       if (t) t.lifecycleStatus = 'paused';
       a.state.runner = runnerState({ unconfirmedHolds: [{ jobId: 'j1', taskKey: 'TASK-0005', hostId: 'h1', slots: 1 }] });
     });
     await expect(center(page).locator('.st').first()).toHaveText('중단 · 재개 대기');
-    await expect(page.getByLabel('ATT-0005-1 실행 기록')).toContainText('중단 사유 — Runner 수동 중지');
+    await expect(page.getByLabel('ATT-0005-1 실행 기록')).toContainText('중단 사유 — 사람이 실행을 중지했습니다.');
     await expect(rail(page).getByRole('button', { name: /ATT-0005-1 개발 · Claude 중단/ })).toBeVisible();
     await expect(nextBox(page)).toContainText('ATT-0005-1 개발 중단 — 실행이 끊겼습니다. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).');
     await expect(center(page)).toContainText('프로세스 종료를 확인하지 못했습니다');

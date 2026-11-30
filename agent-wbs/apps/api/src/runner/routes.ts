@@ -188,12 +188,13 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     }
   }, 204);
   route('interruptAttempt', async (repo, r) => {
-    const b = body<{ fence: number; reason: string; at: string }>(r);
+    const b = body<{ fence: number; reason: string; cause?: string; at: string }>(r);
     const a = await repo.attempt(params(r).attemptId);
     if (!a) throw new PlatformError('ATTEMPT_NOT_FOUND');
     await checkedJob(repo, a.job, b.fence, principal(r));
     if (a.status !== 'running') throw new PlatformError('ATTEMPT_CLOSED');
-    await repo.closeAttempt(a, 'interrupted', new Date(b.at), { reason: b.reason });
+    // 원인(cause)은 계약이 고정 값으로만 받는다. 화면은 이 값을 문장으로 바꿔 보인다(코드값 노출 금지).
+    await repo.closeAttempt(a, 'interrupted', new Date(b.at), { reason: b.reason, ...(b.cause !== undefined && { cause: b.cause }) });
     await repo.unconfirm(a.job);
     await repo.state(a.job, 'cancelled');
     return { taskStatus: 'paused' };

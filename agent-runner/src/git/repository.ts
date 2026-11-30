@@ -159,7 +159,16 @@ function sourceUrl(source: string): string {
   if (!isAbsolute(source) && (!url || !['https:', 'file:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)) {
     throw new GitSafetyError('인증 정보가 없는 저장소 주소 또는 로컬 절대 경로가 필요합니다.');
   }
-  return source;
+  return url?.protocol === 'https:' ? canonicalHttps(url) : source;
+}
+
+/**
+ * https 주소를 한 가지 표기로 고정한다: 호스트 소문자, 기본 포트(443) 생략, 포트 앞의 0 제거(WHATWG URL 규칙). 경로는 그대로 둔다.
+ * 왜: 인증 헤더 범위(`authHeaderKey`)는 정규화한 주소다. git·Git LFS는 요청 주소를 글자 그대로 비교하므로
+ * 등록 주소를 `https://LOCALHOST:0443/…`처럼 적으면 같은 서버인데도 LFS 요청에 인증이 빠졌다(Codex 재리뷰 P2).
+ */
+function canonicalHttps(url: URL): string {
+  return `${url.origin}${url.pathname}`;
 }
 
 function id(value: string): string {
@@ -229,13 +238,17 @@ export class GitCommandError extends GitSafetyError {
 }
 
 export function gitFailureKind(stderr: string): GitFailureKind {
-  if (/could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|returned error: 40[13]|Invalid username or password/i.test(stderr)) return 'auth';
+  // Git LFS(3.x)는 401을 「batch response: Authentication required」, 403을 「Authorization error」로 알린다(Codex 리뷰 P2-3).
+  if (/could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|returned error: 40[13]|Invalid username or password|Authentication required|Authorization error/i.test(stderr)) return 'auth';
   if (/Could not resolve host|Connection refused|Connection timed out|Failed to connect|Operation timed out|SSL|TLS/i.test(stderr)) return 'network';
   return 'other';
 }
 
 export function gitFailure(args: readonly string[], code: number | null, stderr: string): string {
-  const command = args.find((arg) => !arg.startsWith('-'));
+  // 앞의 `-c 이름=값` 쌍은 건너뛴다(예: `-c remote.origin.url=… lfs fetch` → git lfs).
+  let i = 0;
+  while (args[i] === '-c') i += 2;
+  const command = args.slice(i).find((arg) => !arg.startsWith('-'));
   const name = command !== undefined && /^[a-z][a-z-]{0,30}$/.test(command) ? `git ${command}` : 'git';
   const exit = code === null ? '신호로 종료' : `종료 코드 ${String(code)}`;
   const kind = gitFailureKind(stderr);
@@ -246,6 +259,32 @@ export function gitFailure(args: readonly string[], code: number | null, stderr:
     return `${name} 실패(${exit}): 원격 저장소에 연결하지 못함 — 네트워크를 확인하세요.`;
   }
   return `${name} 실패(${exit}). 저장소·커밋·도구 설치를 확인하세요.`;
+}
+
+/**
+ * 인증 헤더 설정 이름을 등록된 원격의 주소(스킴·호스트·포트)로 한정한다: `http.https://github.com/.extraHeader`.
+ * git과 Git LFS는 요청 주소가 이 범위에 들 때만 헤더를 붙인다. 범위 없는 `http.extraHeader`는 저장소의 .lfsconfig가 가리키는
+ * 다른 LFS 서버에도 GitHub 토큰을 보냈다(Codex 리뷰 P1). 경로까지 한정하지 않는 이유: LFS 기본 주소는 `<저장소>.git/info/lfs`라
+ * 등록 주소(`…/<저장소>`)의 경로 접두사 규칙에 맞지 않는다. 같은 호스트(github.com)는 같은 GitHub 자격의 정상 상대다.
+ */
+export function authHeaderKey(source: string): string | null {
+  const url = URL.parse(source);
+  // https가 아닌 원격(시험의 로컬 경로)에는 인증을 붙이지 않는다. 사용자 정보가 든 주소는 등록 단계에서 이미 거부한다.
+  if (!url || url.protocol !== 'https:') return null;
+  if (url.username || url.password) throw new GitSafetyError('인증을 붙일 원격 주소가 올바르지 않습니다.');
+  return `http.${url.origin}/.extraHeader`;
+}
+
+/**
+ * 원격과 통신하는 git 명령인지 본다(앞의 `-c 이름=값` 쌍은 건너뛴다).
+ * 원격 명령에는 저장소의 GitHub 인증을 붙인다. 로컬 bundle·경로 fetch에도 붙지만 http 요청이 없어 쓰이지 않는다.
+ */
+export function remoteCommand(args: readonly string[]): boolean {
+  let i = 0;
+  while (args[i] === '-c') i += 2;
+  const command = args[i];
+  return command === 'fetch' || command === 'ls-remote' || command === 'push' || command === 'clone' ||
+    (command === 'lfs' && (args[i + 1] === 'fetch' || args[i + 1] === 'pull'));
 }
 
 async function runWithCode(cwd: string, args: string[], input?: Buffer | string, extraEnv: NodeJS.ProcessEnv = {}, allowed = [0], signal?: AbortSignal): Promise<{ code: number; output: Buffer }> {
@@ -463,12 +502,13 @@ export class GitRepository {
 
   static async clone(home: string, repositoryId: string, source: string, layout: GitLayout = {}): Promise<GitRepository> {
     const repo = await this.prepare(home, repositoryId, layout);
-    sourceUrl(source);
+    // 등록·원격 명령은 정규화한 주소로 한다(인증 헤더 범위와 같은 표기).
+    source = sourceUrl(source);
     if (await stat(repo.path)) throw new GitSafetyError('이미 존재하는 저장소를 덮어쓰지 않습니다.');
     if (await stat(await safePath(repo.statePath))) throw new GitSafetyError('기존 저장소 등록 기록을 덮어쓰지 않습니다.');
     await mkdir(repo.path, { mode: 0o700 });
     try {
-      await run(home, ['-c', 'init.templateDir=', 'clone', '--bare', '--no-local', '--', source, repo.path], undefined, await repo.authEnv());
+      await run(home, ['-c', 'init.templateDir=', 'clone', '--bare', '--no-local', '--', source, repo.path], undefined, await repo.authEnv(source));
       // Git LFS가 최초 fetch 때 쓰는 값도 등록 전에 고정한다.
       await run(repo.path, ['config', 'lfs.repositoryformatversion', '0']);
       repo.registration = { source, configHash: await repo.configHash(), worktrees: [] };
@@ -546,13 +586,46 @@ export class GitRepository {
       ...(generation > 0 && { resetGeneration: generation }) };
   }
 
-  private async authEnv(): Promise<NodeJS.ProcessEnv> {
-    return this.authorization ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${await this.authorization()}` } : {};
+  /**
+   * 원격 명령의 GitHub 인증(`GitLayout.authorization`)을 git 자식 환경에만 넣는다(`http.extraHeader`).
+   * 왜 환경 변수인가: 명령 인자는 다른 프로세스가 /proc에서 읽을 수 있고, 설정 파일·URL에 쓰면 디스크에 남는다.
+   * 읽기(clone·fetch·ls-remote·LFS)와 쓰기(Task 브랜치 push)가 같은 값을 쓴다(가이드 4-1: Contents 읽기·쓰기 = 입력 읽기·Task 브랜치 push).
+   * 헤더는 등록된 원격과 같은 주소(스킴·호스트·포트)로 가는 요청에만 붙는다(`authHeaderKey`). 저장소의 .lfsconfig가 다른 LFS 서버를 가리켜도 그 서버에는 가지 않는다(Codex 리뷰 P1).
+   * 인증을 붙이는 실행에는 `http.followRedirects=false`도 함께 넣는다(Codex 재리뷰 P1).
+   *   왜: git은 리다이렉트(307 등)를 따라간 뒤 바뀐 기준 주소로 보내는 후속 요청에 같은 헤더를 다시 붙였다. 등록 원격이 다른 호스트·포트로
+   *   보내면 그 서버가 토큰을 받는다. GitHub의 정상 git 통신(`/o/r`, `/o/r.git`, 대소문자 차이)은 리다이렉트 없이 응답한다(2026-11-30 익명 읽기로 확인).
+   *   저장소 이름이 바뀌어 GitHub가 새 주소로 보내는 경우는 실패한다. 그때는 GitHub 설정의 저장소 주소를 새 이름으로 고친다.
+   */
+  private async authEnv(source?: string): Promise<NodeJS.ProcessEnv> {
+    if (!this.authorization) return {};
+    const key = authHeaderKey(source ?? (await this.trusted()).source);
+    return key === null ? {} : { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${await this.authorization()}`,
+      GIT_CONFIG_KEY_1: 'http.followRedirects', GIT_CONFIG_VALUE_1: 'false' };
+  }
+
+  /**
+   * 커밋의 `.lfsconfig`가 등록 원격과 **같은 주소(origin)**의 LFS를 다른 표기(대문자 호스트·포트 앞의 0 등)로 가리키면
+   * 정규화한 주소를 돌려준다. 호출자는 이것을 `-c lfs.url=`로 넘겨 요청 주소를 인증 헤더 범위와 같은 표기로 맞춘다(Codex 재리뷰 P2).
+   * 다른 origin이거나 사용자 정보가 든 주소는 건드리지 않는다(null): 그곳에는 인증이 가지 않는다.
+   */
+  private async lfsUrlOverride(commit: string): Promise<string | null> {
+    const entry = (await this.tree(commit)).find((item) => item.path === '.lfsconfig' && ['100644', '100755'].includes(item.mode));
+    if (!entry) return null;
+    const registered = URL.parse((await this.trusted()).source);
+    if (!registered || registered.protocol !== 'https:') return null;
+    for (const key of ['lfs.url', 'remote.origin.lfsurl']) {
+      const value = (await this.git(['config', '--blob', entry.oid, '--get', key], undefined, undefined, [0, 1])).toString().trim();
+      if (!value) continue;
+      const url = URL.parse(value);
+      if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.origin !== registered.origin) return null;
+      return canonicalHttps(url);
+    }
+    return null;
   }
 
   private async git(args: string[], input?: Buffer | string, env?: NodeJS.ProcessEnv, allowed?: number[]) {
     await this.trusted();
-    return run(this.path, args, input, { ...(args[0] === 'fetch' ? await this.authEnv() : {}), ...env }, allowed);
+    return run(this.path, args, input, { ...(remoteCommand(args) ? await this.authEnv() : {}), ...env }, allowed);
   }
 
   private async configHash(): Promise<string> {
@@ -667,15 +740,15 @@ export class GitRepository {
 
   /**
    * 커밋을 등록 원격의 브랜치로 **일반 push**한다(강제 push 없음, 로컬 브랜치를 옮기지 않음).
-   * 인증 헤더는 명령 인자가 아니라 환경 변수(GIT_CONFIG_*)로만 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
+   * 인증은 저장소에 설정된 GitHub 인증(`authEnv`)이고, 명령 인자가 아니라 환경 변수(GIT_CONFIG_*)로만 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
    * `gate`는 필수다. push 직전에 반드시 부른다(Runner의 모든 외부 쓰기는 같은 관문을 지난다, `github/write-gate.ts`).
    */
-  async pushCommit(commit: string, branch: string, gate: PushGate, authorization?: string): Promise<'pushed' | 'already'> {
+  async pushCommit(commit: string, branch: string, gate: PushGate): Promise<'pushed' | 'already'> {
     sha(commit);
     if (branch !== 'main') await this.branch(branch);
     const { source } = await this.trusted();
-    const env: NodeJS.ProcessEnv = authorization === undefined ? {}
-      : { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${authorization}` };
+    // 저장소에 설정된 GitHub 인증을 쓴다. 예전에는 호출부가 따로 넘겨야만 붙어서, 두 호출부 모두 인증 없이 push했다(2026-11-30 운영).
+    const env = await this.authEnv();
     // 앞선 push를 중단했다면(중단됨·모름) 원격 브랜치 head를 먼저 다시 읽어 대조한다. 이미 그 커밋이면 쓰지 않는다.
     if (await this.reconcileInterruptedPush(source, branch, commit, env) === 'already') return 'already';
     // 마지막 확인 → 즉시 전송: 관문 뒤에는 다른 await 없이 git을 띄운다(저장소 신뢰 확인은 바로 위에서 끝났다).
@@ -986,6 +1059,7 @@ export class GitRepository {
         const temp = await safePath(join(this.inputs, `${INPUT_TEMP}${inputId}-${String(generation)}-${randomUUID()}`));
         await mkdir(temp, { mode: 0o700 });
         try {
+          let lfsUrl: string | null | undefined;
           for (const entry of entries) {
             cancelled();
             let content = await this.blob(entry);
@@ -994,7 +1068,8 @@ export class GitRepository {
               const oid = pointer?.[1];
               if (!pointer || !oid) throw new GitSafetyError('Git LFS 포인터 형식이 올바르지 않습니다.');
               await this.git(['lfs', 'version']);
-              await this.git(['-c', `remote.origin.url=${(await this.trusted()).source}`, 'lfs', 'fetch', 'origin', commit]);
+              lfsUrl ??= await this.lfsUrlOverride(commit);
+              await this.git(['-c', `remote.origin.url=${(await this.trusted()).source}`, ...(lfsUrl ? ['-c', `lfs.url=${lfsUrl}`] : []), 'lfs', 'fetch', 'origin', commit]);
               content = await readFile(await safePath(join(this.path, 'lfs/objects', oid.slice(0, 2), oid.slice(2, 4), oid)));
               if (content.length !== Number(pointer[2]) || createHash('sha256').update(content).digest('hex') !== oid) {
                 throw new GitSafetyError('Git LFS 파일의 크기·해시가 일치하지 않습니다.');

@@ -113,9 +113,23 @@ const result = await repo.reset({
   - `endReset()`은 생성 기록·작업 폴더·입력 사본이 하나도 남지 않았을 때만 차단을 푼다.
   - 왜: 목록을 읽은 뒤 생긴 폴더가 남아 있는데 「정리 완료」를 보고하면 안 된다(교차 리뷰 P1-6).
   - 기록이 디스크에 있으므로 강제 종료 뒤에도 유지된다. 정리 명령을 다시 실행하면 풀린다.
-- **push**: `pushCommit(commit, branch, authorization?)`은 일반 push만 한다(강제 push 없음).
+- **push**: `pushCommit(commit, branch, gate)`은 일반 push만 한다(강제 push 없음).
   - 로컬 브랜치를 옮기지 않는다.
-  - 인증 헤더는 명령 인자가 아니라 환경 변수(`GIT_CONFIG_*`)로 넘긴다.
+  - 인증은 저장소를 열 때 받은 GitHub 인증(`GitLayout.authorization`)이다. 호출부가 따로 넘기지 않는다.
+    - 왜: 예전에는 호출부가 넘겨야만 붙었고, 두 호출부(Task 검사·통합 큐)가 넘기지 않아 private 저장소 push가 실패했다(2026-11-30 운영).
+  - 인증 헤더는 명령 인자가 아니라 환경 변수(`GIT_CONFIG_*`, `http.extraHeader`)로 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
+- **원격 명령의 인증**: clone·fetch·ls-remote·Git LFS 받기·push 모두 같은 GitHub 인증을 쓴다(`remoteCommand`가 고른다).
+  - 헤더는 등록된 원격과 같은 주소(스킴·호스트·포트)에만 붙는다: `http.https://github.com/.extraHeader`(`authHeaderKey`).
+    - 왜: 범위 없는 `http.extraHeader`는 저장소의 `.lfsconfig`가 가리키는 다른 LFS 서버에도 GitHub 토큰을 보냈다(Codex 리뷰 P1).
+    - LFS가 내려받기 주소로 다른 호스트(예: GitHub의 파일 저장소)를 주면 그곳에는 이 헤더가 아니라 LFS 응답에 든 일회용 인증이 쓰인다.
+  - https가 아닌 원격(시험의 로컬 경로)에는 인증을 붙이지 않는다.
+  - 인증을 붙이는 실행에는 `http.followRedirects=false`도 넣는다(Codex 재리뷰 P1).
+    - 왜: git은 리다이렉트를 따라간 뒤의 후속 요청(예: `HEAD`)에 같은 헤더를 다시 붙였다. 다른 호스트·포트로 보내지면 그 서버가 토큰을 받는다.
+    - GitHub의 정상 git 통신은 리다이렉트가 필요 없다. 저장소 이름이 바뀌어 새 주소로 보내지는 경우는 실패하므로, GitHub 설정의 주소를 새 이름으로 고친다.
+  - 등록 주소는 한 표기로 고정해 저장한다: 호스트 소문자, 기본 포트(443) 생략, 포트 앞의 0 제거(Codex 재리뷰 P2).
+    - 커밋의 `.lfsconfig`가 **같은 주소(origin)**를 다른 표기로 적었으면 정규화한 주소를 `-c lfs.url=`로 넘긴다. 다른 주소면 건드리지 않는다(인증 없음).
+  - 근거: 가이드 4-1. GitHub 연결(gh 로그인 또는 fine-grained 토큰)의 Contents 읽기·쓰기 = 「입력 읽기 · Task 브랜치 push」.
+  - 시스템 SSH(배포 키)는 초기화 커밋을 main에 올리는 `pushSystemCommit`만 쓴다. Task 브랜치에는 쓰지 않는다.
 
 ## 입력 복사와 초기화의 직렬화(2차 재리뷰 N2)
 

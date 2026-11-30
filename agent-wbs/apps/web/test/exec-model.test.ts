@@ -6,7 +6,7 @@ import {
 const at = (key: string, kind: ExecAttempt['kind'], status: ExecAttempt['status'], startedAt: string, extra: Partial<ExecAttempt> = {}): ExecAttempt => ({
   // 시도 번호(attemptNo)는 키 끝 숫자(A-3 → 3). 서버도 attemptKey의 끝 번호와 attempt_no를 같은 값으로 매긴다.
   id: `id-${key}`, attemptKey: key, attemptNo: Number(key.split('-').at(-1)), taskKey: 'TASK-0007', kind, agent: kind === 'qa' || kind === 'reverify' ? 'Codex' : 'Claude', status,
-  startedAt, endedAt: status === 'running' ? null : startedAt, modelId: 'opus', effort: 'high', gradeAdjust: null, summary: null, failure: null,
+  startedAt, endedAt: status === 'running' ? null : startedAt, modelId: 'opus', effort: 'high', gradeAdjust: null, summary: null, failure: null, failureCause: null,
   tokens: null, resumedFrom: null, baseSha: null, headSha: null, changedFiles: [], updatedAt: startedAt,
   subagents: { designated: [], used: null, observed: null }, ...extra,
 });
