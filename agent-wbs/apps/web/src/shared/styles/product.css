@@ -79,3 +79,9 @@ h3.h4l { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
    원문은 길 수 있어 줄바꿈을 허용한다. */
 .ext-raw { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
 .ext-raw .mono { font-size: 12px; }
+
+/* 초기 분석 진행 표시(2026-11-30 owner 요청). 원본은 Mock이라 단계가 스스로 넘어가 「실행 중」 표시가 없다(P L756).
+   진행 중 단계 카드(bs-run) 안에 원본 버튼 스피너(.bspin, P L595)와 문장 한 줄을 둔다. 글자 크기는 카드의 설명 줄(12px)과 같다. */
+.bs-live { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin-top: 4px; font-size: 12px; }
+.bs-live .bspin { flex: none; }
+.bs-live .bspin { color: var(--ac); }

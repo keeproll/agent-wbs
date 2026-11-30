@@ -21,6 +21,8 @@ export interface ApiQueryOptions {
   topics?: readonly ChangeTopic[];
   /** 조건(필터·정렬)이 바뀌어도 새 응답이 올 때까지 이전 데이터를 보여 준다. 기본 true(G§0.3). */
   keepPrevious?: boolean;
+  /** 변경 이벤트가 없는 변화(시간 경과·Runner 생존 보고 끊김)를 따라가야 할 때만 주기적으로 다시 읽는다(ms). */
+  refetchInterval?: number | false;
 }
 
 export function useApiQuery<Id extends OperationId>(
@@ -34,6 +36,7 @@ export function useApiQuery<Id extends OperationId>(
     queryFn: ({ signal }) => client.call(id, { ...args, signal } as CallArgs<Id>),
     enabled: options.enabled ?? true,
     meta: { topics: options.topics ?? [] },
+    ...(options.refetchInterval ? { refetchInterval: options.refetchInterval } : {}),
     ...(options.keepPrevious === false ? {} : { placeholderData: keepPreviousData }),
   });
 }

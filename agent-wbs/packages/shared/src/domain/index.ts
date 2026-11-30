@@ -6,3 +6,4 @@ export * from './checklist.ts';
 export * from './gate.ts';
 export * from './policy.ts';
 export * from './approval.ts';
+export * from './run-failure.ts';

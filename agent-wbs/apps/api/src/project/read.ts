@@ -4,6 +4,7 @@ import { inputHead, splitSettings } from './service.ts';
 import { draftSplitSummary, type StoredDraft } from './draft.ts';
 import { jobView, type PlanningJob } from './jobs.ts';
 import { BOOT_STEPS, INPUT_STEPS } from './steps.ts';
+import { bootProgress } from './progress.ts';
 
 /*
  * GET /api/project — 등록 전(none) / 초기 분석(boot) / 진행 중(active). 모양은 shared `ProjectState`가 정본이다.
@@ -100,9 +101,10 @@ export async function projectState(db: Db) {
   const draft = job ? (await db.query<{ revision: number; content: StoredDraft }>(
     "select revision,content from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1", [job.id])).rows[0] : undefined;
   if (!job) throw new Error('초기 분석 작업이 없는 boot 프로젝트');
+  const boot = await view(db, job, BOOT_STEPS);
   return {
     state: 'boot' as const, ...registered,
-    bootstrap: { ...(await view(db, job, BOOT_STEPS)), decisions: await decisions(db, p.id), revision: draft?.revision ?? null,
+    bootstrap: { ...boot, progress: await bootProgress(db, { ...job, fail: boot.fail as { code?: string; reason?: string } | null }, boot.steps), decisions: await decisions(db, p.id), revision: draft?.revision ?? null,
       // 분할 점검 요약은 읽을 때 지금 규칙·설정으로 다시 센다. 저장된 split_check는 등록 당시 값이라
       // 점검 규칙을 고친 뒤(예: 제목 속 파일 경로의 /) 이미 있던 초안에 낡은 의심이 남는다(2026-11-30 운영 r1).
       draft: draft ? { ...publicDraft(draft.content), splitCheck: draftSplitSummary(draft.content, await splitSettings(db)) } : null },
