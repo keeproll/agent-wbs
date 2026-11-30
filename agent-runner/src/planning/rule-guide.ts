@@ -15,6 +15,13 @@ const RULES: Readonly<Record<SplitRule, { no: number; criterion: string; definit
   refactor: { no: 9, criterion: '정리와 기능 변경은 따로', definition: '리팩터링은 선행 Task로 분리', violation: '기능 추가하며 구조 정리 → 정리 Task 선행' },
 };
 
+/**
+ * 판단 근거(basis)를 쓰는 방식. 화면은 근거 속 규칙 키(revert 등)를 일반 영어 단어·명령 이름(git revert)과
+ * 문맥 없이 구분할 수 없어 바꾸지 않는다(Codex 재리뷰 2). 그래서 근거를 처음부터 화면 이름으로 쓰게 한다.
+ * 요청 본문(ruleGuide.basisStyle)과 출력 계약 basis 칸 설명 양쪽에 같은 글을 넣는다.
+ */
+export const BASIS_STYLE = 'basis에는 규칙 키(revert·contract·refactor)나 met·not_met 같은 코드값 대신 화면의 규칙 이름(예: 「혼자 되돌릴 수 있음」)과 「충족」「불충족」을 쓰세요. 명령 이름(git revert 등)과 파일 경로는 그대로 써도 됩니다.';
+
 /** 출력 계약 result 칸의 설명. 질문 방향을 계약에도 적는다. */
 export const RULE_RESULT_MEANING = 'met = 이 Task가 그 기준을 지킨다(나눌 필요 없음). not_met = 지키지 않는다(나눠야 한다).';
 
@@ -22,6 +29,7 @@ export const RULE_RESULT_MEANING = 'met = 이 Task가 그 기준을 지킨다(�
 export function ruleGuide(rules: readonly SplitRule[]) {
   return {
     question: '각 Task가 아래 분할 기준을 지키는지 판단하세요. 규칙 이름(revert·contract·refactor)은 식별자일 뿐이며, 「되돌리는 작업인가」「계약을 바꾸는 작업인가」「리팩터링 작업인가」라는 질문이 아닙니다.',
+    basisStyle: BASIS_STYLE,
     result: {
       met: '이 Task가 그 기준을 지킨다 — 나눌 필요가 없다',
       not_met: '이 Task가 그 기준을 지키지 않는다 — 「위반 예 → 나누는 방법」처럼 나눠야 한다',

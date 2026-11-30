@@ -22,12 +22,13 @@ async function ask(rules: string[]) {
   return {
     prompt,
     request: JSON.parse(prompt.slice(at + '\n요청: '.length)) as Record<string, unknown>,
-    schema: JSON.parse(prompt.slice(schemaAt + '출력 계약: '.length, at)) as { items: { properties: { result: { description?: string; enum: string[] } } } },
+    schema: JSON.parse(prompt.slice(schemaAt + '출력 계약: '.length, at)) as { items: { properties: { result: { description?: string; enum: string[] }; basis: { description?: string } } } },
   };
 }
 
 const GUIDE = {
   question: '각 Task가 아래 분할 기준을 지키는지 판단하세요. 규칙 이름(revert·contract·refactor)은 식별자일 뿐이며, 「되돌리는 작업인가」「계약을 바꾸는 작업인가」「리팩터링 작업인가」라는 질문이 아닙니다.',
+  basisStyle: 'basis에는 규칙 키(revert·contract·refactor)나 met·not_met 같은 코드값 대신 화면의 규칙 이름(예: 「혼자 되돌릴 수 있음」)과 「충족」「불충족」을 쓰세요. 명령 이름(git revert 등)과 파일 경로는 그대로 써도 됩니다.',
   result: {
     met: '이 Task가 그 기준을 지킨다 — 나눌 필요가 없다',
     not_met: '이 Task가 그 기준을 지키지 않는다 — 「위반 예 → 나누는 방법」처럼 나눠야 한다',
@@ -52,6 +53,8 @@ test('출력 계약의 result에도 met = 기준을 지킨다는 뜻을 적는�
   const { schema } = await ask(['revert']);
   expect(schema.items.properties.result.enum).toEqual(['met', 'not_met']);
   expect(schema.items.properties.result.description).toBe('met = 이 Task가 그 기준을 지킨다(나눌 필요 없음). not_met = 지키지 않는다(나눠야 한다).');
+  // Codex 재리뷰: 화면은 근거 속 규칙 키를 일반 단어와 구분할 수 없어 바꾸지 않는다. 근거를 처음부터 화면 이름으로 쓰게 한다.
+  expect(schema.items.properties.basis.description).toBe('basis에는 규칙 키(revert·contract·refactor)나 met·not_met 같은 코드값 대신 화면의 규칙 이름(예: 「혼자 되돌릴 수 있음」)과 「충족」「불충족」을 쓰세요. 명령 이름(git revert 등)과 파일 경로는 그대로 써도 됩니다.');
 });
 
 test('켜진 규칙만 물으면 그 규칙의 정의만 넣는다', async () => {

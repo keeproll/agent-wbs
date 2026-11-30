@@ -191,19 +191,19 @@ test('승인 보류: 불충족은 Task·규칙·근거·재분석 안내로, 기
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
 });
 
-// Codex 교차 리뷰 P2-2 재현: Agent 근거에 규칙 키·판단 결과가 들어 있어도 오류 막대에 코드값이 나오지 않는다.
-test('승인 보류: 판단 근거 속 코드값(revert·not_met)도 화면 이름으로 바꿔 보인다', async ({ page }) => {
+// Codex 교차 리뷰 P2-2·재리뷰 1·2 재현: 판단 결과 코드는 구두점 앞에서도 바꾸고, 규칙 키와 같은 일반 단어(git revert)는 뜻을 바꾸지 않는다.
+test('승인 보류: 판단 근거 속 판단 결과 코드(not_met)는 문장 끝 마침표 앞에서도 바꾸고, git revert 같은 일반 설명은 그대로 둔다', async ({ page }) => {
   const project = bootProject({ steps: steps('approve'), draft: true, revision: 1 });
   const draft = (project as unknown as { bootstrap: { draft: { tasks: Record<string, unknown>[] } } }).bootstrap.draft;
   draft.tasks = draft.tasks.map((t) => (t.ref === 'T1' ? { ...t, judgedRules: { schemaVersion: 1, items: [
-    { rule: 'revert', result: 'not_met', basis: 'Claude: revert 기준은 not_met입니다.\nCodex: 공통 코드와 사용처를 함께 바꿉니다.', agreedBy: ['Claude', 'Codex'], judgedAt: '2026-11-30T06:34:27.074Z', sourceRef: `sha256:${'a'.repeat(64)}`, subjectHash: 'a'.repeat(64) },
+    { rule: 'revert', result: 'not_met', basis: 'Claude: git revert 한 번으로는 되돌릴 수 없어 판단 결과는 not_met.\nCodex: 공통 코드와 사용처를 함께 바꿉니다.', agreedBy: ['Claude', 'Codex'], judgedAt: '2026-11-30T06:34:27.074Z', sourceRef: `sha256:${'a'.repeat(64)}`, subjectHash: 'a'.repeat(64) },
   ] } } : t));
   const api = await openBoot(page, project);
   api.on('POST /api/project/bootstrap/approve', (route) => json(route, 409, errorBody('SPLIT_JUDGEMENT_REQUIRED', { details: { items: [{ ref: 'T1', rule: 'revert', code: 'JUDGEMENT_NOT_MET' }] } })));
   await page.getByRole('button', { name: '초기 WBS 승인' }).click();
   const bar = page.getByRole('alert');
-  await expect(bar.getByRole('listitem')).toHaveText(['「Drizzle Schema 설계」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: 「혼자 되돌릴 수 있음」 기준은 불충족입니다.']);
-  for (const raw of ['revert', 'not_met', 'JUDGEMENT_']) await expect(bar).not.toContainText(raw);
+  await expect(bar.getByRole('listitem')).toHaveText(['「Drizzle Schema 설계」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: git revert 한 번으로는 되돌릴 수 없어 판단 결과는 불충족.']);
+  for (const raw of ['not_met', 'JUDGEMENT_']) await expect(bar).not.toContainText(raw);
 });
 
 test('승인 500 → 같은 멱등 키로 다시 시도', async ({ page }) => {

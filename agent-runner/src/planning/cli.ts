@@ -5,7 +5,7 @@ import { createParser } from '../cli/adapters.ts';
 import { JsonlDecoder } from '../cli/stream.ts';
 import type { CommandResult } from '../readiness/command.ts';
 import type { PlanningAgent, PlanningAgents, RulesRequest } from './agents.ts';
-import { RULE_RESULT_MEANING, ruleGuide } from './rule-guide.ts';
+import { BASIS_STYLE, RULE_RESULT_MEANING, ruleGuide } from './rule-guide.ts';
 
 interface Schema { type?: string; properties?: Record<string, Schema>; required?: string[]; items?: Schema; anyOf?: Schema[]; [key: string]: unknown }
 const reports = PLANNING_REPORT_SCHEMAS as unknown as Record<string, Schema>;
@@ -21,8 +21,8 @@ const list = (items: Schema): Schema => ({ type: 'array', items });
 const object = (properties: Record<string, Schema>): Schema => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const enumOf = (...values: string[]): Schema => ({ type: 'string', enum: values });
 const verdict = { rule: text, result: enumOf('met', 'not_met'), basis: text };
-// 분할 규칙 5·7·9 판단: met의 뜻을 계약에도 적는다(rule-guide.ts).
-const ruleVerdict = { ...verdict, result: { ...enumOf('met', 'not_met'), description: RULE_RESULT_MEANING } };
+// 분할 규칙 5·7·9 판단: met의 뜻과 근거를 쓰는 방식을 계약에도 적는다(rule-guide.ts).
+const ruleVerdict = { ...verdict, result: { ...enumOf('met', 'not_met'), description: RULE_RESULT_MEANING }, basis: { ...text, description: BASIS_STYLE } };
 const draft = withoutJudgements(pick(reports.submitDraft as Schema, ['phases', 'wps', 'tasks', 'deps'])) as Schema;
 const draftTask = draft.properties?.tasks?.items;
 if (!draftTask?.properties) throw new Error('Planning 초안 계약이 없습니다.');

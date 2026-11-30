@@ -9,6 +9,8 @@ import { basisSummary, draftHoldItems } from '../src/features/project/draftHolds
 import { causeMessage } from '../src/shared/ui/errors.ts';
 
 const CODE = /[A-Z]{3,}_[A-Z_]+|\b(?:revert|contract|refactor)\b/;
+// 근거(Agent 자유 글)에는 규칙 키와 같은 일반 단어가 남을 수 있다. 근거에서는 모호하지 않은 코드값만 본다.
+const BASIS_CODE = /[A-Z]{3,}_[A-Z_]+|(?<![\w/.-])(?:not_met|met)(?![\w/-])/;
 const T1_REVERT = "Claude: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다. T1은 src/greet.js에 greetEn을 새로 더하는 작업(guide.md 12행)입니다.\nCodex: 기존 변경을 취소하는 단계가 없습니다.";
 const item = (rule: string, result: string, basis: string) => ({ rule, result, basis, agreedBy: ['Claude', 'Codex'], judgedAt: '2026-11-30T06:34:27.074Z', sourceRef: 'sha256:x', subjectHash: 'x' });
 const draft = {
@@ -49,14 +51,36 @@ describe('초기 WBS 승인 분할 판단 보류', () => {
     expect(draftHoldItems(null, draft)).toBeNull();
   });
 
-  it('Codex 교차 리뷰 P2-2: 근거 속 규칙 키·판단 결과·내부 코드는 화면용 한글로 바꾼다(경로 속 글자는 그대로)', () => {
-    expect(basisSummary('Claude: revert 기준은 not_met입니다.\nCodex: 공통 코드와 사용처를 함께 바꿉니다.')).toBe('「혼자 되돌릴 수 있음」 기준은 불충족입니다.');
-    expect(basisSummary('Claude: contract·refactor 모두 met, JUDGEMENT_NOT_MET 아님.')).toBe('「공유 계약 변경은 따로」·「정리와 기능 변경은 따로」 모두 충족, 내부 코드 아님.');
+  it('Codex 교차 리뷰 P2-2: 근거 속 판단 결과·내부 코드는 화면용 한글로 바꾼다(경로 속 글자는 그대로)', () => {
+    expect(basisSummary('Claude: revert 기준은 not_met입니다.\nCodex: 공통 코드와 사용처를 함께 바꿉니다.')).toBe('revert 기준은 불충족입니다.');
+    expect(basisSummary('Claude: contract·refactor 모두 met, JUDGEMENT_NOT_MET 아님.')).toBe('contract·refactor 모두 충족, 내부 코드 아님.');
     expect(basisSummary('Claude: tests/contract 파일과 contracts/ 폴더는 그대로입니다.')).toBe('tests/contract 파일과 contracts/ 폴더는 그대로입니다.');
     const result = draftHoldItems({ items: [{ ref: 'T1', rule: 'contract', code: 'JUDGEMENT_NOT_MET' }] },
-      { tasks: [{ ref: 'T1', title: '작업', judgedRules: { schemaVersion: 1, items: [item('contract', 'not_met', 'Claude: contract 기준은 not_met입니다.')] } }] } as never);
-    for (const line of result?.lines ?? []) expect(line).not.toMatch(CODE);
-    expect(result?.lines[0]).toContain('근거: 「공유 계약 변경은 따로」 기준은 불충족입니다.');
+      { tasks: [{ ref: 'T1', title: '작업', judgedRules: { schemaVersion: 1, items: [item('contract', 'not_met', 'Claude: 계약 기준은 not_met입니다.')] } }] } as never);
+    for (const line of result?.lines ?? []) expect(line).not.toMatch(BASIS_CODE);
+    expect(result?.lines[0]).toContain('근거: 계약 기준은 불충족입니다.');
+  });
+
+  // Codex 재리뷰 1: 문장 끝 구두점·괄호·따옴표 앞뒤의 코드값도 바꾼다. 파일 이름(met.json 등)은 그대로.
+  it.each([
+    ['판단 결과는 not_met.', '판단 결과는 불충족.'],
+    ['서버 분류는 JUDGEMENT_NOT_MET.', '서버 분류는 내부 코드.'],
+    ['결과: met.', '결과: 충족.'],
+    ['결과는 (not_met)이고 「met」이 아닙니다.', '결과는 (불충족)이고 「충족」이 아닙니다.'],
+    ['결과 "not_met", \'met\'!', '결과 "불충족", \'충족\'!'],
+    ['met.json과 src/not_met.ts, docs/met 은 파일입니다.', 'met.json과 src/not_met.ts, docs/met 은 파일입니다.'],
+  ])('구두점 경계: %s', (input, output) => {
+    expect(basisSummary(`Claude: ${input}`)).toBe(output);
+  });
+
+  // Codex 재리뷰 2: 규칙 키와 같은 일반 영어 단어·명령 이름은 문맥 없이 구분할 수 없어 바꾸지 않는다.
+  it.each([
+    'git revert 한 번으로 이 변경을 되돌릴 수 있습니다.',
+    'The API contract stays unchanged.',
+    'The team met yesterday.',
+    'revert.',
+  ])('뜻을 바꾸지 않음: %s', (input) => {
+    expect(basisSummary(`Claude: ${input}`)).toBe(input);
   });
 
   it('근거 요약은 첫 Agent의 첫 문장만, 길면 줄인다', () => {

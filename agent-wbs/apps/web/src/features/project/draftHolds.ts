@@ -16,18 +16,23 @@ const RULE_NO = new Map<string, { no: number; label: string }>(SPLIT_RULES.map((
 const JUDGED = new Set(['revert', 'contract', 'refactor']);
 
 /**
- * 근거는 Agent의 자유 글이라 규칙 키·판단 결과·내부 코드가 섞일 수 있다(Codex 교차 리뷰 P2-2: 「revert 기준은 not_met입니다」).
- * 화면에 코드값을 쓰지 않도록 알려진 값은 화면 이름으로, 대문자 내부 코드는 「내부 코드」로 바꾼다.
- * 경로·파일 이름 속 글자(tests/contract, contracts/)는 코드값이 아니므로 앞뒤가 `/`·`.`·`-`·영숫자이면 바꾸지 않는다.
+ * 근거는 Agent의 자유 글이라 판단 결과·내부 코드가 섞일 수 있다(Codex 교차 리뷰 P2-2: 「… not_met입니다」).
+ * 바꾸는 것은 뜻이 하나뿐인 토큰만이다: not_met → 불충족, met → 충족, 대문자_밑줄 내부 코드 → 「내부 코드」.
+ * 규칙 키(revert·contract·refactor)는 일반 영어 단어·명령 이름(git revert, API contract)과 문맥 없이 구분할 수 없어 바꾸지 않는다
+ * (Codex 재리뷰 2). 대신 Planning 요청이 basis를 화면 이름으로 쓰게 한다(agent-runner rule-guide.ts basisStyle).
+ *
+ * 경계: 앞뒤가 공백·한글·구두점·괄호·따옴표면 바꾸고(「not_met.」「(met)」), 영숫자·`_`·`/`·`-`이거나
+ * 점 뒤에 확장자가 이어지면(met.json, src/not_met.ts) 파일 이름이라 그대로 둔다(Codex 재리뷰 1).
+ * met은 「The team met yesterday」처럼 영어 문장 속 동사일 수 있어, 바로 앞이나 뒤에 영어 단어가 붙어 있으면 바꾸지 않는다.
  */
-const SCREEN_WORD: readonly [string, string][] = [
-  ...SPLIT_RULES.filter((rule) => JUDGED.has(rule.key)).map((rule): [string, string] => [rule.key, `「${rule.label}」`]),
-  ['not_met', '불충족'], ['met', '충족'],
-];
-const plainWord = (word: string) => new RegExp(`(?<![\\w/.-])${word}(?![\\w/.-])`, 'g');
+const NOT_NAME_BEFORE = '(?<![A-Za-z0-9_/.\\-])';
+const NOT_NAME_AFTER = '(?![A-Za-z0-9_/\\-])(?!\\.[A-Za-z0-9])';
+const token = (body: string, flags = 'g') => new RegExp(`${NOT_NAME_BEFORE}${body}${NOT_NAME_AFTER}`, flags);
+const NOT_MET = token('not_met');
+const MET = token('(?<![A-Za-z]+ +)met(?! +[A-Za-z])');
+const INTERNAL_CODE = token('[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+');
 function screenText(text: string): string {
-  const named = SCREEN_WORD.reduce((acc, [word, label]) => acc.replace(plainWord(word), label), text);
-  return named.replace(/(?<![\w/.-])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/.-])/g, '내부 코드');
+  return text.replace(INTERNAL_CODE, '내부 코드').replace(NOT_MET, '불충족').replace(MET, '충족');
 }
 
 /** 판단 근거의 첫 문장. 두 Agent 근거가 「Claude: …\nCodex: …」로 이어 붙어 있어 첫 Agent의 첫 문장만 보인다. */
