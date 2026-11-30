@@ -1304,6 +1304,7 @@ export interface Operations {
       body: {
         fence: number;
         reason: "reboot" | "power_off" | "usage_limit" | "error";
+        cause?: "github_auth" | "github_network";
         at: Timestamp;
         progressNote?: string;
         tokensUsed?: number;

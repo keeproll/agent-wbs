@@ -64,7 +64,7 @@ export const attempts = (taskKey: string): Attempt[] => ({
   'TASK-0001': [{ id: 'att-0001-2', attemptKey: 'ATT-0001-2', agent: 'Codex' }],
 }[taskKey] ?? []).map((a) => ({
   ...a, attemptNo: Number(a.attemptKey.split('-').at(-1)), taskKey, kind: 'qa', status: 'completed', startedAt: kst('2026-11-01 13:10'), endedAt: null, modelId: null, effort: null, gradeAdjust: null,
-  summary: null, failure: null, tokens: null, resumedFrom: null, baseSha: null, headSha: null, changedFiles: [], updatedAt: kst('2026-11-01 13:10'),
+  summary: null, failure: null, failureCause: null, tokens: null, resumedFrom: null, baseSha: null, headSha: null, changedFiles: [], updatedAt: kst('2026-11-01 13:10'),
 } as unknown as Attempt));
 
 const sha = (c: string) => c.repeat(64);

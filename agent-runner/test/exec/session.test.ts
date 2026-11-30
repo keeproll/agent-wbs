@@ -11,7 +11,8 @@ import { ApiError, ApiTransportError, createApiClient } from '../../src/api/clie
 import { Outbox } from '../../src/api/outbox.ts';
 import { Secret } from '../../src/security/secret.ts';
 import { State } from '../../src/state/state.ts';
-import { CliReportError, Execution } from '../../src/exec/session.ts';
+import { CliReportError, Execution, interruptCause } from '../../src/exec/session.ts';
+import { GitCommandError } from '../../src/git/repository.ts';
 import { PaidCalls } from '../../src/exec/paid-calls.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import { ResourceReporter } from '../../src/resources/reporter.ts';
@@ -423,6 +424,24 @@ test('실행 중 중단은 그룹 종료 뒤 interrupt를 보고하고 새 시�
   await t.outbox.flush();
   expect(t.requests.find(r => r.path.endsWith('/interrupt'))?.body).toMatchObject({ fence: 9, reason: 'error' });
   expect(t.sessions).toEqual([]);
+});
+
+// 2026-11-30 운영: 개발은 성공했지만 결과 push가 GitHub 인증 실패로 멈췄고, 화면에는 「중단 사유 — error」만 보였다.
+test('결과 처리(complete)가 GitHub 인증 실패로 멈추면 interrupt에 원인(github_auth)을 함께 보고한다(오류 원문은 보내지 않는다)', async () => {
+  const t = await setup();
+  const failure = new GitCommandError('git push 실패(종료 코드 128): 원격 저장소 인증 실패 — GitHub 연결·토큰과 저장소 접근 권한을 확인하세요.', 'auth');
+  await expect(t.exec.run(job, { complete: async () => { throw failure; } })).rejects.toBe(failure);
+  await t.outbox.flush();
+  const body = t.requests.find(r => r.path.endsWith('/interrupt'))?.body;
+  expect(body).toMatchObject({ fence: 9, reason: 'error', cause: 'github_auth' });
+  expect(JSON.stringify(body)).not.toContain('push 실패');
+});
+
+test('중단 원인 분류: 원인 사슬의 git 인증·연결 실패만 원인으로 보고, 그 밖에는 보내지 않는다', () => {
+  expect(interruptCause(new Error('감쌈', { cause: new GitCommandError('x', 'network') }))).toBe('github_network');
+  expect(interruptCause(new GitCommandError('x', 'other'))).toBeUndefined();
+  expect(interruptCause(new Error('다른 오류'))).toBeUndefined();
+  expect(interruptCause('문자열')).toBeUndefined();
 });
 
 test('같은 job을 동시에 두 번 실행해도 두 번째 CLI를 띄우지 않는다', async () => {

@@ -2,6 +2,7 @@ import Type from 'typebox';
 import { DesignSnapshot, DesignShape } from '../design.ts';
 import * as c from '../common.ts';
 import * as m from '../models.ts';
+import { INTERRUPT_CAUSES } from '../../domain/attempt-interrupt.ts';
 import { operation } from '../operation.ts';
 
 const { AnyOf, Body, Nullable, Opt, List, Text } = c;
@@ -483,6 +484,8 @@ export const runnerOperations = [
     body: Body({
       fence,
       reason: AnyOf('reboot', 'power_off', 'usage_limit', 'error'),
+      /** 선택: Runner가 알아낸 원인(예: Task 브랜치 push의 GitHub 인증 실패). 없으면 사유만으로 문장을 고른다. */
+      cause: Opt(AnyOf(...INTERRUPT_CAUSES)),
       at: c.Timestamp,
       progressNote: Opt(Type.String()),
       tokensUsed: Opt(c.Count),

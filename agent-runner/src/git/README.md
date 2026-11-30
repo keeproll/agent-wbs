@@ -113,9 +113,14 @@ const result = await repo.reset({
   - `endReset()`은 생성 기록·작업 폴더·입력 사본이 하나도 남지 않았을 때만 차단을 푼다.
   - 왜: 목록을 읽은 뒤 생긴 폴더가 남아 있는데 「정리 완료」를 보고하면 안 된다(교차 리뷰 P1-6).
   - 기록이 디스크에 있으므로 강제 종료 뒤에도 유지된다. 정리 명령을 다시 실행하면 풀린다.
-- **push**: `pushCommit(commit, branch, authorization?)`은 일반 push만 한다(강제 push 없음).
+- **push**: `pushCommit(commit, branch, gate)`은 일반 push만 한다(강제 push 없음).
   - 로컬 브랜치를 옮기지 않는다.
-  - 인증 헤더는 명령 인자가 아니라 환경 변수(`GIT_CONFIG_*`)로 넘긴다.
+  - 인증은 저장소를 열 때 받은 GitHub 인증(`GitLayout.authorization`)이다. 호출부가 따로 넘기지 않는다.
+    - 왜: 예전에는 호출부가 넘겨야만 붙었고, 두 호출부(Task 검사·통합 큐)가 넘기지 않아 private 저장소 push가 실패했다(2026-11-30 운영).
+  - 인증 헤더는 명령 인자가 아니라 환경 변수(`GIT_CONFIG_*`, `http.extraHeader`)로 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
+- **원격 명령의 인증**: clone·fetch·ls-remote·Git LFS 받기·push 모두 같은 GitHub 인증을 쓴다(`remoteCommand`가 고른다).
+  - 근거: 가이드 4-1. GitHub 연결(gh 로그인 또는 fine-grained 토큰)의 Contents 읽기·쓰기 = 「입력 읽기 · Task 브랜치 push」.
+  - 시스템 SSH(배포 키)는 초기화 커밋을 main에 올리는 `pushSystemCommit`만 쓴다. Task 브랜치에는 쓰지 않는다.
 
 ## 입력 복사와 초기화의 직렬화(2차 재리뷰 N2)
 

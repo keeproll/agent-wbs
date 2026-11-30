@@ -22,6 +22,7 @@ import { installSubagents, localAgentFiles, SubagentInstallError } from './insta
 import type { AgentFiles } from '../git/agent-git.ts';
 import { Launches, type LaunchJob, type Proof } from './launches.ts';
 import { runProcess } from './process.ts';
+import { GitCommandError } from '../git/repository.ts';
 import { openTranscript } from './transcript.ts';
 
 export type AttemptJob = Extract<ClaimedJob, { kind: 'attempt' }>;
@@ -529,7 +530,8 @@ export class Execution {
           await this.#completeJob(jobRef);
         }
       } else if (attemptId) {
-        await this.#report('interruptAttempt', { epoch, params: { attemptId }, body: { fence: job.fence, reason: 'error', at: new Date().toISOString() } });
+        const cause = interruptCause(error);
+        await this.#report('interruptAttempt', { epoch, params: { attemptId }, body: { fence: job.fence, reason: 'error', ...(cause && { cause }), at: new Date().toISOString() } });
         const holds = (await this.#call('getExecutionHolds', { epoch })).body.holds;
         const hold = holds.find(h => h.job === job.id);
         if (hold) {
@@ -650,4 +652,20 @@ export class Execution {
       catch (e) { if (!retryable(e)) throw e; await sleep((this.#d.retryDelay ?? retryDelay)(attempt, e, Date.now(), Math.random()), undefined, { ...(signal && { signal }) }); }
     }
   }
+}
+
+/**
+ * 시도를 오류로 중단할 때 서버에 함께 보낼 원인(선택). 화면은 이 값을 사람이 읽는 문장으로 바꾼다.
+ * 원인 사슬(cause)을 따라가며 git 원격 명령의 실패 분류(인증·연결)를 찾는다. 오류 원문은 보내지 않는다(URL·인증 정보가 섞일 수 있다).
+ * 2026-11-30 운영: Task 브랜치 push의 인증 실패가 화면에 「중단 사유 — error」로만 보였다.
+ */
+export function interruptCause(error: unknown): 'github_auth' | 'github_network' | undefined {
+  for (let current = error, depth = 0; current instanceof Error && depth < 8; current = current.cause, depth++) {
+    if (current instanceof GitCommandError) {
+      if (current.kind === 'auth') return 'github_auth';
+      if (current.kind === 'network') return 'github_network';
+      return undefined;
+    }
+  }
+  return undefined;
 }

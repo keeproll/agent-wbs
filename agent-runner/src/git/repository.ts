@@ -248,6 +248,18 @@ export function gitFailure(args: readonly string[], code: number | null, stderr:
   return `${name} 실패(${exit}). 저장소·커밋·도구 설치를 확인하세요.`;
 }
 
+/**
+ * 원격과 통신하는 git 명령인지 본다(앞의 `-c 이름=값` 쌍은 건너뛴다).
+ * 원격 명령에는 저장소의 GitHub 인증을 붙인다. 로컬 bundle·경로 fetch에도 붙지만 http 요청이 없어 쓰이지 않는다.
+ */
+export function remoteCommand(args: readonly string[]): boolean {
+  let i = 0;
+  while (args[i] === '-c') i += 2;
+  const command = args[i];
+  return command === 'fetch' || command === 'ls-remote' || command === 'push' || command === 'clone' ||
+    (command === 'lfs' && (args[i + 1] === 'fetch' || args[i + 1] === 'pull'));
+}
+
 async function runWithCode(cwd: string, args: string[], input?: Buffer | string, extraEnv: NodeJS.ProcessEnv = {}, allowed = [0], signal?: AbortSignal): Promise<{ code: number; output: Buffer }> {
   gitAudit?.(cwd, args);
   assertRunnerGit(cwd, args);
@@ -546,13 +558,18 @@ export class GitRepository {
       ...(generation > 0 && { resetGeneration: generation }) };
   }
 
+  /**
+   * 원격 명령의 GitHub 인증(`GitLayout.authorization`)을 git 자식 환경에만 넣는다(`http.extraHeader`).
+   * 왜 환경 변수인가: 명령 인자는 다른 프로세스가 /proc에서 읽을 수 있고, 설정 파일·URL에 쓰면 디스크에 남는다.
+   * 읽기(clone·fetch·ls-remote·LFS)와 쓰기(Task 브랜치 push)가 같은 값을 쓴다(가이드 4-1: Contents 읽기·쓰기 = 입력 읽기·Task 브랜치 push).
+   */
   private async authEnv(): Promise<NodeJS.ProcessEnv> {
     return this.authorization ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${await this.authorization()}` } : {};
   }
 
   private async git(args: string[], input?: Buffer | string, env?: NodeJS.ProcessEnv, allowed?: number[]) {
     await this.trusted();
-    return run(this.path, args, input, { ...(args[0] === 'fetch' ? await this.authEnv() : {}), ...env }, allowed);
+    return run(this.path, args, input, { ...(remoteCommand(args) ? await this.authEnv() : {}), ...env }, allowed);
   }
 
   private async configHash(): Promise<string> {
@@ -667,15 +684,15 @@ export class GitRepository {
 
   /**
    * 커밋을 등록 원격의 브랜치로 **일반 push**한다(강제 push 없음, 로컬 브랜치를 옮기지 않음).
-   * 인증 헤더는 명령 인자가 아니라 환경 변수(GIT_CONFIG_*)로만 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
+   * 인증은 저장소에 설정된 GitHub 인증(`authEnv`)이고, 명령 인자가 아니라 환경 변수(GIT_CONFIG_*)로만 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
    * `gate`는 필수다. push 직전에 반드시 부른다(Runner의 모든 외부 쓰기는 같은 관문을 지난다, `github/write-gate.ts`).
    */
-  async pushCommit(commit: string, branch: string, gate: PushGate, authorization?: string): Promise<'pushed' | 'already'> {
+  async pushCommit(commit: string, branch: string, gate: PushGate): Promise<'pushed' | 'already'> {
     sha(commit);
     if (branch !== 'main') await this.branch(branch);
     const { source } = await this.trusted();
-    const env: NodeJS.ProcessEnv = authorization === undefined ? {}
-      : { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${authorization}` };
+    // 저장소에 설정된 GitHub 인증을 쓴다. 예전에는 호출부가 따로 넘겨야만 붙어서, 두 호출부 모두 인증 없이 push했다(2026-11-30 운영).
+    const env = await this.authEnv();
     // 앞선 push를 중단했다면(중단됨·모름) 원격 브랜치 head를 먼저 다시 읽어 대조한다. 이미 그 커밋이면 쓰지 않는다.
     if (await this.reconcileInterruptedPush(source, branch, commit, env) === 'already') return 'already';
     // 마지막 확인 → 즉시 전송: 관문 뒤에는 다른 await 없이 git을 띄운다(저장소 신뢰 확인은 바로 위에서 끝났다).

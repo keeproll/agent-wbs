@@ -7,3 +7,4 @@ export * from './gate.ts';
 export * from './policy.ts';
 export * from './approval.ts';
 export * from './run-failure.ts';
+export * from './attempt-interrupt.ts';

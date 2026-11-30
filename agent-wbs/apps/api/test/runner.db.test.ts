@@ -757,6 +757,30 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await owner.query("select 1 from change_events where topic='task' and ref->>'taskKey'=$1", [t.key])).rowCount).toBeGreaterThan(0);
   });
 
+  // 2026-11-30 운영: 결과 push의 GitHub 인증 실패가 화면에 「중단 사유 — error」로만 보였다. 원인을 저장해 화면이 문장으로 바꾼다.
+  test('중단 보고의 원인(cause)을 저장하고 시도 목록에 failureCause로 돌려준다. 원인이 없으면 null이다', async () => {
+    const { t, job } = await claimed();
+    await start(job);
+    const attemptId = ((await owner.query('select id from task_attempts where job=$1', [job.id])).rows[0] as { id: string }).id;
+    const interrupted = await post('attempts/' + attemptId + '/interrupt', { fence: job.fence, reason: 'error', cause: 'github_auth', at: now() });
+    expect(interrupted.statusCode, interrupted.body).toBe(200);
+    expect((await owner.query('select failure from task_attempts where id=$1', [attemptId])).rows[0]).toEqual({ failure: { reason: 'error', cause: 'github_auth' } });
+    const list = await app.inject({ url: `/api/tasks/${t.key}/attempts`, headers: lead() });
+    expect(list.statusCode, list.body).toBe(200);
+    expect(list.json().items.find((a: { id: string }) => a.id === attemptId)).toMatchObject({ status: 'interrupted', failure: 'error', failureCause: 'github_auth' });
+    const bad = await post('attempts/' + attemptId + '/interrupt', { fence: job.fence, reason: 'error', cause: 'token=abc', at: now() });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  test('원인 없이 중단하면 failureCause는 null이다', async () => {
+    const { t, job } = await claimed();
+    await start(job);
+    const attemptId = ((await owner.query('select id from task_attempts where job=$1', [job.id])).rows[0] as { id: string }).id;
+    expect((await post('attempts/' + attemptId + '/interrupt', { fence: job.fence, reason: 'reboot', at: now() })).statusCode).toBe(200);
+    const list = await app.inject({ url: `/api/tasks/${t.key}/attempts`, headers: lead() });
+    expect(list.json().items.find((a: { id: string }) => a.id === attemptId)).toMatchObject({ failure: 'reboot', failureCause: null });
+  });
+
   test('같은 등급으로 재개하면 재판단 이력을 남기지 않는다', async () => {
     const { t, job } = await claimed();
     await start(job);
