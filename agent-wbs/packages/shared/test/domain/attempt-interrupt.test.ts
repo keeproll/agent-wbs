@@ -19,6 +19,13 @@ describe('중단 사유 문장(interruptCopy)', () => {
     for (const cause of INTERRUPT_CAUSES) expect(`${interruptCopy('error', cause).what} ${interruptCopy('error', cause).next}`).not.toContain(cause);
   });
 
+  it('PC가 바뀐 중단은 작업 폴더를 이어 쓴다고 약속하지 않는다(서로 다른 안내가 섞이지 않는다)', () => {
+    const copy = interruptCopy('host_changed');
+    expect(copy.next).toContain('이전 PC의 작업 폴더는 이어 쓰지 못합니다');
+    expect(copy.next).not.toContain('그대로 이어 씁니다');
+    expect(copy.next).toContain('유료 호출');
+  });
+
   it('재개가 유료 호출로 Agent를 다시 실행한다는 사실을 할 일에 적는다(조사 결과)', () => {
     expect(interruptCopy('error', 'github_auth').next).toContain('유료 호출');
   });

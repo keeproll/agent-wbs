@@ -13,6 +13,8 @@ import { Secret } from '../../src/security/secret.ts';
 import { State } from '../../src/state/state.ts';
 import { CliReportError, Execution, interruptCause } from '../../src/exec/session.ts';
 import { GitCommandError } from '../../src/git/repository.ts';
+import { GitHubError } from '../../src/github/client.ts';
+import { CredentialError } from '../../src/github/credential.ts';
 import { PaidCalls } from '../../src/exec/paid-calls.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import { ResourceReporter } from '../../src/resources/reporter.ts';
@@ -435,6 +437,25 @@ test('결과 처리(complete)가 GitHub 인증 실패로 멈추면 interrupt에 
   const body = t.requests.find(r => r.path.endsWith('/interrupt'))?.body;
   expect(body).toMatchObject({ fence: 9, reason: 'error', cause: 'github_auth' });
   expect(JSON.stringify(body)).not.toContain('push 실패');
+});
+
+// Codex 리뷰 P2-2: 자격 조회 실패·GitHub API 거절·통신 실패도 원인을 보고해야 화면이 할 일을 안내한다.
+test.each([
+  ['GitHub API 401', new GitHubError('인증 실패', 401, false), 'github_auth'],
+  ['GitHub API 권한 부족 403', new GitHubError('권한 부족', 403, false), 'github_auth'],
+  ['gh 로그인 토큰 없음', new CredentialError('gh 로그인 토큰을 읽지 못했습니다.'), 'github_auth'],
+  ['GitHub API 통신 실패', new GitHubError('통신 실패', 0, true), 'github_network'],
+])('결과 처리가 %s로 멈추면 interrupt에 원인을 보고한다', async (_name, failure, cause) => {
+  const t = await setup();
+  await expect(t.exec.run(job, { complete: async () => { throw failure; } })).rejects.toBe(failure);
+  await t.outbox.flush();
+  expect(t.requests.find(r => r.path.endsWith('/interrupt'))?.body).toMatchObject({ reason: 'error', cause });
+});
+
+test('호출량 제한(재시도하는 403·429)·서버 오류는 인증 원인으로 묶지 않는다', () => {
+  expect(interruptCause(new GitHubError('호출량 제한', 403, true, 60))).toBeUndefined();
+  expect(interruptCause(new GitHubError('호출량 제한', 429, true, 60))).toBeUndefined();
+  expect(interruptCause(new GitHubError('서버 오류', 502, true))).toBeUndefined();
 });
 
 test('중단 원인 분류: 원인 사슬의 git 인증·연결 실패만 원인으로 보고, 그 밖에는 보내지 않는다', () => {

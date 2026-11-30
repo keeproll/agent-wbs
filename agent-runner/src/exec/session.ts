@@ -23,6 +23,8 @@ import type { AgentFiles } from '../git/agent-git.ts';
 import { Launches, type LaunchJob, type Proof } from './launches.ts';
 import { runProcess } from './process.ts';
 import { GitCommandError } from '../git/repository.ts';
+import { GitHubError } from '../github/client.ts';
+import { CredentialError } from '../github/credential.ts';
 import { openTranscript } from './transcript.ts';
 
 export type AttemptJob = Extract<ClaimedJob, { kind: 'attempt' }>;
@@ -656,7 +658,11 @@ export class Execution {
 
 /**
  * 시도를 오류로 중단할 때 서버에 함께 보낼 원인(선택). 화면은 이 값을 사람이 읽는 문장으로 바꾼다.
- * 원인 사슬(cause)을 따라가며 git 원격 명령의 실패 분류(인증·연결)를 찾는다. 오류 원문은 보내지 않는다(URL·인증 정보가 섞일 수 있다).
+ * 원인 사슬(cause)을 따라가며 아래 오류를 찾는다. 오류 원문은 보내지 않는다(URL·인증 정보가 섞일 수 있다).
+ * - git 원격 명령의 실패 분류(인증·연결).
+ * - GitHub 자격 조회 실패(`CredentialError`: gh 로그인 토큰 없음·봉인 토큰 열기 실패) → 인증.
+ * - GitHub API(PR·배포 키 확인)의 401, 재시도하지 않는 403(실제 권한 부족) → 인증. 통신 실패(상태 0) → 연결.
+ *   재시도하는 403·429(호출량 제한)와 5xx는 인증 문제가 아니므로 원인을 붙이지 않는다(Codex 리뷰 P2-2).
  * 2026-11-30 운영: Task 브랜치 push의 인증 실패가 화면에 「중단 사유 — error」로만 보였다.
  */
 export function interruptCause(error: unknown): 'github_auth' | 'github_network' | undefined {
@@ -664,6 +670,12 @@ export function interruptCause(error: unknown): 'github_auth' | 'github_network'
     if (current instanceof GitCommandError) {
       if (current.kind === 'auth') return 'github_auth';
       if (current.kind === 'network') return 'github_network';
+      return undefined;
+    }
+    if (current instanceof CredentialError) return 'github_auth';
+    if (current instanceof GitHubError) {
+      if (current.status === 401 || (current.status === 403 && !current.retryable)) return 'github_auth';
+      if (current.status === 0) return 'github_network';
       return undefined;
     }
   }

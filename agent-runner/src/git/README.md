@@ -119,6 +119,10 @@ const result = await repo.reset({
     - 왜: 예전에는 호출부가 넘겨야만 붙었고, 두 호출부(Task 검사·통합 큐)가 넘기지 않아 private 저장소 push가 실패했다(2026-11-30 운영).
   - 인증 헤더는 명령 인자가 아니라 환경 변수(`GIT_CONFIG_*`, `http.extraHeader`)로 넘긴다. 왜: 인자는 다른 프로세스가 /proc에서 읽을 수 있다.
 - **원격 명령의 인증**: clone·fetch·ls-remote·Git LFS 받기·push 모두 같은 GitHub 인증을 쓴다(`remoteCommand`가 고른다).
+  - 헤더는 등록된 원격과 같은 주소(스킴·호스트·포트)에만 붙는다: `http.https://github.com/.extraHeader`(`authHeaderKey`).
+    - 왜: 범위 없는 `http.extraHeader`는 저장소의 `.lfsconfig`가 가리키는 다른 LFS 서버에도 GitHub 토큰을 보냈다(Codex 리뷰 P1).
+    - LFS가 내려받기 주소로 다른 호스트(예: GitHub의 파일 저장소)를 주면 그곳에는 이 헤더가 아니라 LFS 응답에 든 일회용 인증이 쓰인다.
+  - https가 아닌 원격(시험의 로컬 경로)에는 인증을 붙이지 않는다.
   - 근거: 가이드 4-1. GitHub 연결(gh 로그인 또는 fine-grained 토큰)의 Contents 읽기·쓰기 = 「입력 읽기 · Task 브랜치 push」.
   - 시스템 SSH(배포 키)는 초기화 커밋을 main에 올리는 `pushSystemCommit`만 쓴다. Task 브랜치에는 쓰지 않는다.
 

@@ -229,13 +229,17 @@ export class GitCommandError extends GitSafetyError {
 }
 
 export function gitFailureKind(stderr: string): GitFailureKind {
-  if (/could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|returned error: 40[13]|Invalid username or password/i.test(stderr)) return 'auth';
+  // Git LFS(3.x)는 401을 「batch response: Authentication required」, 403을 「Authorization error」로 알린다(Codex 리뷰 P2-3).
+  if (/could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic: Access denied|returned error: 40[13]|Invalid username or password|Authentication required|Authorization error/i.test(stderr)) return 'auth';
   if (/Could not resolve host|Connection refused|Connection timed out|Failed to connect|Operation timed out|SSL|TLS/i.test(stderr)) return 'network';
   return 'other';
 }
 
 export function gitFailure(args: readonly string[], code: number | null, stderr: string): string {
-  const command = args.find((arg) => !arg.startsWith('-'));
+  // 앞의 `-c 이름=값` 쌍은 건너뛴다(예: `-c remote.origin.url=… lfs fetch` → git lfs).
+  let i = 0;
+  while (args[i] === '-c') i += 2;
+  const command = args.slice(i).find((arg) => !arg.startsWith('-'));
   const name = command !== undefined && /^[a-z][a-z-]{0,30}$/.test(command) ? `git ${command}` : 'git';
   const exit = code === null ? '신호로 종료' : `종료 코드 ${String(code)}`;
   const kind = gitFailureKind(stderr);
@@ -246,6 +250,20 @@ export function gitFailure(args: readonly string[], code: number | null, stderr:
     return `${name} 실패(${exit}): 원격 저장소에 연결하지 못함 — 네트워크를 확인하세요.`;
   }
   return `${name} 실패(${exit}). 저장소·커밋·도구 설치를 확인하세요.`;
+}
+
+/**
+ * 인증 헤더 설정 이름을 등록된 원격의 주소(스킴·호스트·포트)로 한정한다: `http.https://github.com/.extraHeader`.
+ * git과 Git LFS는 요청 주소가 이 범위에 들 때만 헤더를 붙인다. 범위 없는 `http.extraHeader`는 저장소의 .lfsconfig가 가리키는
+ * 다른 LFS 서버에도 GitHub 토큰을 보냈다(Codex 리뷰 P1). 경로까지 한정하지 않는 이유: LFS 기본 주소는 `<저장소>.git/info/lfs`라
+ * 등록 주소(`…/<저장소>`)의 경로 접두사 규칙에 맞지 않는다. 같은 호스트(github.com)는 같은 GitHub 자격의 정상 상대다.
+ */
+export function authHeaderKey(source: string): string | null {
+  const url = URL.parse(source);
+  // https가 아닌 원격(시험의 로컬 경로)에는 인증을 붙이지 않는다. 사용자 정보가 든 주소는 등록 단계에서 이미 거부한다.
+  if (!url || url.protocol !== 'https:') return null;
+  if (url.username || url.password) throw new GitSafetyError('인증을 붙일 원격 주소가 올바르지 않습니다.');
+  return `http.${url.origin}/.extraHeader`;
 }
 
 /**
@@ -480,7 +498,7 @@ export class GitRepository {
     if (await stat(await safePath(repo.statePath))) throw new GitSafetyError('기존 저장소 등록 기록을 덮어쓰지 않습니다.');
     await mkdir(repo.path, { mode: 0o700 });
     try {
-      await run(home, ['-c', 'init.templateDir=', 'clone', '--bare', '--no-local', '--', source, repo.path], undefined, await repo.authEnv());
+      await run(home, ['-c', 'init.templateDir=', 'clone', '--bare', '--no-local', '--', source, repo.path], undefined, await repo.authEnv(source));
       // Git LFS가 최초 fetch 때 쓰는 값도 등록 전에 고정한다.
       await run(repo.path, ['config', 'lfs.repositoryformatversion', '0']);
       repo.registration = { source, configHash: await repo.configHash(), worktrees: [] };
@@ -562,9 +580,12 @@ export class GitRepository {
    * 원격 명령의 GitHub 인증(`GitLayout.authorization`)을 git 자식 환경에만 넣는다(`http.extraHeader`).
    * 왜 환경 변수인가: 명령 인자는 다른 프로세스가 /proc에서 읽을 수 있고, 설정 파일·URL에 쓰면 디스크에 남는다.
    * 읽기(clone·fetch·ls-remote·LFS)와 쓰기(Task 브랜치 push)가 같은 값을 쓴다(가이드 4-1: Contents 읽기·쓰기 = 입력 읽기·Task 브랜치 push).
+   * 헤더는 등록된 원격과 같은 주소(스킴·호스트·포트)로 가는 요청에만 붙는다(`authHeaderKey`). 저장소의 .lfsconfig가 다른 LFS 서버를 가리켜도 그 서버에는 가지 않는다(Codex 리뷰 P1).
    */
-  private async authEnv(): Promise<NodeJS.ProcessEnv> {
-    return this.authorization ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${await this.authorization()}` } : {};
+  private async authEnv(source?: string): Promise<NodeJS.ProcessEnv> {
+    if (!this.authorization) return {};
+    const key = authHeaderKey(source ?? (await this.trusted()).source);
+    return key === null ? {} : { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${await this.authorization()}` };
   }
 
   private async git(args: string[], input?: Buffer | string, env?: NodeJS.ProcessEnv, allowed?: number[]) {

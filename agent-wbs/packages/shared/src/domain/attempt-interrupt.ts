@@ -17,14 +17,16 @@ export type InterruptCause = (typeof INTERRUPT_CAUSES)[number];
 export interface InterruptCopy { what: string; next: string }
 
 /** 재개가 무엇을 하는지(조사 결과 2026-11-30): 재개는 새 시도로 Agent를 다시 실행한다. 같은 작업 폴더와 세션을 이어 쓴다. */
-const RESUME_NOTE = '재개하면 새 시도로 Agent를 다시 실행합니다(유료 호출). 이미 만든 작업 폴더의 변경은 그대로 이어 씁니다.';
+const RESUME_PAID = '재개하면 새 시도로 Agent를 다시 실행합니다(유료 호출).';
+const RESUME_NOTE = `${RESUME_PAID} 이미 만든 작업 폴더의 변경은 그대로 이어 씁니다.`;
 
 /** 사유별 기본 문장(계약 EndReason과 서버가 직접 닫는 사유). */
 const REASON_COPY: Record<string, InterruptCopy> = {
   reboot: { what: 'Runner PC가 재부팅되어 실행이 끊겼습니다.', next: `Runner가 다시 연결되면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
   power_off: { what: 'Runner PC가 꺼져 실행이 끊겼습니다.', next: `PC를 켜고 Runner가 연결되면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
   usage_limit: { what: 'AI 사용량 한도에 닿아 실행을 멈췄습니다.', next: `사용량이 다시 생기면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
-  host_changed: { what: 'Runner PC가 바뀌어 이전 PC의 실행을 중단으로 닫았습니다.', next: `새 PC의 Runner가 연결되면 「재개 요청」을 누르세요. 이전 PC의 작업 폴더는 이어 쓰지 못합니다. ${RESUME_NOTE}` },
+  host_changed: { what: 'Runner PC가 바뀌어 이전 PC의 실행을 중단으로 닫았습니다.', next: `새 PC의 Runner가 연결되면 「재개 요청」을 누르세요. 이전 PC의 작업 폴더는 이어 쓰지 못합니다. ${RESUME_PAID}` },
+  // ↑ 작업 폴더를 이어 쓴다는 공통 문장은 붙이지 않는다. PC가 바뀌면 이전 PC의 폴더를 쓰지 못한다(Codex 리뷰 P3-4).
   unknown: { what: 'Runner의 생존 신호(heartbeat)가 끊겨 실행을 중단으로 닫았습니다.', next: `Runner PC와 연결 상태를 확인한 뒤 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
   manual: { what: '사람이 실행을 중지했습니다.', next: `이어서 하려면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
   error: { what: 'Runner가 이 시도를 처리하다 오류로 멈췄습니다.', next: `관리자에게 Runner 기록(로그) 확인을 요청한 뒤 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
