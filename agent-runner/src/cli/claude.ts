@@ -80,9 +80,10 @@ export function createClaudeParser(): (event: Json) => CliEvent[] {
    * 남은 사용량(G §6.2 「Agent 자체 조회 → Runner 보고」). 실제 기록(Claude Code 2.1.332)의 모양:
    * `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796558400,"unifiedWindows":{"seven_day":{"utilization":0.02,"resetsAt":1796558400,"status":"allowed"}}}}`
    * - `utilization`은 0~1의 사용 비율이다. 남은 사용량 = (1 − 사용 비율) × 100.
-   * - 창(5시간·7일 등)이 여럿이면 가장 많이 쓴 창을 쓴다. 왜: 어느 창이든 다 쓰면 실행할 수 없다.
+   * - 창(5시간·7일 등)이 여럿이면 가장 많이 쓴 창(가장 낮은 남은 %)을 쓴다. 왜: 어느 창이든 다 쓰면 실행할 수 없다.
+   * - 그 %인 창이 여럿이면 그중 가장 늦은 리셋 시각을 쓴다. 하나라도 리셋을 모르면 리셋은 모름이다. 창 순서와 무관하다.
    * - 한도에 걸린 창(`status: rejected`)은 0%다.
-   * - 알 수 없으면 사용량 이벤트를 내지 않는다(모름). 원문은 unknown으로 보존한다. 리셋 시각은 고른 창의 값만 쓴다.
+   * - 알 수 없으면 사용량 이벤트를 내지 않는다(모름). 원문은 unknown으로 보존한다. 리셋 시각은 가장 낮은 %인 창들의 값만 쓴다.
    */
   const rateLimit = (e: Json, out: CliEvent[]) => {
     const info = isObject(e.rate_limit_info) ? e.rate_limit_info : null;
@@ -91,7 +92,7 @@ export function createClaudeParser(): (event: Json) => CliEvent[] {
     // 왜: 날짜로 나타낼 수 없는 큰 값(예: 1e13초)은 toISOString에서 RangeError가 나 실행 전체가 실패했다(Codex 교차 리뷰 2).
     //   9999년 뒤 값은 서버가 400으로 거부해 보고가 매분 재시도만 된다.
     const seconds = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v * 1000 < MAX_TIMESTAMP_MS ? new Date(v * 1000).toISOString() : undefined);
-    let best: { remainPct: number; resetAt: string | undefined } | undefined;
+    let best: { remainPct: number; resetAt: string | undefined; unknownReset: boolean } | undefined;
     const windows = isObject(info.unifiedWindows) ? Object.values(info.unifiedWindows) : [];
     for (const w of windows) {
       if (!isObject(w)) continue;
@@ -99,9 +100,17 @@ export function createClaudeParser(): (event: Json) => CliEvent[] {
       const remainPct = w.status === 'rejected' ? 0
         : typeof u === 'number' && Number.isFinite(u) && u >= 0 && u <= 1 ? Math.round((1 - u) * 1e6) / 1e4 : undefined;
       if (remainPct === undefined) continue;
-      if (!best || remainPct < best.remainPct) best = { remainPct, resetAt: seconds(w.resetsAt) };
+      const resetAt = seconds(w.resetsAt);
+      if (!best || remainPct < best.remainPct) best = { remainPct, resetAt, unknownReset: resetAt === undefined };
+      else if (remainPct === best.remainPct) {
+        // 같은 비율의 창이 또 있으면 가장 늦은 리셋까지 그 비율이 유지된다. 하나라도 리셋을 모르면 합친 값도 모른다.
+        // 왜: 먼저 나온 창의 리셋만 남기면 그 시각이 지난 뒤 서버가 보고를 만료로 보고, 아직 0%인 다른 창이 있어도 실행을 받았다(Codex 재리뷰).
+        if (resetAt === undefined) best.unknownReset = true;
+        else if (best.resetAt === undefined || resetAt > best.resetAt) best.resetAt = resetAt;
+      }
     }
-    if (!best && info.status === 'rejected') best = { remainPct: 0, resetAt: seconds(info.resetsAt) };
+    if (best?.unknownReset) best.resetAt = undefined;
+    if (!best && info.status === 'rejected') best = { remainPct: 0, resetAt: seconds(info.resetsAt), unknownReset: false };
     // 남은 사용량을 끌어낼 수 없는 모양(예: 사용률 없는 옛 형식)은 지금까지처럼 원문을 unknown으로 보존한다.
     if (!best) return out.push({ type: 'unknown', raw: e });
     return out.push(best.resetAt === undefined ? { type: 'rate_limit', remainPct: best.remainPct } : { type: 'rate_limit', remainPct: best.remainPct, resetAt: best.resetAt });

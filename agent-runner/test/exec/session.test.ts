@@ -836,3 +836,17 @@ test('Codex 교차 리뷰 2: 범위 밖 리셋 시각이 든 rate_limit_event가
   expect(result.code).toBe(0);
   expect(seen).toEqual([{ agent: 'Claude', remainPct: 70 }]);
 });
+
+test.each(['five_hour 먼저', 'seven_day 먼저'])('Codex 재리뷰: 두 창이 모두 0%%면 순서와 무관하게 가장 늦은 리셋으로 /runner/usage를 보낸다(%s)', async (order) => {
+  const five = { status: 'rejected', resetsAt: 1796000000 }, seven = { status: 'rejected', resetsAt: 1796558400 };
+  const windows = order === 'five_hour 먼저' ? { five_hour: five, seven_day: seven } : { seven_day: seven, five_hour: five };
+  const t = await setup({ cliAgent: 'Claude', lines: [{ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1796000000, unifiedWindows: windows } },
+    { type: 'result', subtype: 'success', is_error: false, result: '끝' }] });
+  const tracker = new UsageTracker();
+  t.options.usage = (agent, reading) => { tracker.update(agent, reading); };
+  await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  await new ResourceReporter({ api: t.api, epoch: () => t.state.snapshot.epoch, heavy: t.heavy }).reportUsage(tracker);
+  expect(t.requests.filter(r => r.path.endsWith('/runner/usage')).map(r => r.body)).toEqual([
+    { agent: 'Claude', remainPct: 0, resetAt: new Date(1796558400 * 1000).toISOString() },
+  ]);
+});

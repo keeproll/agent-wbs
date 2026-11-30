@@ -59,3 +59,29 @@ test('리셋 시각 경계: 9999-12-31T23:59:59Z까지는 쓰고 10000년 1월 1
   expect(createClaudeParser()(real({ seven_day: { utilization: 0, resetsAt: last } }))).toEqual([{ type: 'rate_limit', remainPct: 100, resetAt: '9999-12-31T23:59:59.000Z' }]);
   expect(createClaudeParser()(real({ seven_day: { utilization: 0, resetsAt: first } }))).toEqual([{ type: 'rate_limit', remainPct: 100 }]);
 });
+
+// Codex 재리뷰: 0% 창이 둘이면 먼저 나온 창의 리셋만 남아, 그 시각이 지나면 아직 남은 다른 0% 창의 제한까지 풀렸다.
+// 창 순서와 무관하게 「가장 낮은 남은 %」와, 그 %인 창들 중 「가장 늦은 리셋 시각」을 낸다. 그중 하나라도 리셋을 모르면 리셋은 모름이다.
+const FIVE = 1796000000, SEVEN = 1796558400;
+test.each([
+  ['5시간 창이 먼저', { five_hour: { status: 'rejected', resetsAt: FIVE }, seven_day: { utilization: 1, resetsAt: SEVEN, status: 'rejected' } }],
+  ['7일 창이 먼저', { seven_day: { utilization: 1, resetsAt: SEVEN, status: 'rejected' }, five_hour: { status: 'rejected', resetsAt: FIVE } }],
+])('두 창이 모두 0퍼센트면 순서와 무관하게 가장 늦은 리셋 시각을 낸다: %s', (_name, windows) => {
+  expect(createClaudeParser()(real(windows, { status: 'rejected', resetsAt: FIVE }))).toEqual([
+    { type: 'rate_limit', remainPct: 0, resetAt: new Date(SEVEN * 1000).toISOString() },
+  ]);
+});
+
+test.each([
+  ['리셋을 모르는 창이 먼저', { seven_day: { utilization: 1 }, five_hour: { utilization: 1, resetsAt: FIVE } }],
+  ['리셋을 모르는 창이 나중', { five_hour: { utilization: 1, resetsAt: FIVE }, seven_day: { utilization: 1 } }],
+  ['리셋이 범위 밖인 창', { five_hour: { utilization: 1, resetsAt: FIVE }, seven_day: { utilization: 1, resetsAt: 1e308 } }],
+])('가장 낮은 비율인 창 중 하나라도 리셋을 모르면 리셋 시각을 내지 않는다: %s', (_name, windows) => {
+  expect(createClaudeParser()(real(windows))).toEqual([{ type: 'rate_limit', remainPct: 0 }]);
+});
+
+test('더 높은 %의 창의 리셋은 쓰지 않는다(가장 낮은 %인 창의 리셋만)', () => {
+  expect(createClaudeParser()(real({ seven_day: { utilization: 0.5, resetsAt: SEVEN }, five_hour: { utilization: 1, resetsAt: FIVE } }))).toEqual([
+    { type: 'rate_limit', remainPct: 0, resetAt: new Date(FIVE * 1000).toISOString() },
+  ]);
+});
