@@ -39,6 +39,8 @@ export async function caps(repo: RunnerRepository) {
  * 실행 직전 등급(run-grade, M2-05)과 재개 등급(M2-08 `resumeGrade`)이 함께 쓰는 판정(M1-06 `resolveRunGrade`, D-29).
  * - 저장된 Task 등급이 없으면 `missing: 'grade'`.
  * - 사용량 보고가 없으면 남은 사용량을 모르는 채(null)로 판정한다. 남은 사용량 0%만 막는다(G §6.2·§7.3).
+ * - 최신 보고의 리셋 시각이 지났으면 그 보고는 만료다. 역시 모름(null)이다. 100%로 지어내지 않는다.
+ *   왜: G L693 「0%면 **리셋 시각 전까지**」. 만료된 0%로 계속 막으면 실행을 못 해 새 사용량도 얻지 못한다(Codex 교차 리뷰 1).
  *   왜: 설계는 「조회 불가하면 미보고」다(open-questions 「사용량 조회 방법」). Codex `exec --json`은 사용량을 주지 않고,
  *   Claude도 첫 실행 전에는 알 수 없다. 미보고를 거부하면 첫 실행을 할 수 없어 영영 보고가 생기지 않는다(2026-11-30 운영 409).
  * - `history`를 주면 그 시도 이력으로 판정한다(재개할 시도까지의 이력).
@@ -59,7 +61,7 @@ export async function resolveGrade(repo: RunnerRepository, task: Task, kind: Att
   const usage = await repo.usage(agent);
   // 최대 Effort 상한(B-5): 상향·하향은 상한 안에서만 하고, 상한 밖 등급은 Runner가 차감 전에 거부하기 전에 여기서 거절한다.
   const result = resolveRunGrade({ kind, taskGrade: { modelId: stored.model_id, effort: stored.effort, locked: stored.locked }, task: floorTask,
-    history: domainHistory(history), catalog, policy, remainPct: usage ? Number(usage.remain_pct) : null, effortCap: effortCap() });
+    history: domainHistory(history), catalog, policy, remainPct: usage && !usage.expired ? Number(usage.remain_pct) : null, effortCap: effortCap() });
   return { result, history, agent, stored, policy, catalog, floorTask, role };
 }
 

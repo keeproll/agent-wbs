@@ -117,7 +117,7 @@ function ExecBody({ projectId }: { projectId: string }) {
     const flow = flowOf(task, attempts, verifications);
     const isDevSide = flow.stage === 'dev' || flow.stage === 'rework';
     const agent = String((isDevSide ? task.assigneeAgent : task.verifierAgent) ?? 'Claude');
-    const reason = runner ? runnerReason(runner, agent, task.taskKey)
+    const reason = runner ? runnerReason(runner, agent, task.taskKey, now)
       : data.runner.isError ? 'Runner 상태를 불러오지 못해 실행할 수 있는지 확인하지 못했습니다 — 요청하면 서버가 판단합니다.' : '';
     const next = nextStep({ task, flow, attempts, verifications, alerts: taskAlerts, reason, limits });
     return (

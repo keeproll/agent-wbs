@@ -826,3 +826,13 @@ test('사용량 보고(운영 앱 조립): 앱의 Execution이 Claude 사용량�
     { agent: 'Claude', remainPct: 60, resetAt: new Date(1796558400 * 1000).toISOString() },
   ]);
 });
+
+test('Codex 교차 리뷰 2: 범위 밖 리셋 시각이 든 rate_limit_event가 있어도 시도는 성공하고 사용량 숫자만 넘긴다', async () => {
+  const bad = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1e308, unifiedWindows: { seven_day: { utilization: 0.3, resetsAt: 10000000000000, status: 'allowed' } } } };
+  const t = await setup({ cliAgent: 'Claude', lines: [bad, { type: 'result', subtype: 'success', is_error: false, result: '끝' }] });
+  const seen: unknown[] = [];
+  t.options.usage = (agent, reading) => { seen.push({ agent, ...reading }); };
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  expect(result.code).toBe(0);
+  expect(seen).toEqual([{ agent: 'Claude', remainPct: 70 }]);
+});

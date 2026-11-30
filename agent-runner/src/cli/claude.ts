@@ -1,5 +1,7 @@
 import { isObject, num, str, type CliEvent, type Json, type TaskOp, taskEvent } from './events.ts';
 
+/** 서버 Timestamp의 끝(10000-01-01T00:00:00Z, 이 시각은 포함하지 않음) */
+const MAX_TIMESTAMP_MS = Date.UTC(10000, 0, 1);
 /** 하위 Agent를 띄우는 도구 이름. 예전 이름 `Task`도 받는다. */
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
 /** 알고 있지만 관측 이벤트로 옮길 것이 없는 system subtype */
@@ -85,7 +87,10 @@ export function createClaudeParser(): (event: Json) => CliEvent[] {
   const rateLimit = (e: Json, out: CliEvent[]) => {
     const info = isObject(e.rate_limit_info) ? e.rate_limit_info : null;
     if (!info) return out.push({ type: 'unknown', raw: e });
-    const seconds = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? new Date(v * 1000).toISOString() : undefined);
+    // 서버 Timestamp가 받는 범위(1970~9999년)의 시각만 쓴다. 범위 밖이면 리셋 시각만 뺀다(모름).
+    // 왜: 날짜로 나타낼 수 없는 큰 값(예: 1e13초)은 toISOString에서 RangeError가 나 실행 전체가 실패했다(Codex 교차 리뷰 2).
+    //   9999년 뒤 값은 서버가 400으로 거부해 보고가 매분 재시도만 된다.
+    const seconds = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v * 1000 < MAX_TIMESTAMP_MS ? new Date(v * 1000).toISOString() : undefined);
     let best: { remainPct: number; resetAt: string | undefined } | undefined;
     const windows = isObject(info.unifiedWindows) ? Object.values(info.unifiedWindows) : [];
     for (const w of windows) {

@@ -47,3 +47,15 @@ test('Codex exec --json은 남은 사용량을 주지 않는다 — turn.complet
   const events = createCodexParser()({ type: 'turn.completed', usage: { input_tokens: 20716, cached_input_tokens: 12672, cache_write_input_tokens: 0, output_tokens: 365, reasoning_output_tokens: 141 } });
   expect(events.some((e) => e.type === 'rate_limit')).toBe(false);
 });
+
+// Codex 교차 리뷰 2: 날짜로 나타낼 수 없는 큰 리셋 시각(toISOString RangeError)이 파서를 깨뜨려 실행 전체가 실패했다.
+test.each([10000000000000, 1e308, Number.MAX_SAFE_INTEGER])('범위 밖 리셋 시각(%s)은 리셋 시각만 빼고, 남은 사용량은 그대로 낸다', (resetsAt) => {
+  expect(createClaudeParser()(real({ seven_day: { utilization: 0.25, resetsAt, status: 'allowed' } }))).toEqual([{ type: 'rate_limit', remainPct: 75 }]);
+  expect(createClaudeParser()(real({ five_hour: { status: 'rejected', resetsAt } }, { status: 'rejected', resetsAt }))).toEqual([{ type: 'rate_limit', remainPct: 0 }]);
+});
+
+test('리셋 시각 경계: 9999-12-31T23:59:59Z까지는 쓰고 10000년 1월 1일부터는 뺀다(서버 Timestamp 범위)', () => {
+  const last = Date.UTC(9999, 11, 31, 23, 59, 59) / 1000, first = Date.UTC(10000, 0, 1) / 1000;
+  expect(createClaudeParser()(real({ seven_day: { utilization: 0, resetsAt: last } }))).toEqual([{ type: 'rate_limit', remainPct: 100, resetAt: '9999-12-31T23:59:59.000Z' }]);
+  expect(createClaudeParser()(real({ seven_day: { utilization: 0, resetsAt: first } }))).toEqual([{ type: 'rate_limit', remainPct: 100 }]);
+});
