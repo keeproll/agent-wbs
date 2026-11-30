@@ -38,7 +38,8 @@ let bearer = '';
 interface Progress {
   at: string; state: string; runnerJob: { state: string; since: string } | null; step: { key: string; startedAt: string | null } | null;
   calls: { count: number; current: { n: number; agent: string; at: string } | null };
-  wait: { reason: string; paidUsed: number | null; paidLimit: number | null; lastHeartbeatAt: string | null; retryAt: string | null; busyJobs: number } | null;
+  wait: { reason: string; paidUsed: number | null; paidLimit: number | null; lastHeartbeatAt: string | null; retryAt: string | null; busyJobs: number;
+    github: { problem: string; missing: string[] } | null; leaseUntil: string | null } | null;
   failure: { kind: string; at: string; current: boolean } | null; paid: { used: number | null; limit: number | null; reached: boolean } | null;
 }
 interface Boot { bootstrap: { status: string; runNo: number; progress: Progress; logs: { text: string }[]; steps: { key: string; status: string }[] } }
@@ -137,6 +138,35 @@ describe('초기 분석 진행 표시(bootstrap.progress)', () => {
     await ownerPool.query("update runner_jobs set state='done' where dedup_key='other:busy'");
   });
 
+  // Codex 리뷰 P2-1: 실제 배정(claim)은 GitHub 연결 실패 · 권한 누락 · 토큰 만료에도 job을 주지 않는다(githubWriteBlocked).
+  // 진행 표시도 같은 판정으로 「Runner 시작 대기」가 아니라 GitHub 원인을 알려야 한다.
+  const SCOPES_OK = { contents: 'verified', pulls: 'verified', statuses: 'verified', metadata: 'verified' };
+  test.each([
+    ['failed', { status: 'failed', scopes: SCOPES_OK, expires: null }, { problem: 'failed', missing: [] }],
+    ['missing_scope', { status: 'ok', scopes: { ...SCOPES_OK, contents: 'missing', pulls: 'missing' }, expires: null }, { problem: 'missing_scope', missing: ['contents', 'pulls'] }],
+    ['expired', { status: 'ok', scopes: SCOPES_OK, expires: -60 }, { problem: 'expired', missing: [] }],
+  ] as const)('대기: GitHub %s면 claim이 job을 주지 않고, 진행 표시도 GitHub 원인을 준다', async (_name, g, expected) => {
+    await heartbeat(5);
+    await paidCalls(3, 30);
+    await ownerPool.query('update github_settings set status=$1,scopes=$2,expires_at=$3 where singleton',
+      [g.status, g.scopes, g.expires === null ? null : new Date(Date.now() + g.expires * 1000)]);
+    try {
+      const claimed = await runner('/api/runner/jobs/claim', { kinds: ['bootstrap'], capacity: 4 });
+      expect(claimed.statusCode, claimed.body).toBe(204);
+      expect((await boot()).progress.wait).toMatchObject({ reason: 'github', github: expected });
+    } finally {
+      await ownerPool.query("update github_settings set status='ok',scopes=$1,expires_at=null where singleton", [SCOPES_OK]);
+    }
+  });
+
+  test('대기: 서버 외부 쓰기 허가가 없으면 GitHub 대기(authority)', async () => {
+    await ownerPool.query("update external_write_authority set state='blocked' where singleton");
+    try {
+      expect((await boot()).progress.wait).toMatchObject({ reason: 'github', github: { problem: 'authority', missing: [] } });
+    } finally { await ownerPool.query("update external_write_authority set state='granted',reconciled_at=now() where singleton"); }
+    expect((await boot()).progress.wait).toMatchObject({ reason: 'pending', github: null });
+  });
+
   test('실행 중: 진행 단계·시작 시각·이번 분석의 몇 번째 유료 호출인지', async () => {
     const job = await lease('bootstrap');
     for (const key of ['check', 'unzip', 'repo']) {
@@ -163,6 +193,26 @@ describe('초기 분석 진행 표시(bootstrap.progress)', () => {
     expect((await boot()).progress.state).toBe('running');
   });
 
+  // Codex 리뷰 P2-2: 생존 보고가 살아 있어도 임대(lease)가 끝나면 서버는 그 job의 보고를 409 LEASE_LOST로 거부한다.
+  // 그런 job을 「실행 중」으로 보이면 안 된다. 시계 흔들림을 생각해 만료 뒤 5초까지는 실행 중으로 둔다.
+  test('실행 중이라도 임대가 끝났으면(5초 여유 뒤) 「응답 없음 — 상태 확인 중」 대기로 바꾼다', async () => {
+    const job = (await ownerPool.query<{ id: string; fence: number }>("select id,fence from runner_jobs where kind='bootstrap' and state='leased'")).rows[0];
+    if (!job) throw new Error('임대 job 없음');
+    try {
+      await ownerPool.query("update runner_jobs set lease_until=clock_timestamp()-interval '2 seconds' where id=$1", [job.id]);
+      expect((await boot()).progress.state).toBe('running');
+      await ownerPool.query("update runner_jobs set lease_until=clock_timestamp()-interval '1 minute' where id=$1", [job.id]);
+      const rejected = await runner(`/api/runner/bootstrap/${job.id}/progress`, { fence: job.fence, stepKey: 'codex', status: 'run', at: new Date().toISOString() });
+      expect(rejected.statusCode).toBe(409);
+      const p = (await boot()).progress;
+      expect(p).toMatchObject({ state: 'waiting', step: { key: 'codex' }, calls: { current: null }, wait: { reason: 'lease_expired' } });
+      expect(Date.parse(p.wait?.leaseUntil ?? '')).toBeLessThan(Date.parse(p.at));
+    } finally {
+      await ownerPool.query("update runner_jobs set lease_until=clock_timestamp()+interval '60 seconds' where id=$1", [job.id]);
+    }
+    expect((await boot()).progress.state).toBe('running');
+  });
+
   test('실패: 단계 실패 이벤트(finished + code)를 종류로 알리고, Runner 보고 줄에 코드값이 없다', async () => {
     const job = (await ownerPool.query<{ id: string; fence: number }>("select id,fence from runner_jobs where kind='bootstrap' and state='leased'")).rows[0];
     if (!job) throw new Error('임대 job 없음');
@@ -170,9 +220,16 @@ describe('초기 분석 진행 표시(bootstrap.progress)', () => {
       `#4 2026-11-30T08:01:00.000Z job=${job.id} Codex gpt-5 high 결과=succeeded 종료=0`,
       `#5 2026-11-30T08:02:00.000Z job=${job.id} Claude claude-opus high 결과=succeeded 종료=0`,
     ]);
+    // 코드 리뷰 시험 빈틈: 임대(leased) 상태에서 끝내면 서버는 prestart_failed로 적는다. 실제 실행처럼 시작(start)을 거쳐 finished 경로를 지난다.
+    const started = await runner(`/api/runner/jobs/${job.id}/start`, { fence: job.fence, hostId: 'host-1', bootId: 'boot-1', installedSubagents: [] });
+    expect(started.statusCode, started.body).toBe(200);
+    expect((await boot()).progress).toMatchObject({ state: 'running', runnerJob: { state: 'started' } });
     const finished = await runner(`/api/runner/jobs/${job.id}/finish`, { fence: job.fence, status: 'failed',
       error: { code: 'PLANNING_STEP_FAILED', message: 'Codex 독립 분석 실패: AGENT_CALL_LIMIT: owner가 허용한 유료 호출을 모두 썼습니다.' } });
     expect(finished.statusCode, finished.body).toBe(204);
+    const events = (await ownerPool.query<{ kind: string; code: string | null }>(
+      "select kind,code from runner_job_events where job=$1 and kind in ('finished','prestart_failed')", [job.id])).rows;
+    expect(events).toEqual([{ kind: 'finished', code: 'PLANNING_STEP_FAILED' }]);
     const b = await boot();
     expect(b.status).toBe('failed');
     expect(b.progress).toMatchObject({ state: 'failed', failure: { kind: 'paid_limit', current: true }, paid: { reached: true } });

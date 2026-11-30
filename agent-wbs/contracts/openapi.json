@@ -46103,13 +46103,16 @@
                               "paidLimit",
                               "lastHeartbeatAt",
                               "retryAt",
-                              "busyJobs"
+                              "busyJobs",
+                              "github",
+                              "leaseUntil"
                             ],
                             "properties": {
                               "reason": {
                                 "enum": [
                                   "paid_limit",
                                   "runner_offline",
+                                  "lease_expired",
                                   "resources",
                                   "busy",
                                   "github",
@@ -46166,6 +46169,51 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "github": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "required": [
+                                      "problem",
+                                      "missing"
+                                    ],
+                                    "properties": {
+                                      "problem": {
+                                        "enum": [
+                                          "authority",
+                                          "failed",
+                                          "missing_scope",
+                                          "expired"
+                                        ]
+                                      },
+                                      "missing": {
+                                        "type": "array",
+                                        "items": {
+                                          "enum": [
+                                            "contents",
+                                            "pulls",
+                                            "statuses",
+                                            "metadata"
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "leaseUntil": {
+                                "anyOf": [
+                                  {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               }
                             }
                           },

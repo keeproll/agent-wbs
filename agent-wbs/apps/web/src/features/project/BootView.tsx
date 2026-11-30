@@ -127,7 +127,7 @@ export function BootView({ project }: { project: BootProject }) {
         <div className="banner warn" role="status" data-testid="boot-wait" data-reason={progress.wait.reason}>
           <div className="banner-b">
             <div>{wait.what}</div>
-            {wait.next && <div style={{ marginTop: 4 }}>{wait.next}{['paid_limit', 'pending', 'resources'].includes(progress.wait.reason) && <> <Link to={LINK.settings('runner')}>Runner 준비 점검 보기</Link></>}</div>}
+            {wait.next && <div style={{ marginTop: 4 }}>{wait.next}{['paid_limit', 'pending', 'resources', 'github', 'lease_expired'].includes(progress.wait.reason) && <> <Link to={LINK.settings('runner')}>Runner 준비 점검 보기</Link></>}</div>}
             {(elapsed ?? earlier) && (
               <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
                 {elapsed && <>기다린 시간 {elapsed}</>}{elapsed && earlier && ' · '}

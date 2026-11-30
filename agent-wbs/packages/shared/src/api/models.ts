@@ -837,12 +837,19 @@ const BootProgress = obj({
     current: Nullable(obj({ n: c.PositiveInt4, agent: AnyOf('Codex', 'Claude'), at: c.Timestamp })),
   }),
   wait: Nullable(obj({
-    reason: AnyOf('paid_limit', 'runner_offline', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'),
+    reason: AnyOf('paid_limit', 'runner_offline', 'lease_expired', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'),
     paidUsed: Nullable(c.Count),
     paidLimit: Nullable(c.Count),
     lastHeartbeatAt: Nullable(c.Timestamp),
     retryAt: Nullable(c.Timestamp),
     busyJobs: c.Count,
+    /** reason=github의 원인: 서버 외부 쓰기 허가 없음 · GitHub 연결 실패 · 권한 누락(missing에 권한 이름) · 토큰 만료. 배정(claim)과 같은 판정 */
+    github: Nullable(obj({
+      problem: AnyOf('authority', 'failed', 'missing_scope', 'expired'),
+      missing: List(AnyOf('contents', 'pulls', 'statuses', 'metadata')),
+    })),
+    /** reason=lease_expired: 끝난 임대 기한. 임대가 끝난 job은 서버가 보고를 받지 않으므로 「실행 중」이 아니다(시계 여유 5초) */
+    leaseUntil: Nullable(c.Timestamp),
   })),
   failure: Nullable(obj({ kind: AnyOf(...RUN_FAILURE_KINDS), at: c.Timestamp, current: Type.Boolean() })),
   paid: Nullable(obj({ used: Nullable(c.Count), limit: Nullable(c.Count), reached: Type.Boolean() })),

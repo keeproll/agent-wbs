@@ -2,6 +2,11 @@ import { runFailureKind, type RunFailureKind } from '@awbs/shared';
 import { iso, type Db } from './db.ts';
 import { currentRunnerJob, type PlanningJob } from './jobs.ts';
 import { LEAD_STEPS, waitingForLead, type StepStatus } from './steps.ts';
+import { githubProblem } from '../runner/service.ts';
+import type { RunnerRepository } from '../runner/repository.ts';
+
+/** 임대 기한이 지나도 이만큼은 실행 중으로 둔다. 서버·DB 시계 흔들림과 갱신(renew) 요청이 오가는 시간 여유다. */
+export const LEASE_GRACE_SECONDS = 5;
 
 /*
  * 초기 분석 진행 표시(GET /api/project의 bootstrap.progress, 2026-11-30 owner 요청).
@@ -16,7 +21,7 @@ import { LEAD_STEPS, waitingForLead, type StepStatus } from './steps.ts';
  */
 
 interface Step { key: string; status: StepStatus; at: string | null }
-export type WaitReason = 'paid_limit' | 'runner_offline' | 'resources' | 'busy' | 'github' | 'cleanup' | 'reconcile' | 'pending';
+export type WaitReason = 'paid_limit' | 'runner_offline' | 'lease_expired' | 'resources' | 'busy' | 'github' | 'cleanup' | 'reconcile' | 'pending';
 
 export interface PaidLedger {
   used: number | null; limit: number | null; reached: boolean;
@@ -44,15 +49,16 @@ export function parsePaidCalls(status: string, detail: string): PaidLedger {
   return { used, limit, reached, calls };
 }
 
-interface RunnerJobRow { id: string; state: string; created_at: string; resource_retry_at: string | null; retry_pending: boolean }
+interface RunnerJobRow { id: string; state: string; created_at: string; resource_retry_at: string | null; retry_pending: boolean; lease_until: string | null; lease_expired: boolean }
 interface EventRow { job: string; kind: string; code: string | null; message: string | null; at: string }
 
 export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: string; reason?: string } | null }, steps: readonly Step[]) {
   const at = (await db.query<{ at: string }>(`select ${iso('clock_timestamp()')} at`)).rows[0]?.at ?? new Date().toISOString();
   const jobs = (await db.query<RunnerJobRow>(
     `select id::text,state::text,${iso('created_at')} created_at,${iso('resource_retry_at')} resource_retry_at,
-       coalesce(resource_retry_at>clock_timestamp(),false) retry_pending
-     from runner_jobs where payload->>'planningJobId'=$1 order by record_no`, [job.id])).rows;
+       coalesce(resource_retry_at>clock_timestamp(),false) retry_pending,
+       ${iso('lease_until')} lease_until,coalesce(lease_until<clock_timestamp()-make_interval(secs=>$2),false) lease_expired
+     from runner_jobs where payload->>'planningJobId'=$1 order by record_no`, [job.id, LEASE_GRACE_SECONDS])).rows;
   const ids = jobs.map((row) => row.id);
   const currentId = await currentRunnerJob(db, job.id);
   const current = jobs.find((row) => row.id === currentId) ?? null;
@@ -68,7 +74,9 @@ export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: 
   const paidRow = (await db.query<{ status: string; detail: string }>("select status,detail from runner_readiness where key='paid_calls'")).rows[0];
   const paid = paidRow ? parsePaidCalls(paidRow.status, paidRow.detail) : null;
   const mine = (paid?.calls ?? []).filter((call) => ids.includes(call.job));
-  const active = current && ['leased', 'started'].includes(current.state);
+  // 서버가 아직 보고를 받는 job만 「실행 중」이다. 임대가 끝난 job은 진행 보고가 409 LEASE_LOST로 거부된다(runner/service.ts checkedJob).
+  const held = current && ['leased', 'started'].includes(current.state);
+  const active = held && !current.lease_expired;
   const runningCall = active ? [...mine].reverse().find((call) => call.job === current.id && call.result === 'unknown') : undefined;
   const calls = {
     count: mine.length,
@@ -104,10 +112,11 @@ export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: 
   const online = session?.online ?? false;
   const lastHeartbeatAt = session?.last ?? null;
   const wait = (reason: WaitReason, extra: Partial<Wait> = {}): Wait => ({
-    reason, paidUsed: paid?.used ?? null, paidLimit: paid?.limit ?? null, lastHeartbeatAt, retryAt: null, busyJobs: 0, ...extra,
+    reason, paidUsed: paid?.used ?? null, paidLimit: paid?.limit ?? null, lastHeartbeatAt, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, ...extra,
   });
 
   if (active) return online ? progress('running') : progress('waiting', wait('runner_offline'));
+  if (held) return progress('waiting', online ? wait('lease_expired', { leaseUntil: current.lease_until }) : wait('runner_offline'));
   if (current?.state === 'reconcile') return progress('waiting', wait(online ? 'reconcile' : 'runner_offline'));
   if (current?.state !== 'queued') return progress('waiting', wait(online ? 'pending' : 'runner_offline'));
 
@@ -116,8 +125,16 @@ export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: 
   if (cleanup) return progress('waiting', wait('cleanup'));
   if (!online) return progress('waiting', wait('runner_offline'));
   if (paid?.reached) return progress('waiting', wait('paid_limit'));
+  // 배정(claim)과 같은 조건: 서버 외부 쓰기 허가 + GitHub 연결·권한·만료(githubProblem)
   const authority = (await db.query<{ state: string }>('select state from external_write_authority where singleton')).rows[0];
-  if (authority?.state !== 'granted') return progress('waiting', wait('github'));
+  if (authority?.state !== 'granted') return progress('waiting', wait('github', { github: { problem: 'authority', missing: [] } }));
+  const settings = (await db.query<NonNullable<Awaited<ReturnType<RunnerRepository['githubSettings']>>>>('select * from github_settings where singleton')).rows[0];
+  const problem = githubProblem(settings, new Date(at));
+  if (problem) {
+    const scopes = (settings?.scopes ?? {}) as Record<string, unknown>;
+    const missing = SCOPES.filter((key) => scopes[key] === 'missing');
+    return progress('waiting', wait('github', { github: { problem, missing: problem === 'missing_scope' ? missing : [] } }));
+  }
   const resources = (await db.query<{ status: string }>("select status from runner_readiness where key='resources'")).rows[0];
   if (current.retry_pending || resources?.status === 'warn') {
     return progress('waiting', wait('resources', { retryAt: current.retry_pending ? current.resource_retry_at : null }));
@@ -129,4 +146,9 @@ export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: 
 }
 
 type State = 'running' | 'waiting' | 'failed' | 'lead' | 'done';
-interface Wait { reason: WaitReason; paidUsed: number | null; paidLimit: number | null; lastHeartbeatAt: string | null; retryAt: string | null; busyJobs: number }
+const SCOPES = ['contents', 'pulls', 'statuses', 'metadata'] as const;
+type Scope = (typeof SCOPES)[number];
+interface Wait {
+  reason: WaitReason; paidUsed: number | null; paidLimit: number | null; lastHeartbeatAt: string | null; retryAt: string | null; busyJobs: number;
+  github: { problem: 'authority' | 'failed' | 'missing_scope' | 'expired'; missing: Scope[] } | null; leaseUntil: string | null;
+}

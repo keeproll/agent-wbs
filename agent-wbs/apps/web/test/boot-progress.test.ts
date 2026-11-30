@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 import { formatElapsed, runningLine, sinceOf, waitCopy, type BootProgress, type BootWait } from '../src/features/project/progress.ts';
 
 const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
-const wait = (over: Partial<BootWait>): BootWait => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, ...over });
+const wait = (over: Partial<BootWait>): BootWait => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, ...over });
 const progress = (over: Partial<BootProgress>): BootProgress => ({
   at: '2026-11-30T09:00:00.000Z', state: 'running', runnerJob: { state: 'started', since: '2026-11-30T08:50:00.000Z' }, step: null,
   calls: { count: 0, current: null }, wait: null, failure: null, paid: null, ...over,
@@ -29,8 +29,26 @@ describe('waitCopy', () => {
     expect(copy.what).toBe('Runner 연결이 끊겨 초기 분석이 멈춰 있습니다 — 다시 연결되면 이어서 진행합니다.');
     expect(copy.next).toContain('마지막 생존 보고 2026-11-30 17:40');
   });
+  // PR #45 리뷰 P2-1: GitHub 원인마다 다른 할 일. 「보통 1분 안에 시작」 같은 일반 대기 문구가 아니다.
+  test.each([
+    [{ problem: 'failed', missing: [] }, 'GitHub 연결 확인에 실패해', '「연결 확인」'],
+    [{ problem: 'missing_scope', missing: ['contents', 'pulls'] }, '없는 권한: 저장소 내용(Contents) · Pull requests', '빠진 권한을 더한 뒤'],
+    [{ problem: 'expired', missing: [] }, 'GitHub 토큰이 만료되어', '새 토큰'],
+    [{ problem: 'authority', missing: [] }, 'GitHub 쓰기 허가', 'Runner'],
+  ] as const)('GitHub 대기 %o는 원인과 할 일을 따로 적는다', (github, what, next) => {
+    const copy = waitCopy(wait({ reason: 'github', github: { problem: github.problem, missing: [...github.missing] } }));
+    expect(copy.what).toContain(what);
+    expect(copy.next).toContain(next);
+    expect(`${copy.what} ${copy.next}`).not.toContain('1분 안에');
+  });
+  test('임대가 끝난 job(PR #45 리뷰 P2-2)은 실행 중이 아니라 응답 없음 · 확인 중', () => {
+    const copy = waitCopy(wait({ reason: 'lease_expired', leaseUntil: '2026-11-30T08:59:00.000Z' }));
+    expect(copy.what).toContain('응답하지 않아');
+    expect(copy.short).toBe('Runner 응답 없음 · 확인 중');
+    expect(sinceOf(progress({ state: 'waiting', wait: wait({ reason: 'lease_expired', leaseUntil: '2026-11-30T08:59:00.000Z' }) }))).toBe('2026-11-30T08:59:00.000Z');
+  });
   test('모든 이유에 문장이 있고 코드값이 없다', () => {
-    for (const reason of ['paid_limit', 'runner_offline', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'] as const) {
+    for (const reason of ['paid_limit', 'runner_offline', 'lease_expired', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'] as const) {
       const copy = waitCopy(wait({ reason, busyJobs: 2, retryAt: '2026-11-30T09:05:00.000Z' }));
       expect(copy.what.length, reason).toBeGreaterThan(10);
       expect(`${copy.what} ${copy.next} ${copy.short}`, reason).not.toMatch(CODE);

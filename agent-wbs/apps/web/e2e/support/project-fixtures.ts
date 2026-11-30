@@ -81,7 +81,7 @@ export function defaultProgress(list: Step[], failed: boolean): Progress {
   return {
     at: T0, state, runnerJob: { state: run ? 'started' : 'queued', since: T0 }, step: run ? { key: run.key, startedAt: T0 } : null,
     calls: { count: 0, current: null },
-    wait: state === 'waiting' ? { reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0 } : null,
+    wait: state === 'waiting' ? { reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null } : null,
     failure: failed ? { kind: 'unknown', at: T0, current: true } : null, paid: null,
   } as Progress;
 }

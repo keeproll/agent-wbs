@@ -13,7 +13,7 @@ const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
 const NOW = new Date('2026-11-05T20:00:00+09:00'); // = T0
 const ago = (seconds: number) => new Date(NOW.getTime() - seconds * 1000).toISOString();
 const step = (page: Page, key: string) => page.locator(`[data-step="${key}"]`);
-const wait = (over: Partial<NonNullable<Progress['wait']>>) => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, ...over }) as NonNullable<Progress['wait']>;
+const wait = (over: Partial<NonNullable<Progress['wait']>>) => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, ...over }) as NonNullable<Progress['wait']>;
 
 async function shot(page: Page, name: string) {
   const dir = process.env.AWBS_PROGRESS_SHOTS;
@@ -116,4 +116,38 @@ test('실패: 단계 카드와 Runner 보고 줄은 사람이 읽는 원인 · �
   await expect(page.getByTestId('boot-wait')).toHaveCount(0);
   await expect(page.locator('.bspin')).toHaveCount(0);
   await shot(page, '4-failed');
+});
+
+// PR #45 리뷰 P2-1: GitHub 권한 누락은 「Runner 시작 대기」가 아니라 원인(없는 권한)과 할 일을 보인다.
+test('GitHub 권한 누락: 없는 권한과 「연결 확인」 할 일을 보이고, 일반 대기 문구는 없다', async ({ page }) => {
+  await open(page, bootProject({
+    status: 'queued', steps: steps('check', 'wait'),
+    progress: { state: 'waiting', at: T0, step: null, runnerJob: { state: 'queued', since: ago(120) },
+      wait: wait({ reason: 'github', github: { problem: 'missing_scope', missing: ['contents'] } }) },
+  }));
+  const banner = page.getByTestId('boot-wait');
+  await expect(banner).toHaveAttribute('data-reason', 'github');
+  await expect(banner).toContainText('GitHub 토큰에 필요한 권한이 없어 Runner가 분석을 시작하지 않습니다 (없는 권한: 저장소 내용(Contents)).');
+  await expect(banner).toContainText('토큰에 빠진 권한을 더한 뒤 설정 → Runner · 실행 환경의 「GitHub 연결」 카드에서 「연결 확인」을 누르세요.');
+  await expect(banner).not.toContainText('1분 안에');
+  await expect(banner.getByRole('link', { name: 'Runner 준비 점검 보기' })).toHaveAttribute('href', '/settings/runner');
+  await expect(step(page, 'check').getByTestId('boot-step-wait')).toContainText('시작 대기 GitHub 권한 누락');
+  await shot(page, '5-github-scope');
+});
+
+// PR #45 리뷰 P2-2: 임대가 끝난 job은 서버가 보고를 받지 않으므로 스피너를 보이지 않는다.
+test('임대 만료: 진행 중이던 단계는 스피너 없이 「멈춤 — 응답 없음 · 확인 중」', async ({ page }) => {
+  await open(page, bootProject({
+    steps: steps('draft'),
+    progress: { state: 'waiting', at: T0, step: { key: 'draft', startedAt: ago(900) }, runnerJob: { state: 'started', since: ago(900) },
+      wait: wait({ reason: 'lease_expired', leaseUntil: ago(70) }) },
+  }));
+  const banner = page.getByTestId('boot-wait');
+  await expect(banner).toHaveAttribute('data-reason', 'lease_expired');
+  await expect(banner).toContainText('Runner가 작업 기한(2026-11-05 19:58) 안에 응답하지 않아, 이 단계가 아직 진행 중인지 서버가 확인하고 있습니다.');
+  await expect(banner).toContainText('기다린 시간 1분 10초');
+  await expect(page.getByTestId('boot-live')).toHaveCount(0);
+  await expect(page.locator('.bspin')).toHaveCount(0);
+  await expect(step(page, 'draft').getByTestId('boot-step-wait')).toContainText('멈춤 Runner 응답 없음 · 확인 중');
+  await shot(page, '6-lease-expired');
 });

@@ -127,9 +127,19 @@ export function externalWriteAllowed(authority: {state:string;host_id:string;gen
   return Boolean(authority && authority.state==='granted' && authority.host_id===host && generation===authority.generation);
 }
 
+/**
+ * GitHub 쓰기를 막는 원인. 배정(claim)과 초기 분석 진행 표시(project/progress.ts)가 같은 판정을 쓴다.
+ * 왜 원인까지: 화면이 「연결 실패 · 권한 누락 · 토큰 만료」마다 다른 할 일을 안내한다(PR #45 리뷰 P2-1).
+ */
+export type GithubProblem = 'failed' | 'missing_scope' | 'expired';
+export function githubProblem(github: Awaited<ReturnType<RunnerRepository['githubSettings']>>, now: Date): GithubProblem | null {
+  if (!github || github.status !== 'ok' || !github.scopes) return 'failed';
+  if (Object.values(github.scopes).includes('missing')) return 'missing_scope';
+  if (github.expires_at && new Date(github.expires_at) <= now) return 'expired';
+  return null;
+}
 export function githubWriteBlocked(github: Awaited<ReturnType<RunnerRepository['githubSettings']>>, now: Date): boolean {
-  return !github || github.status !== 'ok' || !github.scopes || Object.values(github.scopes).includes('missing') ||
-    Boolean(github.expires_at && new Date(github.expires_at) <= now);
+  return githubProblem(github, now) !== null;
 }
 
 /**

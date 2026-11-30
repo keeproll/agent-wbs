@@ -53,10 +53,12 @@ export function waitCopy(wait: BootWait): { what: string; next: string; short: s
         short: '다른 작업 처리 중',
       };
     case 'github':
+      return githubCopy(wait.github);
+    case 'lease_expired':
       return {
-        what: 'GitHub 쓰기 권한이 확인되지 않아 Runner가 분석을 시작하지 않습니다.',
-        next: '설정에서 GitHub 연결 상태를 확인하고 「연결 확인」을 누르세요.',
-        short: 'GitHub 권한 확인 필요',
+        what: `Runner가 작업 기한${wait.leaseUntil ? `(${formatDateTime(wait.leaseUntil)})` : ''} 안에 응답하지 않아, 이 단계가 아직 진행 중인지 서버가 확인하고 있습니다.`,
+        next: 'Runner가 다시 응답하면 이어서 진행합니다. 응답이 없으면 보통 1분 안에 「중단」으로 정리되고, 그때 「다시 시도」할 수 있습니다. Runner PC가 켜져 있는지 확인하세요.',
+        short: 'Runner 응답 없음 · 확인 중',
       };
     case 'cleanup':
       return {
@@ -79,6 +81,42 @@ export function waitCopy(wait: BootWait): { what: string; next: string; short: s
   }
 }
 
+/** GitHub 권한 이름(설정 화면 「GitHub 연결」 카드의 권한 표와 같은 이름) */
+const SCOPE_LABEL: Record<string, string> = {
+  contents: '저장소 내용(Contents)', pulls: 'Pull requests', statuses: '커밋 상태(Commit statuses)', metadata: '메타데이터(Metadata)',
+};
+
+/** GitHub 때문에 시작하지 못할 때: 원인마다 할 일이 다르다(배정 판정 githubProblem과 같은 구분, PR #45 리뷰 P2-1). */
+function githubCopy(github: BootWait['github']): { what: string; next: string; short: string } {
+  const check = '설정 → Runner · 실행 환경의 「GitHub 연결」 카드에서 「연결 확인」을 누르세요. 확인되면 Runner가 자동으로 이어서 진행합니다.';
+  switch (github?.problem) {
+    case 'missing_scope':
+      return {
+        what: `GitHub 토큰에 필요한 권한이 없어 Runner가 분석을 시작하지 않습니다 (없는 권한: ${github.missing.map((key) => SCOPE_LABEL[key] ?? key).join(' · ')}).`,
+        next: `토큰에 빠진 권한을 더한 뒤 ${check}`,
+        short: 'GitHub 권한 누락',
+      };
+    case 'expired':
+      return {
+        what: 'GitHub 토큰이 만료되어 Runner가 분석을 시작하지 않습니다.',
+        next: `새 토큰을 발급해 등록한 뒤 ${check}`,
+        short: 'GitHub 토큰 만료',
+      };
+    case 'authority':
+      return {
+        what: 'GitHub 쓰기 허가가 아직 이 Runner PC로 정리되지 않아 분석을 시작하지 않습니다.',
+        next: 'Runner가 연결되어 이전 작업 정리를 마치면 자동으로 시작합니다. 오래 계속되면 설정 → Runner · 실행 환경의 Runner 연결 · 준비 상태를 확인하세요.',
+        short: 'GitHub 쓰기 허가 대기',
+      };
+    default:
+      return {
+        what: 'GitHub 연결 확인에 실패해 Runner가 분석을 시작하지 않습니다.',
+        next: `Runner PC의 GitHub 로그인(또는 토큰)을 확인한 뒤 ${check}`,
+        short: 'GitHub 연결 실패',
+      };
+  }
+}
+
 /** 실행 중 단계 카드 문장: 「Runner가 Codex를 실행 중입니다(이번 분석의 3번째 유료 호출)」 */
 export function runningLine(progress: BootProgress): string {
   const call = progress.calls.current;
@@ -89,9 +127,10 @@ export function runningLine(progress: BootProgress): string {
 /** 실패 문장. 종류를 모르면 기존 공통 문구와 같은 뜻이다. */
 export const failureCopy = (progress: BootProgress) => RUN_FAILURE_COPY[progress.failure?.kind ?? 'unknown'];
 
-/** 경과 시간 기준 시각: 진행 중 단계의 시작 시각, Runner 끊김이면 마지막 생존 보고, 그 밖에는 Runner job이 지금 상태가 된 시각 */
+/** 경과 시간 기준 시각: 진행 중 단계의 시작 시각, Runner 끊김이면 마지막 생존 보고, 임대 만료면 끝난 기한, 그 밖에는 Runner job이 지금 상태가 된 시각 */
 export function sinceOf(progress: BootProgress): string | null {
   if (progress.state === 'running' && progress.step?.startedAt) return progress.step.startedAt;
   if (progress.wait?.reason === 'runner_offline' && progress.wait.lastHeartbeatAt) return progress.wait.lastHeartbeatAt;
+  if (progress.wait?.reason === 'lease_expired' && progress.wait.leaseUntil) return progress.wait.leaseUntil;
   return progress.runnerJob?.since ?? null;
 }
