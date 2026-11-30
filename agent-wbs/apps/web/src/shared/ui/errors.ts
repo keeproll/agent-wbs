@@ -71,7 +71,8 @@ export const ERROR_COPY: Readonly<Record<CopyKey, ErrorCopy>> = {
   SCHEDULE_CYCLE: { title: '일정 순환', what: '선행 연결에 순환이 있어 일정을 계산할 수 없습니다.', todo: 'WBS에서 순환 연결을 찾아 빼세요.' },
   INVALID_TRANSITION: { title: '지금 상태에서는 할 수 없음', what: '지금 상태에서는 이 작업을 할 수 없습니다.', todo: RELOAD },
   // 「기록 없음」만이 아니라 「판단 결과가 불충족」도 같은 코드다. 기록이 없다고 단정하지 않는다(2026-11-30 운영 초안 r1).
-  SPLIT_JUDGEMENT_REQUIRED: { title: '분할 판단 필요', what: '분할 기준(규칙 5·7·9) 판단이 「기준을 지킨다」로 끝나지 않은 항목이 있어 반영할 수 없습니다.', todo: 'Planning에게 판단을 다시 받은 뒤 다시 하세요.' },
+  // 초기 WBS·착수 승인(규칙 5·7·9)과 분할 제안(D-34: AC 의미·계층 순서·시험 포함)이 같은 코드라 규칙 번호를 고정하지 않는다(Codex 교차 리뷰 P2-3).
+  SPLIT_JUDGEMENT_REQUIRED: { title: '분할 판단 필요', what: '분할 기준 판단이 「기준을 지킨다」로 끝나지 않은 항목이 있어 반영할 수 없습니다.', todo: 'Planning에게 판단을 다시 받은 뒤 다시 하세요.' },
   ACTIVE_TASK_BLOCKED: { title: '진행 중 Task가 막힘', what: '이 변경을 반영하면 진행 중인 Task가 새로 막힙니다.', todo: '변경 내용을 고친 뒤 다시 하세요.' },
   ORDER_NOT_PRESERVED: { title: '실행 순서 보장 안 됨', what: '이 변경을 반영하면 실행 순서를 지킬 수 없습니다.', todo: '변경 내용을 고친 뒤 다시 하세요.' },
   GATE_NOT_PASSED: { title: '완료 조건 미통과', what: 'Completion Gate 조건을 모두 통과하지 않아 완료 처리할 수 없습니다.', todo: '검증 탭에서 통과하지 못한 조건을 확인하세요.' },

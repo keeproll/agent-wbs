@@ -49,10 +49,27 @@ describe('초기 WBS 승인 분할 판단 보류', () => {
     expect(draftHoldItems(null, draft)).toBeNull();
   });
 
+  it('Codex 교차 리뷰 P2-2: 근거 속 규칙 키·판단 결과·내부 코드는 화면용 한글로 바꾼다(경로 속 글자는 그대로)', () => {
+    expect(basisSummary('Claude: revert 기준은 not_met입니다.\nCodex: 공통 코드와 사용처를 함께 바꿉니다.')).toBe('「혼자 되돌릴 수 있음」 기준은 불충족입니다.');
+    expect(basisSummary('Claude: contract·refactor 모두 met, JUDGEMENT_NOT_MET 아님.')).toBe('「공유 계약 변경은 따로」·「정리와 기능 변경은 따로」 모두 충족, 내부 코드 아님.');
+    expect(basisSummary('Claude: tests/contract 파일과 contracts/ 폴더는 그대로입니다.')).toBe('tests/contract 파일과 contracts/ 폴더는 그대로입니다.');
+    const result = draftHoldItems({ items: [{ ref: 'T1', rule: 'contract', code: 'JUDGEMENT_NOT_MET' }] },
+      { tasks: [{ ref: 'T1', title: '작업', judgedRules: { schemaVersion: 1, items: [item('contract', 'not_met', 'Claude: contract 기준은 not_met입니다.')] } }] } as never);
+    for (const line of result?.lines ?? []) expect(line).not.toMatch(CODE);
+    expect(result?.lines[0]).toContain('근거: 「공유 계약 변경은 따로」 기준은 불충족입니다.');
+  });
+
   it('근거 요약은 첫 Agent의 첫 문장만, 길면 줄인다', () => {
     expect(basisSummary('Claude: 첫 문장입니다. 둘째 문장.\nCodex: 다른 근거.')).toBe('첫 문장입니다.');
     expect(basisSummary('Codex: 마침표 없는 근거')).toBe('마침표 없는 근거');
     expect(basisSummary('가'.repeat(200))).toHaveLength(140);
+  });
+
+  it('Codex 교차 리뷰 P2-3: 공통 문구는 규칙 번호를 고정하지 않는다(분할 제안의 D-34 판단도 같은 코드)', () => {
+    const cp = new ApiError('rejected', 409, 'SPLIT_JUDGEMENT_REQUIRED', { error: { code: 'SPLIT_JUDGEMENT_REQUIRED', message: 'm', action: '', fix: '', errors: [],
+      details: { holdReasons: [{ code: 'JUDGEMENT_MISSING', rule: 'ac_meaning' }] }, requestId: 'r' } } as unknown as ErrorBody);
+    expect(causeMessage(cp, false)).not.toMatch(/규칙 \d/);
+    expect(causeMessage(cp, false)).not.toMatch(CODE);
   });
 
   it('오류 막대 본문은 「기록이 없어」로 단정하지 않고 불충족·기록 없음 개수를 나눠 보인다', () => {

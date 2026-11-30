@@ -35,6 +35,10 @@ describe('ten rules at their boundaries', () => {
     ['one', { title: '(src/a.ts) 수정 + 시험' }, '의심'],
     ['one', { title: 'src/greet.js 수정' }, '통과'], ['one', { title: 'src/greet.js에 greetEn 추가' }, '통과'],
     ['one', { title: '입력/출력 정리' }, '의심'],
+    // Codex 교차 리뷰 P2-1: /가 여럿이어도, 괄호 안이어도 경로가 아닌 목적 나열은 계속 의심이다.
+    ['one', { title: 'API/UI/DB 구현' }, '의심'], ['one', { title: '(로그인 및 회원가입) 화면 구현' }, '의심'],
+    ['one', { title: '[입력/출력] 화면 구현' }, '의심'], ['one', { title: 'A/B 화면' }, '의심'],
+    ['one', { title: '(src/a.ts, 로그인/로그아웃) 정리' }, '의심'],
     ['domain', design('API', 'FE'), '의심'], ['domain', { workType: 'Configuration', ...design('API', 'FE') }, '의심'],
     ...WORK_TYPES.map(workType => ['domain', { workType, ...design('DB', 'FE') }, '의심']),
     ['domain', { workType: 'Design', ...design('FE') }, '통과'], ['domain', design('FE'), '통과'],

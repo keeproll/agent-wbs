@@ -15,10 +15,25 @@ type Draft = NonNullable<BootProject['bootstrap']['draft']>;
 const RULE_NO = new Map<string, { no: number; label: string }>(SPLIT_RULES.map((rule, i) => [rule.key, { no: i + 1, label: rule.label }]));
 const JUDGED = new Set(['revert', 'contract', 'refactor']);
 
+/**
+ * 근거는 Agent의 자유 글이라 규칙 키·판단 결과·내부 코드가 섞일 수 있다(Codex 교차 리뷰 P2-2: 「revert 기준은 not_met입니다」).
+ * 화면에 코드값을 쓰지 않도록 알려진 값은 화면 이름으로, 대문자 내부 코드는 「내부 코드」로 바꾼다.
+ * 경로·파일 이름 속 글자(tests/contract, contracts/)는 코드값이 아니므로 앞뒤가 `/`·`.`·`-`·영숫자이면 바꾸지 않는다.
+ */
+const SCREEN_WORD: readonly [string, string][] = [
+  ...SPLIT_RULES.filter((rule) => JUDGED.has(rule.key)).map((rule): [string, string] => [rule.key, `「${rule.label}」`]),
+  ['not_met', '불충족'], ['met', '충족'],
+];
+const plainWord = (word: string) => new RegExp(`(?<![\\w/.-])${word}(?![\\w/.-])`, 'g');
+function screenText(text: string): string {
+  const named = SCREEN_WORD.reduce((acc, [word, label]) => acc.replace(plainWord(word), label), text);
+  return named.replace(/(?<![\w/.-])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w/.-])/g, '내부 코드');
+}
+
 /** 판단 근거의 첫 문장. 두 Agent 근거가 「Claude: …\nCodex: …」로 이어 붙어 있어 첫 Agent의 첫 문장만 보인다. */
 export function basisSummary(basis: string): string {
   const first = basis.split('\n').map((line) => line.replace(/^\s*(?:Claude|Codex)\s*:\s*/, '').trim()).find(Boolean) ?? '';
-  const sentence = /^.*?[.!?](?=\s|$)/.exec(first)?.[0] ?? first;
+  const sentence = screenText(/^.*?[.!?](?=\s|$)/.exec(first)?.[0] ?? first);
   return sentence.length > 140 ? `${sentence.slice(0, 139)}…` : sentence;
 }
 

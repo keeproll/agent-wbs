@@ -68,15 +68,17 @@ const unscoped = (finding: Finding, missing: boolean): Finding => {
 // Rule 1 (G§5.2-1): 「및 · 그리고 · / · +」 in a title lists two purposes.
 const PURPOSE_LIST = /( 및 |그리고| \+ |\/)/;
 /**
- * A bracketed note and a file path are not a list of purposes, so their `/` is ignored:
- * "greetEn 추가 (src/greet.js)" passes, "API/UI 구현" stays suspect.
- * A path is one whitespace-free token (not a bare ` / `) whose `/` comes with a leading `/`·`./`·`../`, a trailing `/`,
- * two or more `/`, or a file extension in its last part (a Korean particle may follow: "src/greet.js에").
+ * Only a file path's `/` is ignored, so "greetEn 추가 (src/greet.js)" passes. Everything else stays checked:
+ * "API/UI/DB 구현", "(로그인 및 회원가입) 화면", "[입력/출력] 화면" are still suspect (Codex review P2-1).
+ * A path is one whitespace-free token (brackets and trailing `,;:` around it aside, not a bare ` / `) whose `/` comes with
+ * a leading `/`·`./`·`../`, a trailing `/`, or a file extension in its last part (a Korean particle may follow: "src/greet.js에").
+ * The number of `/` alone does not make a path. An unclear title stays suspect.
  */
 function withoutPaths(title: string): string {
   const isPath = (token: string) => token.includes('/') && /[^./]/.test(token) &&
-    (/^\.{0,2}\//.test(token) || token.endsWith('/') || token.split('/').length > 2 || /\/[^/]*\.[A-Za-z][A-Za-z0-9]*(?![A-Za-z0-9])/.test(token));
-  return title.replace(/\([^()]*\)|\[[^[\]]*\]/g, ' ').split(/(\s+)/).map(token => (isPath(token) ? '' : token)).join('');
+    (/^\.{0,2}\//.test(token) || token.endsWith('/') || /\/[^/]*\.[A-Za-z][A-Za-z0-9]*(?![A-Za-z0-9])/.test(token));
+  const core = (token: string) => token.replace(/^[([]+/, '').replace(/[)\],;:]+$/, '');
+  return title.split(/(\s+)/).map(token => (isPath(core(token)) ? '' : token)).join('');
 }
 
 function autoFindings(
