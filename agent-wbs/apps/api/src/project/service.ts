@@ -28,7 +28,7 @@ const STEP_LABEL: Record<string, string> = {
 };
 const STATUS_LABEL: Record<StepStatus, string> = { wait: '대기', run: '시작', done: '완료', fail: '실패' };
 
-async function splitSettings(db: Db) {
+export async function splitSettings(db: Db) {
   const split = (await db.query<{ split: Record<string, unknown> }>('select split from app_settings where singleton')).rows[0]?.split;
   if (!split) throw new Error('분할 기준 설정이 필요합니다.');
   return splitSettingsToDomain(split);

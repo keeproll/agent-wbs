@@ -1,0 +1,65 @@
+/**
+ * 초기 WBS 승인 분할 판단 보류 문구(features/project/draftHolds.ts). 2026-11-30 운영 초안 r1 재현:
+ * 기록이 있는데 결과가 불충족이면 「기록이 없어」가 아니라 Task·규칙·근거·다음 할 일을 보인다. 코드값은 쓰지 않는다.
+ */
+import { describe, expect, it } from 'vitest';
+import { ApiError } from '../src/shared/api/client.ts';
+import type { ErrorBody } from '../src/shared/api/contract.ts';
+import { basisSummary, draftHoldItems } from '../src/features/project/draftHolds.ts';
+import { causeMessage } from '../src/shared/ui/errors.ts';
+
+const CODE = /[A-Z]{3,}_[A-Z_]+|\b(?:revert|contract|refactor)\b/;
+const T1_REVERT = "Claude: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다. T1은 src/greet.js에 greetEn을 새로 더하는 작업(guide.md 12행)입니다.\nCodex: 기존 변경을 취소하는 단계가 없습니다.";
+const item = (rule: string, result: string, basis: string) => ({ rule, result, basis, agreedBy: ['Claude', 'Codex'], judgedAt: '2026-11-30T06:34:27.074Z', sourceRef: 'sha256:x', subjectHash: 'x' });
+const draft = {
+  tasks: [
+    { ref: 'T1', title: 'greetEn(name) 영어 인사 함수 추가 (src/greet.js)', judgedRules: { schemaVersion: 1, items: [item('revert', 'not_met', T1_REVERT), item('contract', 'not_met', 'Codex: 계약 변경 없음.')] } },
+    { ref: 'T2', title: 'greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)', judgedRules: { schemaVersion: 1, items: [] } },
+  ],
+} as never;
+const held = (items: object[]) => new ApiError('rejected', 409, 'SPLIT_JUDGEMENT_REQUIRED',
+  { error: { code: 'SPLIT_JUDGEMENT_REQUIRED', message: '서버 자유 글', action: '', fix: '서버 fix', errors: [], details: { items }, requestId: 'r' } } as unknown as ErrorBody);
+
+describe('초기 WBS 승인 분할 판단 보류', () => {
+  it('불충족이면 어떤 Task의 어떤 규칙이 왜 불충족인지와 재분석 안내를 보인다', () => {
+    const result = draftHoldItems({ items: [
+      { ref: 'T1', rule: 'revert', code: 'JUDGEMENT_NOT_MET', reason: '서버 자유 글' },
+      { ref: 'T1', rule: 'contract', code: 'JUDGEMENT_NOT_MET' },
+    ] }, draft);
+    expect(result?.lines).toEqual([
+      "「greetEn(name) 영어 인사 함수 추가 (src/greet.js)」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다.",
+      '「greetEn(name) 영어 인사 함수 추가 (src/greet.js)」 · 규칙 7 「공유 계약 변경은 따로」 — Planning 판단: 이 기준을 지키지 않음. 근거: 계약 변경 없음.',
+    ]);
+    expect(result?.label).toBe('승인을 막은 판단');
+    expect(result?.next).toContain('재분석 지시');
+    expect(result?.next).toContain('분할 제안은 승인된 Task에만');
+    for (const text of [...(result?.lines ?? []), result?.next ?? '']) expect(text).not.toMatch(CODE);
+  });
+
+  it('기록 없음은 기록이 없거나 내용이 바뀌었다고 보이고 재분석으로 다시 판단받게 한다', () => {
+    const result = draftHoldItems({ items: [{ ref: 'T2', rule: 'refactor', code: 'JUDGEMENT_MISSING' }] }, draft);
+    expect(result).toEqual({ label: '판단 기록이 없는 항목', next: '「재분석 요청」으로 Planning에게 분할 기준 판단을 다시 받으세요.',
+      lines: ['「greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)」 · 규칙 9 「정리와 기능 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.'] });
+  });
+
+  it('모양이 맞지 않는 항목은 서버 글을 쓰지 않고 개수만 보인다', () => {
+    const result = draftHoldItems({ items: [{ ref: 'T9', rule: 'revert', code: 'JUDGEMENT_NOT_MET' }, { ref: 'T1', rule: '__proto__', code: 'X' }, 'TEXT'] }, draft);
+    expect(result?.lines).toEqual(['그 밖에 판단이 끝나지 않은 항목 3개']);
+    expect(draftHoldItems({ items: [] }, draft)).toBeNull();
+    expect(draftHoldItems(null, draft)).toBeNull();
+  });
+
+  it('근거 요약은 첫 Agent의 첫 문장만, 길면 줄인다', () => {
+    expect(basisSummary('Claude: 첫 문장입니다. 둘째 문장.\nCodex: 다른 근거.')).toBe('첫 문장입니다.');
+    expect(basisSummary('Codex: 마침표 없는 근거')).toBe('마침표 없는 근거');
+    expect(basisSummary('가'.repeat(200))).toHaveLength(140);
+  });
+
+  it('오류 막대 본문은 「기록이 없어」로 단정하지 않고 불충족·기록 없음 개수를 나눠 보인다', () => {
+    const message = causeMessage(held([{ code: 'JUDGEMENT_NOT_MET' }, { code: 'JUDGEMENT_NOT_MET' }, { reason: 'JUDGEMENT_MISSING' }]), false);
+    expect(message).not.toContain('기록이 없어');
+    expect(message).toContain('판단 결과가 「기준을 지키지 않음」인 항목 2개 · 판단 기록이 없거나 판단 뒤 내용이 바뀐 항목 1개');
+    expect(message).not.toContain('서버');
+    expect(message).not.toMatch(CODE);
+  });
+});

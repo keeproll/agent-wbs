@@ -26,6 +26,7 @@ import { ResetModal } from './ResetModal.tsx';
 import { LINK } from '../../shared/links.ts';
 import { staleTargetError } from '../../shared/api/client.ts';
 import { RESULT_COPY } from '../../shared/ui/errors.ts';
+import { draftHoldItems } from './draftHolds.ts';
 import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 
 type Pick = 'approve' | 'reject';
@@ -285,6 +286,8 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
   const approve = useSave<ResponseOf<'approveBootstrap'>, { revision: number }>({
     target: '초기 WBS 승인',
     failTitle: '승인하지 못했습니다',
+    // 분할 판단 보류는 「기록 없음」과 「불충족」을 나눠 Task·규칙·근거·다음 할 일로 보인다(draftHolds.ts).
+    failureItems: (error) => (error.code === 'SPLIT_JUDGEMENT_REQUIRED' ? draftHoldItems(error.body?.error.details, draft) : null),
     mine: `초안 r${String(b.revision ?? 0)} 승인`,
     request: () => ({ revision: b.revision ?? 0 }),
     run: ({ payload, idempotencyKey }) => client.call('approveBootstrap', { body: payload, idempotencyKey }),

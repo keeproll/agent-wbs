@@ -65,6 +65,20 @@ const unscoped = (finding: Finding, missing: boolean): Finding => {
   return ['주의', finding[0] === '주의' ? `${finding[1]} · ${SCOPE_MISSING}` : SCOPE_MISSING];
 };
 
+// Rule 1 (G§5.2-1): 「및 · 그리고 · / · +」 in a title lists two purposes.
+const PURPOSE_LIST = /( 및 |그리고| \+ |\/)/;
+/**
+ * A bracketed note and a file path are not a list of purposes, so their `/` is ignored:
+ * "greetEn 추가 (src/greet.js)" passes, "API/UI 구현" stays suspect.
+ * A path is one whitespace-free token (not a bare ` / `) whose `/` comes with a leading `/`·`./`·`../`, a trailing `/`,
+ * two or more `/`, or a file extension in its last part (a Korean particle may follow: "src/greet.js에").
+ */
+function withoutPaths(title: string): string {
+  const isPath = (token: string) => token.includes('/') && /[^./]/.test(token) &&
+    (/^\.{0,2}\//.test(token) || token.endsWith('/') || token.split('/').length > 2 || /\/[^/]*\.[A-Za-z][A-Za-z0-9]*(?![A-Za-z0-9])/.test(token));
+  return title.replace(/\([^()]*\)|\[[^[\]]*\]/g, ' ').split(/(\s+)/).map(token => (isPath(token) ? '' : token)).join('');
+}
+
 function autoFindings(
   task: ProposalTask, preds: readonly Pick<ProposalTask, 'workType'>[], settings: SplitSettings, original: SplitOriginal | null,
 ): Partial<Record<SplitRule, Finding>> {
@@ -97,7 +111,7 @@ function autoFindings(
   }
 
   return {
-    one: /( 및 |그리고| \+ |\/)/.test(task.title)
+    one: PURPOSE_LIST.test(withoutPaths(task.title))
       ? ['의심', '제목에 둘 이상의 목적 표현 (「및 · 그리고 · / · +」)'] : ['통과', `「${task.title}」`],
     // G§5.2-1 has no work-type exemption; the prototype's Implementation/Configuration limit is not followed.
     domain: unscoped(layers.length > 1

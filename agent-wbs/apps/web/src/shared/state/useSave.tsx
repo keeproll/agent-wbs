@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api/client.ts';
 import { ConflictModal } from '../ui/ConflictModal.tsx';
+import type { ErrorBarState } from '../ui/ErrorBar.tsx';
 import { canRetry } from '../ui/errors.ts';
 import { useErrorBar, useNotice, useStableCallback } from '../ui/feedback.tsx';
 
@@ -48,6 +49,8 @@ export interface SaveOptions<T, P = undefined> {
   successNotice?: string;
   /** 오류 막대 제목 앞부분. 기본 「저장하지 못했습니다」 */
   failTitle?: string;
+  /** 실패 오류에서 이 화면이 아는 항목 목록·다음 할 일을 만든다(오류 막대 items). 없으면 null. */
+  failureItems?: (error: ApiError) => ErrorBarState['items'] | null;
   /** 충돌 창의 「내 변경」 설명 */
   mine?: string;
   /**
@@ -117,6 +120,7 @@ export function useSave<T, P = undefined>(options: SaveOptions<T, P>): SaveHandl
       target: options.target,
       ...(options.failTitle ? { failTitle: options.failTitle } : {}),
       ...(extra ? { extra } : {}),
+      ...(() => { const items = latest.current.failureItems?.(error); return items ? { items } : {}; })(),
       ...(retryable ? { retry: () => { void retryRef.current?.(key, payload); } } : {}),
       // 「닫기」는 안내만 닫는다. 서버가 이미 처리했을 수 있으므로 결과 모르는 요청(키)은 지우지 않는다(재리뷰 c16d765 #2).
     });

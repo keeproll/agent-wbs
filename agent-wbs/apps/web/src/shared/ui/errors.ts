@@ -70,7 +70,8 @@ export const ERROR_COPY: Readonly<Record<CopyKey, ErrorCopy>> = {
   ATTEMPT_CLOSED: { title: '이미 끝난 실행', what: '이 실행 시도는 이미 끝났습니다.', todo: RELOAD },
   SCHEDULE_CYCLE: { title: '일정 순환', what: '선행 연결에 순환이 있어 일정을 계산할 수 없습니다.', todo: 'WBS에서 순환 연결을 찾아 빼세요.' },
   INVALID_TRANSITION: { title: '지금 상태에서는 할 수 없음', what: '지금 상태에서는 이 작업을 할 수 없습니다.', todo: RELOAD },
-  SPLIT_JUDGEMENT_REQUIRED: { title: '분할 판단 필요', what: '분할 규칙 판단 기록이 없어 반영할 수 없습니다.', todo: '판단을 기록한 뒤 다시 하세요.' },
+  // 「기록 없음」만이 아니라 「판단 결과가 불충족」도 같은 코드다. 기록이 없다고 단정하지 않는다(2026-11-30 운영 초안 r1).
+  SPLIT_JUDGEMENT_REQUIRED: { title: '분할 판단 필요', what: '분할 기준(규칙 5·7·9) 판단이 「기준을 지킨다」로 끝나지 않은 항목이 있어 반영할 수 없습니다.', todo: 'Planning에게 판단을 다시 받은 뒤 다시 하세요.' },
   ACTIVE_TASK_BLOCKED: { title: '진행 중 Task가 막힘', what: '이 변경을 반영하면 진행 중인 Task가 새로 막힙니다.', todo: '변경 내용을 고친 뒤 다시 하세요.' },
   ORDER_NOT_PRESERVED: { title: '실행 순서 보장 안 됨', what: '이 변경을 반영하면 실행 순서를 지킬 수 없습니다.', todo: '변경 내용을 고친 뒤 다시 하세요.' },
   GATE_NOT_PASSED: { title: '완료 조건 미통과', what: 'Completion Gate 조건을 모두 통과하지 않아 완료 처리할 수 없습니다.', todo: '검증 탭에서 통과하지 못한 조건을 확인하세요.' },
@@ -241,10 +242,29 @@ export function fieldLabel(path: unknown): string {
 function keysOf(value: unknown, shape: RegExp): string[] {
   return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string' && shape.test(x)) : [];
 }
+/**
+ * 분할 판단 보류 항목 수를 「불충족」과 「기록 없음」으로 나눈다. 항목의 판단 코드는 초기 WBS 승인은 code, 착수 승인은 reason에 있다.
+ * 코드값은 화면에 쓰지 않는다.
+ */
+export function splitHoldCounts(items: unknown): string {
+  if (!Array.isArray(items) || !items.length) return '';
+  const codeOf = (item: unknown) => {
+    const x = item as { code?: unknown; reason?: unknown } | null;
+    return x?.code ?? x?.reason;
+  };
+  const notMet = items.filter((item) => codeOf(item) === 'JUDGEMENT_NOT_MET').length;
+  const missing = items.filter((item) => codeOf(item) === 'JUDGEMENT_MISSING').length;
+  const other = items.length - notMet - missing;
+  return [
+    notMet ? `판단 결과가 「기준을 지키지 않음」인 항목 ${String(notMet)}개` : '',
+    missing ? `판단 기록이 없거나 판단 뒤 내용이 바뀐 항목 ${String(missing)}개` : '',
+    other ? `판단이 필요한 항목 ${String(other)}개` : '',
+  ].filter(Boolean).join(' · ');
+}
 /** 코드별로 구조화된 details를 문구로 바꾸는 표. 없는 코드는 이유를 덧붙이지 않는다. */
 const REASON_FROM_DETAILS: Partial<Record<string, (details: Record<string, unknown>) => string>> = {
   DECISIONS_PENDING: (d) => { const keys = keysOf(d.pending, /^TD-\d{1,6}$/); return keys.length ? `정하지 않은 결정이 있습니다: ${keys.join(', ')}` : ''; },
-  SPLIT_JUDGEMENT_REQUIRED: (d) => (Array.isArray(d.items) && d.items.length ? `판단이 필요한 항목 ${String(d.items.length)}개` : ''),
+  SPLIT_JUDGEMENT_REQUIRED: (d) => splitHoldCounts(d.items),
   DEPENDENCY_CYCLE: (d) => { const keys = keysOf(d.path, /^TASK-\d{1,6}$/); return keys.length ? `순환 경로: ${keys.join(' → ')}` : ''; },
 };
 /**

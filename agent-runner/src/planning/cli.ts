@@ -4,7 +4,8 @@ import type { Agent } from '../api/generated/client.ts';
 import { createParser } from '../cli/adapters.ts';
 import { JsonlDecoder } from '../cli/stream.ts';
 import type { CommandResult } from '../readiness/command.ts';
-import type { PlanningAgent, PlanningAgents } from './agents.ts';
+import type { PlanningAgent, PlanningAgents, RulesRequest } from './agents.ts';
+import { RULE_RESULT_MEANING, ruleGuide } from './rule-guide.ts';
 
 interface Schema { type?: string; properties?: Record<string, Schema>; required?: string[]; items?: Schema; anyOf?: Schema[]; [key: string]: unknown }
 const reports = PLANNING_REPORT_SCHEMAS as unknown as Record<string, Schema>;
@@ -20,6 +21,8 @@ const list = (items: Schema): Schema => ({ type: 'array', items });
 const object = (properties: Record<string, Schema>): Schema => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const enumOf = (...values: string[]): Schema => ({ type: 'string', enum: values });
 const verdict = { rule: text, result: enumOf('met', 'not_met'), basis: text };
+// 분할 규칙 5·7·9 판단: met의 뜻을 계약에도 적는다(rule-guide.ts).
+const ruleVerdict = { ...verdict, result: { ...enumOf('met', 'not_met'), description: RULE_RESULT_MEANING } };
 const draft = withoutJudgements(pick(reports.submitDraft as Schema, ['phases', 'wps', 'tasks', 'deps'])) as Schema;
 const draftTask = draft.properties?.tasks?.items;
 if (!draftTask?.properties) throw new Error('Planning 초안 계약이 없습니다.');
@@ -39,7 +42,7 @@ export const PLANNING_OUTPUTS: Record<Exclude<keyof PlanningAgent, 'name'>, Sche
   proposeSplit: withoutJudgements(pick(reports.submitPlanningProposal as Schema, ['title', 'reason', 'ops'])) as Schema,
   planTask: pick(reports.submitTaskPlan as Schema, ['grades', 'subagents', 'conflictGroup']),
   estimate: list(estimateItem),
-  judgeRules: list(object({ target: text, ...verdict })),
+  judgeRules: list(object({ target: text, ...ruleVerdict })),
   judgeSplit: list(object(verdict)),
 };
 
@@ -95,8 +98,10 @@ export function planningAgents(run: (agent: Agent, prompt: string, resume?: stri
   const validators = Object.fromEntries(Object.entries(PLANNING_OUTPUTS).map(([method, schema]) => [method, ajv.compile({ ...schema, components })]));
   const make = (name: Agent): PlanningAgent => {
     const agent: Record<string, unknown> = { name };
-    for (const [method, schema] of Object.entries(PLANNING_OUTPUTS)) agent[method] = async (request: unknown) => {
-      const prompt = `Planning 질문: ${method}\n입력 자료만 읽고 분석하세요. 파일 수정·명령 설치·외부 쓰기·하위 Agent 호출은 금지합니다. 판단 근거를 지어내지 마세요. decisionGuide가 있으면 그대로 따르세요.\n마지막 메시지는 아래 JSON Schema를 만족하는 JSON 하나만 내세요. agreedBy·judgedRules는 Runner가 계산합니다.\n출력 계약: ${JSON.stringify({ ...schema, components })}\n요청: ${JSON.stringify(request)}`;
+    for (const [method, schema] of Object.entries(PLANNING_OUTPUTS)) agent[method] = async (input: unknown) => {
+      // 분할 규칙 판단은 규칙 키만으로는 질문 방향이 뒤집힐 수 있어 가이드 정의를 요청 본문에 붙인다(rule-guide.ts).
+      const request = method === 'judgeRules' ? { ...(input as RulesRequest), ruleGuide: ruleGuide((input as RulesRequest).rules) } : input;
+      const prompt = `Planning 질문: ${method}\n입력 자료만 읽고 분석하세요. 파일 수정·명령 설치·외부 쓰기·하위 Agent 호출은 금지합니다. 판단 근거를 지어내지 마세요. decisionGuide가 있으면 그대로 따르세요. ruleGuide가 있으면 그 정의대로 판단하세요.\n마지막 메시지는 아래 JSON Schema를 만족하는 JSON 하나만 내세요. agreedBy·judgedRules는 Runner가 계산합니다.\n출력 계약: ${JSON.stringify({ ...schema, components })}\n요청: ${JSON.stringify(request)}`;
       let next = prompt, resume: string | undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         // 실행·임대·예산 오류는 형식 오류가 아니므로 다시 호출하지 않는다.
