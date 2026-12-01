@@ -259,6 +259,7 @@ export type ClaimedJob = {
     baseCommit: Sha;
     inputVersion: number;
     instructions: Record<string, unknown>;
+    pipelineTask?: boolean;
   };
 } | {
   id: Id;
@@ -277,6 +278,8 @@ export type ClaimedJob = {
   payload: {
     pr: number;
     commit: Sha;
+    pipelineTask?: boolean;
+    pipelineSha?: Sha;
   };
 } | {
   id: Id;
@@ -295,6 +298,7 @@ export type ClaimedJob = {
     runId: Id;
     pr: number | null;
     commit: Sha;
+    pipelineTask?: boolean;
   };
 } | {
   id: Id;
@@ -658,6 +662,7 @@ export type Pipeline = {
     gate: string;
     steps: (string)[];
   })[] | null;
+  pending?: (string)[];
 };
 
 export type PlanningProposalOp = {
@@ -2728,6 +2733,7 @@ export interface Operations {
           succRef: string;
           depType: DepType;
         })[];
+        pipeline: "skeleton" | "defined";
       };
       epoch: number;
       idempotencyKey: string;
@@ -5312,7 +5318,8 @@ export const PLANNING_REPORT_SCHEMAS = {
       "phases",
       "wps",
       "tasks",
-      "deps"
+      "deps",
+      "pipeline"
     ],
     "properties": {
       "fence": {
@@ -5922,6 +5929,12 @@ export const PLANNING_REPORT_SCHEMAS = {
           },
           "additionalProperties": false
         }
+      },
+      "pipeline": {
+        "enum": [
+          "skeleton",
+          "defined"
+        ]
       }
     },
     "additionalProperties": false

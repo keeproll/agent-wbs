@@ -1,16 +1,28 @@
 import type { PoolClient } from '@awbs/db';
 import { PlatformError } from '../platform/errors.ts';
 import { deferChange } from '../changes/events.ts';
+import { approvedPipelineSha, isPipelineTask } from '../execution/pipeline-approval.ts';
 
 export interface PipelineDefinition {
   serviceConfig?: { path:string;commit:string;status:'ok'|'missing'|'error';raw:string|null;error:string|null };
   path: '.agentwbs/pipeline.yaml'; commit: string | null; status: 'ok' | 'error' | 'missing'; error: string | null; raw: string | null;
   stages: { stage: 'task' | 'int' | 'night' | 'deploy'; when: string; gate: string; steps: string[] }[] | null;
+  /** 명령이 아직 정해지지 않은 단계(`단계:이름`). 비어 있지 않으면 기본 틀 상태다. */
+  pending?: string[];
 }
 export interface PipelineObservation { baseSha: string; pipelineSha: string | null; definition: PipelineDefinition }
 
-/** CI 보고와 별도로 저장한 main A의 첫 정의를 찾는다. */
-export async function resolveBasePipelineSha(client: PoolClient, baseSha: string, projectId: string): Promise<string | null> {
+/**
+ * CI 보고와 별도로 저장한 main A의 첫 정의를 찾는다.
+ * taskId가 「빌드·검사 정의」 Task면 main 정의 대신 팀장이 승인한 새 정의를 기준으로 쓴다(그 정의로 ①·②를 실행했다).
+ * 승인한 정의로 실행한 ① 기록이 없으면 null이다(근거 없음).
+ */
+export async function resolveBasePipelineSha(client: PoolClient, baseSha: string, projectId: string, taskId?: string): Promise<string | null> {
+  if (taskId && await isPipelineTask(client,taskId)) {
+    const approved = await approvedPipelineSha(client,taskId);
+    return approved && (await client.query('select 1 from ci_runs where project_id=$1 and task=$2 and stage=1 and pipeline_sha=$3 and job is not null and status in (\'run\',\'pass\') limit 1',
+      [projectId,taskId,approved])).rowCount ? approved : null;
+  }
   return (await client.query<{ pipeline_sha: string }>(`select p.pipeline_observations->$1->>'pipelineSha' pipeline_sha from projects p where p.id=$2
     and p.pipeline_observations->$1->'definition'->>'status'='ok' and exists(select 1 from ci_runs c
       where c.project_id=p.id and c.base_sha=$1 and c.job is not null and c.status in ('run','pass')

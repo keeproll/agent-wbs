@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { runPlanningJob } from '../../src/planning/index.ts';
-import { apiError, bodyOf, bootstrapJob, context, fakeApi, NOW, progress, SHA, tempHome, transportError } from './harness.ts';
+import { apiError, bodyOf, bootstrapJob, context, draftContent, fakeApi, NOW, progress, SHA, tempHome, transportError } from './harness.ts';
+import { pipelineTaskProblem } from '../../src/planning/output-contract.ts';
 
 let home: string;
 let cleanup: () => Promise<void>;
@@ -210,5 +211,66 @@ describe('초기 분석(G§4.2 PL-000) 단계 진행', () => {
     expect(progress(second.calls).slice(0, 2)).toEqual(['repo:run', 'repo:done']);
     expect(two.ws.calls.map((c) => c.method)).toEqual(['fixCommit', 'checkoutInput', 'prepareWork']);
     expect(two.ws.calls[2]?.args).toEqual([SHA]);
+  });
+});
+
+describe('검사 정의 기본 틀 — 초안 맨 앞 「빌드·검사 정의」 Task(owner 결정 2026-12-01)', () => {
+  const pipelineDraft = () => {
+    const draft = draftContent();
+    const [first, second] = draft.tasks;
+    if (!first || !second) throw new Error('초안 Task가 없습니다.');
+    return { ...draft, tasks: [{ ...first, title: '빌드·검사 정의', outputs: [{ name: '.agentwbs/pipeline.yaml', kind: '설정', required: true, verify: '새 정의로 Task 검사 통과 · 팀장 승인', delivered: false }] }, second] };
+  };
+
+  test('main 정의가 기본 틀이면 초안 요청에 규칙 글을 넣고, 규칙을 지킨 초안을 상태(skeleton)와 함께 등록한다', async () => {
+    await runPlanningJob(bootstrapJob(), (await context(home, fakeApi().api)).ctx);
+    const fake = fakeApi();
+    const { ctx, claude, codex, ws } = await context(home, fake.api);
+    ws.state.pipeline = 'skeleton';
+    claude.draftValue = pipelineDraft();
+    codex.draftValue = pipelineDraft();
+    const outcome = await runPlanningJob(bootstrapJob({ fence: 2, resumeStep: 'draft' }), ctx);
+
+    expect(outcome.status).toBe('done');
+    const request = [...claude.calls, ...codex.calls].find((c) => c.method === 'draft')?.request as { pipeline: string; pipelineGuide: string };
+    expect(request.pipeline).toBe('skeleton');
+    expect(request.pipelineGuide).toContain('「빌드·검사 정의」 Task');
+    expect(request.pipelineGuide).toContain('.agentwbs/pipeline.yaml');
+    expect(bodyOf(fake.calls, 'submitDraft')).toMatchObject({ pipeline: 'skeleton', tasks: [{ title: '빌드·검사 정의' }, {}] });
+    expect(fake.schemaErrors).toEqual([]);
+  });
+
+  test('main 정의가 기본 틀인데 초안에 「빌드·검사 정의」 Task가 없으면 보내지 않고 초안 단계를 사람이 읽는 이유로 실패시킨다', async () => {
+    await runPlanningJob(bootstrapJob(), (await context(home, fakeApi().api)).ctx);
+    const fake = fakeApi();
+    const { ctx, ws } = await context(home, fake.api);
+    ws.state.pipeline = 'skeleton';
+    const outcome = await runPlanningJob(bootstrapJob({ fence: 2, resumeStep: 'draft' }), ctx);
+
+    expect(outcome.status).toBe('failed');
+    expect(fake.ops()).not.toContain('submitDraft');
+    expect(progress(fake.calls)).toEqual(['draft:run', 'draft:fail']);
+    const fail = fake.calls.find((c) => c.op === 'reportBootstrapProgress' && c.request.body?.status === 'fail');
+    expect(String(fail?.request.body?.note)).toContain('WBS 맨 앞(첫 Task)에 「빌드·검사 정의」 Task를 두고');
+  });
+
+  test('main 정의가 정해져 있으면 규칙 글 없이 초안을 상태(defined)와 함께 등록한다', async () => {
+    await runPlanningJob(bootstrapJob(), (await context(home, fakeApi().api)).ctx);
+    const fake = fakeApi();
+    const { ctx, claude, codex } = await context(home, fake.api);
+    await runPlanningJob(bootstrapJob({ fence: 2, resumeStep: 'draft' }), ctx);
+    const request = [...claude.calls, ...codex.calls].find((c) => c.method === 'draft')?.request as { pipeline: string; pipelineGuide?: string };
+    expect(request.pipeline).toBe('defined');
+    expect(request.pipelineGuide).toBeUndefined();
+    expect(bodyOf(fake.calls, 'submitDraft')).toMatchObject({ pipeline: 'defined' });
+  });
+
+  test.each([
+    ['정의 Task가 맨 앞이 아님', (d: ReturnType<typeof draftContent>) => ({ ...d, tasks: [...d.tasks].reverse() }), 'WBS 맨 앞'],
+    ['다른 Task가 정의 Task를 기다리지 않음', (d: ReturnType<typeof draftContent>) => ({ ...d, deps: [] }), '이 Task를 기다리지 않는 Task: T2'],
+    ['동시 시작(SS)만으로 이어짐', (d: ReturnType<typeof draftContent>) => ({ ...d, deps: [{ predRef: 'T1', succRef: 'T2', depType: 'SS' as const }] }), '기다리지 않는 Task: T2'],
+  ])('규칙 검사: %s', (_, change, message) => {
+    expect(pipelineTaskProblem(change(pipelineDraft()))).toContain(message);
+    expect(pipelineTaskProblem(pipelineDraft())).toBeNull();
   });
 });

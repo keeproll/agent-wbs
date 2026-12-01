@@ -1069,7 +1069,8 @@
      "designItems": []
     }
    ],
-   "deps": []
+   "deps": [],
+   "pipeline": "defined"
   },
   "status": 201,
   "response": {

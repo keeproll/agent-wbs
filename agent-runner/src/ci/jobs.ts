@@ -152,16 +152,19 @@ export class CiJobs {
       if (!context.runnable || !context.source) throw new Error('재실행 임대 또는 원본 근거가 없습니다.');
       saved.round++; await this.#save();
       await this.#start(saved,context.source.headSha);
-      await d.repo.mainPipeline();
-      const basis = await d.repo.pipelineAt(context.source.baseSha ?? context.source.headSha);
-      if (basis.pipelineSha !== context.source.pipelineSha) throw new Error('재실행 파이프라인 SHA가 원본과 다릅니다.');
+      await d.repo.mainPipeline({ tolerant:true });
+      const basis = await d.repo.pipelineAt(context.source.baseSha ?? context.source.headSha,{ tolerant:true });
+      // 「빌드·검사 정의」 Task의 실행은 검사한 커밋 자신의 새 정의로 했다. 재실행도 그 커밋의 같은 정의(SHA)로만 한다.
+      const pipelineTask = job.payload.pipelineTask === true && ['task','int'].includes(context.source.stage);
+      const definition = pipelineTask ? { baseSha:basis.baseSha,...await d.repo.definitionAt(context.source.headSha) } : basis;
+      if (definition.pipelineSha !== context.source.pipelineSha) throw new Error('재실행 파이프라인 SHA가 원본과 다릅니다.');
       await this.#observe(basis);
       let check:TaskCheckResult|IntegrationCheck;
       if (context.source.stage === 'task') {
         const id = `ci-${randomUUID()}`; await d.repo.createTaskCheckWorktree(id,context.source.headSha);
-        try { check = await runTaskCheck({ ...d,execute,collectTests,basis,worktreeId:id,branch:`agent/${id}`,signal }); }
+        try { check = await runTaskCheck({ ...d,execute,collectTests,basis,worktreeId:id,branch:`agent/${id}`,signal,pipelineTask }); }
         finally { await d.repo.removeWorktree(id); }
-      } else check = await runIntegrationCheck({ ...d,execute,signal },basis,context.source.headSha,context.source.stage);
+      } else check = await runIntegrationCheck({ ...d,execute,signal },definition,context.source.headSha,context.source.stage);
       const ciRunId = await this.#check(saved,check);
       await this.#finish(saved,check.status === 'pass' ? 'done' : 'failed');
       return { job,result:null,ciRunId };
@@ -192,7 +195,8 @@ export class CiJobs {
       do {
         signal.throwIfAborted(); saved.round++; await this.#save();
         await this.#queueReport(saved,'queued');
-        result = await this.#queue.run({ pr:job.payload.pr,branch,qaHeadSha:qa.headSha,specRevision:qa.specRevision });
+        result = await this.#queue.run({ pr:job.payload.pr,branch,qaHeadSha:qa.headSha,specRevision:qa.specRevision,
+          ...(job.payload.pipelineTask === true && job.payload.pipelineSha && { pipelineSha:job.payload.pipelineSha }) });
         if (result.kind === 'recheck' && ['main_changed','merge_rejected'].includes(result.reason)) {
           await this.#queueReport(saved,'removed',this.#evidence(saved,result));
           if (await this.#queue.reconcile()) await this.#queue.acknowledge();

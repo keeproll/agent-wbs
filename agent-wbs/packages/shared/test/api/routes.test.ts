@@ -63,6 +63,8 @@ function prototypeRoutes(): string[] {
 /** contracts.md의 ★ 보강 경로(표기가 자유 형식이라 옮겨 적었다. 아래 테스트가 원문에 있는지 확인한다). */
 const SUPPLEMENTS = `
 PATCH /api/tasks/:k/spec
+GET /api/tasks/:k/pipeline-approval
+POST /api/tasks/:k/pipeline-approval
 PATCH /api/tasks/:k/design/:kind
 PATCH /api/tasks/:k/checklist/:itemKey
 PATCH /api/tasks/:k/outputs

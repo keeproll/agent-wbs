@@ -68,6 +68,10 @@ test('화면: 저장소 접근 확인 → 연결 확인 → 등록 → 초기 �
   await writeFile(join(source, 'prototype/uiux/index.html'), '<p>fake UI</p>');
   await writeFile(join(source, 'prototype/docs/design.md'), '# 시험 설계\n계약을 먼저 정한다.');
   for (const path of ['src', 'contracts', '.agentwbs']) await writeFile(join(source, path, '.gitkeep'), '');
+  // 명령이 정해진 검사 정의가 이미 있는 저장소다. 없으면 작업 준비가 기본 틀 커밋을 만들고 시스템 배포 키로 push해야 한다(이 시험은 키 없음).
+  await writeFile(join(source, '.agentwbs/pipeline.yaml'), JSON.stringify({ version: 1, stages: {
+    task: ['install', 'typecheck', 'lint', 'unit', 'build', 'contract'].map(name => ({ name, argv: ['pnpm', name] })),
+    int: [{ name: 'build', argv: ['pnpm', 'build'] }], night: [{ name: 'e2e', argv: ['pnpm', 'e2e'] }], deploy: [{ name: 'up', argv: ['docker', 'compose', 'up'] }] } }));
   await git(['add', '.']); await git(['commit', '-m', 'fake input']);
   const commit = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   const home = join(root, 'runner'); await mkdir(home); state = await State.open(home);
@@ -75,7 +79,7 @@ test('화면: 저장소 접근 확인 → 연결 확인 → 등록 → 초기 �
   const local = await GitRepository.clone(home, repositoryIdFor('https://github.com/o/r'), source);
   repository = local;
   github = await startFakeGitHub('fake-github');
-  const model = new GitHubModel({ owner: 'o', repo: 'r', private: true, oauthScopes: 'repo', files: ['prototype/uiux/index.html', 'prototype/docs/design.md', 'src/.gitkeep', 'contracts/.gitkeep', '.agentwbs/.gitkeep'] });
+  const model = new GitHubModel({ owner: 'o', repo: 'r', private: true, oauthScopes: 'repo', files: ['prototype/uiux/index.html', 'prototype/docs/design.md', 'src/.gitkeep', 'contracts/.gitkeep', '.agentwbs/.gitkeep', '.agentwbs/pipeline.yaml'] });
   const old = model.branches.get('main') ?? ''; const record = model.commits.get(old); if (!record) throw new Error('commit');
   model.commits.set(commit, { ...record, sha: commit }); model.branches.set('main', commit); model.install(github);
   const secret = '1'.repeat(64); vi.stubEnv('AWBS_SECRET_KEY', secret);

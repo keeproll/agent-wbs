@@ -27,7 +27,9 @@ export function task(ref: string, extra: Partial<DraftTaskInput> = {}): DraftTas
   if (result.judgedRules) result.judgedRules = { ...result.judgedRules, items: result.judgedRules.items.map((item) => ({ ...item, sourceRef: `sha256:${subjectHash(draftSource(result))}` })) };
   return result;
 }
-export function draft(tasks: DraftTaskInput[] = [task('t1'), task('t2')], deps: DraftInput['deps'] = [{ predRef: 't1', succRef: 't2', depType: 'FS' }]): DraftInput {
-  return { phases: [{ ref: 'ph1', title: '1단계' }], wps: [{ ref: 'wp1', phaseRef: 'ph1', title: '묶음' }], tasks, deps };
+/** pipeline: Runner가 초안을 쓸 때 main에서 읽은 검사 정의 상태. 기본은 명령이 정해진 정의(defined)다. */
+export function draft(tasks: DraftTaskInput[] = [task('t1'), task('t2')], deps: DraftInput['deps'] = [{ predRef: 't1', succRef: 't2', depType: 'FS' }],
+  pipeline: 'skeleton' | 'defined' = 'defined'): DraftInput & { pipeline: 'skeleton' | 'defined' } {
+  return { phases: [{ ref: 'ph1', title: '1단계' }], wps: [{ ref: 'wp1', phaseRef: 'ph1', title: '묶음' }], tasks, deps, pipeline };
 }
 

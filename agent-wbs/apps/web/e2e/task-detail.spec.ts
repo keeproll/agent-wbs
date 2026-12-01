@@ -140,3 +140,35 @@ test('없는 Task 주소: 찾을 수 없음 안내(취소·초기화 가능성)'
   await open(page, '/wbs/TASK-0999');
   await expect(page.getByRole('alert')).toContainText('TASK-0999를 찾을 수 없습니다 — Change Proposal로 취소되었거나');
 });
+
+// owner 결정(2026-12-01, G L228·4.13): 「빌드·검사 정의」 Task는 새 검사 정의로 통과한 뒤 팀장이 그 정의를 승인해야 병합된다.
+test('「빌드·검사 정의」 Task: 새 정의 통과 뒤 정의 승인 띠를 보이고, 승인은 그 정의 SHA로 보내며 승인 뒤 승인됨으로 바뀐다', async ({ page }) => {
+  const api = await fakeApi(page);
+  mountTasks(api);
+  const defined = 'd4e5f6a'.padEnd(40, '0');
+  let state: 'waiting_approval' | 'approved' = 'waiting_approval';
+  const view = () => ({ taskKey: 'TASK-0004', state, pipelineSha: defined, headSha: 'a'.repeat(40), ciRunId: '00000000-0000-4000-8000-0000000000c1',
+    ciRunKey: 'CI-0201', pr: 12, approvedAt: state === 'approved' ? '2026-12-01T10:00:00.000Z' : null });
+  api.on('GET /api/tasks/TASK-0004/pipeline-approval', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(view()) }));
+  api.on('POST /api/tasks/TASK-0004/pipeline-approval', (route) => { state = 'approved'; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(view()) }); });
+  await page.goto('/wbs/TASK-0004');
+  const bar = page.locator('.appr-bar', { hasText: '검사 정의 변경 승인 대기' });
+  await expect(bar).toContainText('새 정의(d4e5f6a)로 실행한 Task 검사 CI-0201가 통과했습니다.');
+  await expect(bar).toContainText('PR #12에서 .agentwbs/pipeline.yaml의 명령을 확인한 뒤 승인하세요. 승인 전에는 병합하지 않습니다.');
+  await expect(bar.getByRole('link', { name: 'CI-0201' })).toHaveAttribute('href', /\/ci\//);
+  await bar.getByRole('button', { name: '정의 승인' }).click();
+  await expect(page.locator('.appr-bar', { hasText: '검사 정의 변경 승인됨' })).toContainText('정의 d4e5f6a');
+  const sent = api.requests('POST /api/tasks/TASK-0004/pipeline-approval');
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.postDataJSON()).toEqual({ pipelineSha: defined });
+});
+
+test('검사 정의 Task가 아니면 정의 승인 띠를 보이지 않는다', async ({ page }) => {
+  const api = await fakeApi(page);
+  mountTasks(api);
+  api.on('GET /api/tasks/TASK-0004/pipeline-approval', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ taskKey: 'TASK-0004', state: 'not_required',
+    pipelineSha: null, headSha: null, ciRunId: null, ciRunKey: null, pr: null, approvedAt: null }) }));
+  await page.goto('/wbs/TASK-0004');
+  await expect(page.getByRole('region', { name: 'Task 상세' }).getByRole('heading', { level: 2 })).toBeVisible();
+  await expect(page.locator('.appr-bar', { hasText: '검사 정의' })).toHaveCount(0);
+});

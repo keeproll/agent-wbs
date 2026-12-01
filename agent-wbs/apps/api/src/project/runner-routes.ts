@@ -48,7 +48,7 @@ export function installProjectRunner(app: FastifyInstance, pool: Pool): void {
     });
     routeOf(scope, pool, 'reportBootstrapProgress', (ctx) =>
       reportProgress(ctx.client, param(ctx, 'jobId'), body<{ fence: number; stepKey: string; status: StepStatus; note?: string }>(ctx), ctx.principal), 204);
-    routeOf(scope, pool, 'submitDraft', (ctx) => submitDraft(ctx.client, param(ctx, 'jobId'), body<DraftInput & { fence: number }>(ctx), ctx.principal), 201);
+    routeOf(scope, pool, 'submitDraft', (ctx) => submitDraft(ctx.client, param(ctx, 'jobId'), body<DraftInput & { fence: number; pipeline: 'skeleton' | 'defined' }>(ctx), ctx.principal), 201);
     routeOf(scope, pool, 'submitTechProposals', (ctx) => submitTechProposals(ctx.client, param(ctx, 'jobId'), body(ctx), ctx.principal), 201);
   });
 }

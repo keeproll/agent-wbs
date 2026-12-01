@@ -1159,3 +1159,112 @@ test('M6·M7 통합(telegram): 같은 PR의 서로 다른 CI 실행이 동시에
   expect((await owner.query("select dup_count from notify_events where dedup_key='buildFail|int|#11'")).rows).toEqual([{ dup_count:1 }]);
   expect((await owner.query("select id from notify_outbox where payload->>'event'='buildFail'")).rows).toHaveLength(1);
 });
+
+/* ---- 「빌드·검사 정의」 Task의 검사 정의 변경 팀장 승인(owner 결정 2026-12-01, G L228·4.13) ---- */
+async function pipelineGateTask(defined: string) {
+  const a = await running('qa');
+  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'.agentwbs/pipeline.yaml','설정',true,'새 정의로 Task 검사 통과 · 팀장 승인',true)", [project,a.id]);
+  // ①은 main 정의가 아니라 Task head의 새 정의(defined)로 실행했다.
+  await owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence)
+    values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','pass',$7,$8)`, [project,'CI-PIPE',defined,sha,a.id,a.attempt,a.job,a.fence]);
+  await owner.query('update task_attempts set attempt_no=2 where id=$1',[a.attempt]);
+  const dev = ((await owner.query(`insert into runner_jobs(project_id,epoch,kind,payload,dedup_key,state,generation)
+    values($1,1,'attempt',$2,$3,'done',1) returning id`,[project,{ taskKey:a.key,kind:'dev',agent:'Codex' },randomUUID()])).rows[0] as { id: string }).id;
+  await owner.query(`insert into task_attempts(project_id,task,attempt_key,attempt_no,job,base_sha,head_sha,spec_revision,input_version,kind,agent,status,started_at,ended_at,model_id,effort,branch,generation)
+    values($1,$2,$3,1,$4,$5,$5,1,$6,'dev','Codex','completed',now(),now(),'gpt-6.1-sol','high','agent/test',1)`,[project,a.id,`${a.key}-dev`,dev,sha,input]);
+  await observe();
+  return a;
+}
+const integrateJobs = async (key: string) => (await owner.query<{ payload: Record<string, unknown> }>("select payload from runner_jobs where kind='integrate' and payload->>'taskKey'=$1",[key])).rows;
+
+test('「빌드·검사 정의」 Task는 새 정의로 ① 통과·QA PASS여도 팀장 승인 전에는 병합 대기열에 넣지 않는다', async () => {
+  const defined = 'd'.repeat(40);
+  const a = await pipelineGateTask(defined);
+  expect((await report(a)).statusCode).toBe(201);
+  expect(await integrateJobs(a.key)).toEqual([]);
+  const state = await get(`tasks/${a.key}/pipeline-approval`);
+  expect(state.json()).toMatchObject({ taskKey:a.key,state:'waiting_approval',pipelineSha:defined,headSha:sha,ciRunKey:'CI-PIPE',pr:1,approvedAt:null });
+  const { integrationDecision } = await import('../src/execution/gate.ts');
+  const client = await owner.connect();
+  try { expect(await integrationDecision(client,a.id)).toMatchObject({ allowed:false,reason:expect.stringContaining('팀장 승인이 필요합니다') }); }
+  finally { client.release(); }
+  expect(await resolveBasePipelineSha(owner as never,otherSha,project,a.id)).toBeNull();
+});
+
+test('팀장이 새 정의를 승인하면 그 정의 SHA를 실은 통합 job을 만들고, 완료 판정 기준 정의도 그 SHA다', async () => {
+  const defined = 'd'.repeat(40);
+  const a = await pipelineGateTask(defined);
+  expect((await report(a)).statusCode).toBe(201);
+  const wrong = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:'e'.repeat(40) } });
+  expect(wrong.statusCode).toBe(409);
+  expect(await integrateJobs(a.key)).toEqual([]);
+  const approved = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:defined } });
+  expect(approved.statusCode,approved.body).toBe(200);
+  expect(approved.json()).toMatchObject({ state:'approved',pipelineSha:defined });
+  expect((await integrateJobs(a.key)).map(j => j.payload)).toEqual([expect.objectContaining({ pipelineTask:true,pipelineSha:defined })]);
+  // 승인은 Task 이력으로 남는다(감사 기록). 다시 승인해도 한 번만 남는다(멱등).
+  expect((await app.inject({ method:'POST',url:`/api/tasks/${a.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:defined } })).statusCode).toBe(200);
+  expect((await owner.query("select actor,text from task_history where task=$1 and kind='검사 정의 승인'",[a.id])).rows).toEqual([
+    { actor:'팀장',text:expect.stringContaining('.agentwbs/pipeline.yaml') }]);
+  expect(await resolveBasePipelineSha(owner as never,otherSha,project,a.id)).toBe(defined);
+  expect((await owner.query("select 1 from alerts where key=$1 and resolved_at is null",[`pipeline-approval:${a.id}`])).rowCount).toBe(0);
+});
+
+test('새 정의 ① 통과 보고가 들어오면 승인 요청 경고를 남기고, 일반 Task는 승인이 필요 없다', async () => {
+  const defined = 'd'.repeat(40);
+  const a = await running('dev');
+  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'.agentwbs/pipeline.yaml','설정',true,'승인',false)", [project,a.id]);
+  const started = await start(a,'task',{ pipelineSha:defined,headSha:sha });
+  expect(started.statusCode,started.body).toBe(201);
+  const id = (started.json() as { id: string }).id;
+  expect((await patch(id,{ fence:a.fence,status:'run' })).statusCode).toBe(204);
+  expect((await patch(id,{ fence:a.fence,status:'pass',steps:[{ name:'install',status:'pass',durationMs:1 }] })).statusCode).toBe(204);
+  await owner.query('update tasks set execution_head_sha=$2 where id=$1',[a.id,sha]);
+  expect((await owner.query<{ target: { message: string } }>("select target from alerts where key=$1 and resolved_at is null",[`pipeline-approval:${a.id}`])).rows[0]?.target.message)
+    .toContain('검사 정의(.agentwbs/pipeline.yaml) 변경 승인 대기');
+  const plain = await running('dev');
+  expect((await get(`tasks/${plain.key}/pipeline-approval`)).json()).toMatchObject({ state:'not_required',pipelineSha:null });
+  // 일반 Task의 승인 요청은 받지 않는다.
+  expect((await app.inject({ method:'POST',url:`/api/tasks/${plain.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:defined } })).statusCode).toBe(409);
+});
+
+test('「빌드·검사 정의」 Task의 실패한 실행을 다시 실행하면 Runner에 같은 새 정의로 하라고 알린다(pipelineTask)', async () => {
+  const a = await running('dev');
+  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'.agentwbs/pipeline.yaml','설정',true,'승인',false)", [project,a.id]);
+  const plain = await running('dev');
+  const failed = async (t: Running) => ((await owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence,fail_scope)
+    values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','fail',$7,$8,'task') returning id`, [project,randomUUID(),'d'.repeat(40),sha,t.id,t.attempt,t.job,t.fence])).rows[0] as { id: string }).id;
+  for (const [t, expected] of [[a, true], [plain, undefined]] as const) {
+    const r = await app.inject({ method:'POST',url:`/api/projects/${project}/ci/runs/${await failed(t)}/retry`,headers:lead(),payload:{} });
+    expect(r.statusCode,r.body).toBe(202);
+    const payload = (await owner.query<{ kind: string; payload: { pipelineTask?: boolean } }>('select kind,payload from runner_jobs where id=$1',[r.json().jobId])).rows[0];
+    expect(payload?.kind).toBe('ci_retry');
+    expect(payload?.payload.pipelineTask).toBe(expected);
+  }
+});
+
+// Codex 리뷰(PR #51) 1번: 정의 A → B → A. 승인은 언제나 마지막 승인 하나에 묶이고, 화면·완료 기준이 같은 정의를 본다.
+test('정의를 A → B → A로 바꾸면 A는 다시 승인 대기이고, 다시 승인하면 화면과 완료 기준이 모두 A다', async () => {
+  const A = 'd'.repeat(40), B = 'e'.repeat(40), headB = '1'.repeat(40), headA2 = '2'.repeat(40);
+  const a = await pipelineGateTask(A);
+  expect((await report(a)).statusCode).toBe(201);
+  const approve = (sha: string) => app.inject({ method:'POST',url:`/api/tasks/${a.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:sha } });
+  expect((await approve(A)).statusCode).toBe(200);
+  const passAt = async (head: string, def: string, key: string) => {
+    await owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence)
+      values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','pass',$7,$8)`, [project,key,def,head,a.id,a.attempt,a.job,a.fence]);
+    await owner.query('update tasks set execution_head_sha=$2 where id=$1',[a.id,head]);
+  };
+  await passAt(headB,B,'CI-B');
+  expect((await get(`tasks/${a.key}/pipeline-approval`)).json()).toMatchObject({ state:'waiting_approval',pipelineSha:B });
+  expect((await approve(B)).statusCode).toBe(200);
+  expect(await resolveBasePipelineSha(owner as never,otherSha,project,a.id)).toBe(B);
+  await passAt(headA2,A,'CI-A2');
+  // 마지막 승인은 B다. 지금 정의 A는 예전에 승인했어도 다시 승인 대기다.
+  expect((await get(`tasks/${a.key}/pipeline-approval`)).json()).toMatchObject({ state:'waiting_approval',pipelineSha:A });
+  const again = await approve(A);
+  expect(again.statusCode,again.body).toBe(200);
+  expect(again.json()).toMatchObject({ state:'approved',pipelineSha:A });
+  expect(await resolveBasePipelineSha(owner as never,otherSha,project,a.id)).toBe(A);
+  expect((await owner.query("select ref->>'pipelineSha' sha from task_history where task=$1 and kind='검사 정의 승인' order by record_no",[a.id])).rows.map(r => (r as { sha: string }).sha)).toEqual([A,B,A]);
+});

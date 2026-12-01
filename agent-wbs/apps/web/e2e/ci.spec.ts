@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { fillPin } from './support/pin.ts';
 import { errorBody, fakeApi, json, SESSION, type FakeApi } from './support/fake-api.ts';
+import { undefinedMessage } from '../../../../agent-runner/src/ci/pipeline.ts';
 import { baselineQueueItem, baselineRun, ciData, guardRun, installCi, mismatchItem, type CiData } from './support/ci-data.ts';
 
 const P = '/api/projects/p1/ci';
@@ -229,6 +230,17 @@ test.describe('UAT-CI-05 배포 확인', () => {
   });
 });
 
+// Codex 리뷰(PR #51) 4번: 기본 틀 때문에 멈춘 실행의 메모는 Runner가 실제로 만든 문장 그대로 보이되, 단계 코드(task:·int:)가 없어야 한다.
+test('기본 틀 때문에 실패한 실행 상세 메모는 단계 코드 대신 ① Task 검사 같은 화면 이름으로 보인다', async ({ page }) => {
+  const note = undefinedMessage(['task:install', 'task:typecheck', 'int:build']);
+  await open(page, '/ci/ci-0124', (d) => { d.runs = d.runs.map((r) => (r.id === 'ci-0124' ? { ...r, note } : r)); });
+  const detail = page.getByRole('region', { name: /실행 상세/ });
+  await expect(detail).toContainText('검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요');
+  await expect(detail).toContainText('① Task 검사: install, typecheck · ② 통합 확인: build');
+  await expect(detail).not.toContainText('task:install');
+  await expect(detail).not.toContainText('int:build');
+});
+
 test.describe('UAT-CI-06 파이프라인 정의 · 불안정 테스트', () => {
   test('4단계·조건·통과 기준·기준 커밋·야간/재시도/URL 설정을 보인다', async ({ page }) => {
     await open(page, '/ci?tab=pipe');
@@ -240,6 +252,27 @@ test.describe('UAT-CI-06 파이프라인 정의 · 불안정 테스트', () => {
     await expect(page.getByText('http://localhost:8080', { exact: true })).toBeVisible();
     await expect(page.getByText('1회 — 재시도로만 통과하면 불안정 후보')).toBeVisible();
     await expect(page.getByText('docker compose — docker-compose.ci.yml', { exact: true })).toBeVisible();
+  });
+
+  // owner 결정(2026-12-01): 첫 커밋의 기본 틀은 단계만 있고 명령이 없다. 화면은 「검사 정의 없음」을 사람이 읽는 문장으로 알리고, 단계 코드값은 보이지 않는다.
+  test('검사 정의가 기본 틀이면 「빌드·검사 정의」 Task를 먼저 하라는 안내와 명령 미정 단계를 보이고, 단계 코드값은 보이지 않는다', async ({ page }) => {
+    await open(page, '/ci?tab=pipe', (d) => {
+      d.pipeline = { ...d.pipeline, pending: ['task:install', 'task:typecheck', 'int:build'],
+        stages: [{ stage: 'task', when: 'task', gate: '검사 통과', steps: ['install', 'typecheck'] }, { stage: 'int', when: 'int', gate: '검사 통과', steps: ['build'] }] };
+    });
+    await expect(page.getByRole('status').filter({ hasText: '검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요' })).toBeVisible();
+    await expect(page.getByText('1. install — 명령 미정')).toBeVisible();
+    await expect(page.getByText('1. build — 명령 미정')).toBeVisible();
+    // 예전 Runner가 보낸 단계 코드(task·int)와 막연한 「검사 통과」 대신 원본 문구를 보인다.
+    await expect(page.getByText('Agent 작업 종료 직후 · Task worktree · 무거운 작업 상한 적용')).toBeVisible();
+    await expect(page.getByText('통과해야 GitHub PR 병합 (main 보호 규칙)')).toBeVisible();
+    await expect(page.locator('.dec-h .muted', { hasText: /^task$|^int$/ })).toHaveCount(0);
+  });
+
+  test('정의를 아직 보고받지 못했으면 첫 커밋의 기본 틀이 생긴 뒤 보인다고 사실대로 알린다', async ({ page }) => {
+    await open(page, '/ci?tab=pipe', (d) => { d.pipeline = { ...d.pipeline, status: 'missing', stages: null, raw: null }; });
+    await expect(page.getByText('아직 Runner가 main의 정의 파일을 읽어 보고하지 않았습니다.', { exact: false })).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('저장소 main에 정의 파일이 없습니다');
   });
 
   test('정의 파일을 해석하지 못하면 할 일을 보이고, 원문(원본에 자리 없음)은 보이지 않는다(error-copy)', async ({ page }) => {

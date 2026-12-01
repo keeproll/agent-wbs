@@ -33,7 +33,12 @@ export function normalizeOutput(method: PlanningMethod, value: unknown): unknown
 const ROLE: Record<'dev' | 'qa', string> = { dev: '개발', qa: '검증' };
 
 /** 초안 Task의 하위 Agent는 요청에 준 정의 id만 쓴다. 다른 id는 서버가 거부한다(bootstrap.ts buildDraft와 같은 검사). */
-export function draftProblem(content: Pick<DraftContent, 'tasks'>, request: Pick<DraftRequest, 'subagentDefs'>): string | null {
+export function draftProblem(content: Pick<DraftContent, 'tasks' | 'deps'>, request: Pick<DraftRequest, 'subagentDefs'> & Partial<Pick<DraftRequest, 'pipeline'>>): string | null {
+  // 검사 정의가 기본 틀이면 맨 앞 「빌드·검사 정의」 Task가 있어야 한다. 서버도 같은 규칙으로 초안을 받지 않는다.
+  if ((request as Partial<DraftRequest> | undefined)?.pipeline === 'skeleton') {
+    const problem = pipelineTaskProblem(content);
+    if (problem) return problem;
+  }
   // 요청에 정의 목록이 없으면 대조할 기준이 없다. 형식 오류로 보고 유료 재요청하지 않는다(뒤 단계가 실제 요청으로 다시 검사한다).
   if (!Array.isArray((request as Partial<DraftRequest> | undefined)?.subagentDefs)) return null;
   const allowed = new Set(request.subagentDefs.map((d) => d.id));
@@ -44,6 +49,33 @@ export function draftProblem(content: Pick<DraftContent, 'tasks'>, request: Pick
     }
   }
   return null;
+}
+
+/*
+ * 「빌드·검사 정의」 Task 규칙 — 서버 agent-wbs/packages/shared/src/domain/pipeline-task.ts와 같은 규칙·문장이다(Runner는 shared를 쓰지 않아 옮겨 둠).
+ * 검사 정의가 기본 틀이면 초안 맨 앞 Task가 산출물 `.agentwbs/pipeline.yaml`을 갖고, 다른 모든 Task가 완료 후 시작(FS)으로 그 Task를 기다려야 한다.
+ */
+export const PIPELINE_OUTPUT = '.agentwbs/pipeline.yaml';
+export const PIPELINE_TASK_TITLE = '빌드·검사 정의';
+const isPipelineTask = (task: { outputs: readonly { name: string }[] }) => task.outputs.some((o) => o.name === PIPELINE_OUTPUT);
+export function pipelineTaskProblem(draft: Pick<DraftContent, 'tasks' | 'deps'>): string | null {
+  const first = draft.tasks[0];
+  if (!first || !isPipelineTask(first)) {
+    return `검사 정의(${PIPELINE_OUTPUT})가 아직 명령이 정해지지 않은 기본 틀입니다. WBS 맨 앞(첫 Task)에 「${PIPELINE_TASK_TITLE}」 Task를 두고 산출물에 ${PIPELINE_OUTPUT}을 넣으세요.`;
+  }
+  const others = draft.tasks.slice(1).filter(isPipelineTask).map((t) => t.ref);
+  if (others.length) return `${PIPELINE_OUTPUT}을 산출물로 갖는 Task는 맨 앞 「${PIPELINE_TASK_TITLE}」 Task 하나여야 합니다. 함께 가진 Task: ${others.join(', ')}`;
+  const reached = new Set([first.ref]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const d of draft.deps) {
+      if (d.depType === 'FS' && reached.has(d.predRef) && !reached.has(d.succRef)) { reached.add(d.succRef); grew = true; }
+    }
+  }
+  const missing = draft.tasks.filter((t) => !reached.has(t.ref)).map((t) => t.ref);
+  return missing.length
+    ? `「${PIPELINE_TASK_TITLE}」 Task(${first.ref})가 다른 모든 Task의 선행(완료 후 시작)이어야 합니다. 이 Task를 기다리지 않는 Task: ${missing.join(', ')}`
+    : null;
 }
 
 /** 분할 제안은 새 Task가 하나 이상이고, 새 Task마다 분할 근거가 있어야 한다(tasks.ts runSplit과 같은 검사). */

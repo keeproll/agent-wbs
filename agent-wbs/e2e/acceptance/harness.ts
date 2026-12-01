@@ -23,6 +23,7 @@ import { bindTaskCheck } from '../../../agent-runner/src/jobs/task-check.ts';
 import { CiJobs } from '../../../agent-runner/src/ci/jobs.ts';
 import { ciLaunch } from '../../../agent-runner/src/ci/launch.ts';
 import { HeavySemaphore } from '../../../agent-runner/src/resources/heavy.ts';
+import { parsePipeline, pipelineState } from '../../../agent-runner/src/ci/pipeline.ts';
 import { ResourceReporter } from '../../../agent-runner/src/resources/reporter.ts';
 import { GitRepository } from '../../../agent-runner/src/git/repository.ts';
 import { wrapperAgentEvidence, wrapperAgentFiles, wrapperAgentGit } from '../../../agent-runner/src/git/agent-git.ts';
@@ -154,6 +155,8 @@ export async function startAcceptance() {
             for (const dir of ['src', 'contracts', '.agentwbs']) assert(dirs.includes(dir), `기존 저장소의 ${dir} 경로가 없습니다.`);
             return { note: 'clone된 기존 저장소의 src·contracts·pipeline 준비 확인' };
           },
+          // 기존 저장소의 정의(명령이 정해진 pipeline.yaml)를 읽는다. 기본 틀이면 초안에 「빌드·검사 정의」 Task가 필요하다.
+          pipelineState: async () => pipelineState(parsePipeline((await repo.mainPipeline()).source)),
           diff: async (from, to) => (await repo.inputObservation(from, to)).changes,
         } });
       assert(outcome.status !== 'lost', JSON.stringify(outcome));

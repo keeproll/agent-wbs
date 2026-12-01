@@ -13,12 +13,13 @@ import { addEvidenceReference, checkEvidence, evidenceContent, multipartBody, re
 import { completeMergedTask, enqueueIntegration, gateInputs, taskGate } from './gate.ts';
 import { attempts, evidenceList, verifications, type PageFilter } from './read.ts';
 import { reportResult, type ResultReport } from './result.ts';
+import { approvePipeline, pipelineApproval } from './pipeline-approval.ts';
 
 export interface ExecutionOptions {
   /** 서버 파일 루트(기본 ~/.agentwbs/wbs). Evidence 저장·내보내기(M2-04)·파일 삭제 큐가 모두 이 루트를 쓴다. */
   dataRoot?: string;
   /** Runner가 기준 main A에서 실행하며 고정한 파이프라인 정의를 저장 기록에서 찾는다. */
-  resolveBasePipelineSha?: (client: PoolClient, baseSha: string, projectId: string) => Promise<string | null>;
+  resolveBasePipelineSha?: (client: PoolClient, baseSha: string, projectId: string, taskId?: string) => Promise<string | null>;
 }
 
 export function installExecution(app: FastifyInstance, pool: Pool, options: ExecutionOptions = {}) {
@@ -61,6 +62,21 @@ export function installExecution(app: FastifyInstance, pool: Pool, options: Exec
     return row;
   };
   route('getTaskGate',async (client,r) => { const t = await task(client,params(r).taskKey); return taskGate(client,t.id,t.task_key); });
+  // 「빌드·검사 정의」 Task의 검사 정의 변경 팀장 승인(G L228·4.13). 승인 뒤 Gate 상태면 병합 대기열을 다시 확인한다.
+  const pipelineTask = async (client: PoolClient, key: string, lock = false) => {
+    const row = (await client.query<{ id: string; task_key: string; project_id: string; execution_head_sha: string | null }>(
+      `select id,task_key,project_id,execution_head_sha from tasks where task_key=$1 and deleted_at is null${lock ? ' for update' : ''}`,[key])).rows[0];
+    if (!row) throw new PlatformError('TASK_NOT_FOUND');
+    return row;
+  };
+  route('getPipelineApproval',async (client,r) => pipelineApproval(client,await pipelineTask(client,params(r).taskKey)));
+  route('approvePipelineDefinition',async (client,r) => {
+    const repo = new RunnerRepository(client); await repo.lock();
+    const t = await pipelineTask(client,params(r).taskKey,true);
+    const view = await approvePipeline(client,t,(r.body as { pipelineSha: string }).pipelineSha);
+    await enqueueIntegration(client,t.id,r.platform?.epoch ?? 0);
+    return view;
+  });
   route('listGates',async client => {
     const rows = (await client.query<{ id: string; task_key: string }>('select id,task_key from tasks where deleted_at is null order by task_key')).rows;
     const inputs = await gateInputs(client,rows.map(t => t.id));
@@ -71,7 +87,7 @@ export function installExecution(app: FastifyInstance, pool: Pool, options: Exec
     const t = await lockTask(client,params(r).taskKey);
     await assertVersion(client,t,(r.body as { updatedAt: string }).updatedAt);
     const q = (await client.query<{ base_sha: string }>('select base_sha from merge_queue where task=$1 order by queue_no desc limit 1',[t.id])).rows[0];
-    const pipeline = q?.base_sha && options.resolveBasePipelineSha ? await options.resolveBasePipelineSha(client,q.base_sha,t.project_id) : null;
+    const pipeline = q?.base_sha && options.resolveBasePipelineSha ? await options.resolveBasePipelineSha(client,q.base_sha,t.project_id,t.id) : null;
     await completeMergedTask(client,t.task_key,pipeline);
     return changed(client,t,[{ field:'lifecycleStatus',before:t.status,after:'done' }]);
   });

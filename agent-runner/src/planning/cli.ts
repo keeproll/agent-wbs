@@ -122,7 +122,7 @@ export function planningAgents(run: (agent: Agent, prompt: string, resume?: stri
     for (const method of Object.keys(PLANNING_OUTPUTS)) agent[method] = async (input: unknown) => {
       // 분할 규칙 판단은 규칙 키만으로는 질문 방향이 뒤집힐 수 있어 가이드 정의를 요청 본문에 붙인다(rule-guide.ts).
       const request = method === 'judgeRules' ? { ...(input as RulesRequest), ruleGuide: ruleGuide((input as RulesRequest).rules) } : input;
-      const prompt = `Planning 질문: ${method}\n입력 자료만 읽고 분석하세요. 파일 수정·명령 설치·외부 쓰기·하위 Agent 호출은 금지합니다. 판단 근거를 지어내지 마세요. decisionGuide가 있으면 그대로 따르세요. ruleGuide가 있으면 그 정의대로 판단하세요.\n마지막 메시지는 아래 JSON Schema를 만족하는 JSON 하나만 내세요. agreedBy·judgedRules는 Runner가 계산합니다.\n출력 계약: ${JSON.stringify(planningOutputSchema(method as PlanningMethod))}\n요청: ${JSON.stringify(request)}`;
+      const prompt = `Planning 질문: ${method}\n입력 자료만 읽고 분석하세요. 파일 수정·명령 설치·외부 쓰기·하위 Agent 호출은 금지합니다. 판단 근거를 지어내지 마세요. decisionGuide가 있으면 그대로 따르세요. pipelineGuide가 있으면 그 규칙을 반드시 지키세요. ruleGuide가 있으면 그 정의대로 판단하세요.\n마지막 메시지는 아래 JSON Schema를 만족하는 JSON 하나만 내세요. agreedBy·judgedRules는 Runner가 계산합니다.\n출력 계약: ${JSON.stringify(planningOutputSchema(method as PlanningMethod))}\n요청: ${JSON.stringify(request)}`;
       const label = QUESTION_LABELS[method as PlanningMethod];
       /**
        * 답 하나의 형식 검사. 틀리면 두 문구를 만든다.

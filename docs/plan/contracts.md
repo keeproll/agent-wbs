@@ -334,6 +334,24 @@
   - 취소로 관계가 제거된 후속과, 남은 선행이 없어 실제로 풀리는지를 구분(D-27).
   - 예: 취소로 A→B 관계가 지워져도 B에게 다른 선행이 남아 있으면 `remainingBlockers[]`에 보인다. 그러면 B는 아직 풀리지 않은 것이다.
 
+- **검사 정의 변경 승인** ★ (owner 결정 2026-12-01, G L228 「.agentwbs/ 변경 시 팀장 승인」·§4.13)
+  - 대상은 「빌드·검사 정의」 Task 하나다. 산출물 이름이 `.agentwbs/pipeline.yaml`인 Task를 그렇게 알아본다.
+  - GET `/api/tasks/:taskKey/pipeline-approval`(`getPipelineApproval`, 팀장)
+    - 응답: `PipelineApproval {taskKey, state, pipelineSha, headSha, ciRunId, ciRunKey, pr, approvedAt}`
+    - `state`
+      - `not_required`: 정의 Task가 아니다.
+      - `waiting_check`: 지금 head에서 새 정의로 실행한 ① 통과가 없다.
+      - `waiting_approval`: 새 정의로 ①이 통과했다. 팀장이 그 정의(`pipelineSha`, 정의 파일 내용의 Git 지문)를 승인해야 한다.
+      - `approved`: **마지막 승인 기록**의 지문이 지금 통과한 정의의 지문과 같다.
+    - 왜 「마지막 승인 하나」인가: 정의를 A → B → A로 바꾸면 예전 A 승인은 다시 쓰지 않는다. 화면과 완료 기준(아래)이 같은 기록을 보게 하려는 것이다(PR #51 Codex 리뷰 1).
+  - POST `/api/tasks/:taskKey/pipeline-approval`(`approvePipelineDefinition`, 팀장)
+    - 요청 → 응답: `{pipelineSha}` → `PipelineApproval`
+    - 버전(`updatedAt`) 대신 승인할 정의의 지문으로 대상을 고정한다. 마지막 승인이 이미 그 지문이면 새 기록 없이 그대로 돌려준다(멱등).
+    - 오류: 409 `INVALID_TRANSITION` — 정의 Task가 아님, 새 정의 ① 통과 없음, 지문이 지금 통과한 정의와 다름(화면을 새로 고친 뒤 다시 확인).
+    - 승인은 Task 이력(`kind` 「검사 정의 승인」, `ref.pipelineSha`)으로 남고, 승인 요청 경고(`pipeline-approval:<task>`)를 해소하고, Gate 상태면 병합 대기열을 다시 확인한다.
+  - 승인 전에는 통합 job을 만들지 않는다(병합 불가). 통합 job에는 승인한 지문(`pipelineSha`)을 싣는다(§3.2 job 표).
+  - 완료 판정·병합 대기열 보고의 「기준 정의」는 이 Task에 한해 main 정의 대신 **마지막으로 승인한 정의**다. 그 정의로 실행한 ① 기록이 없으면 근거가 아니다.
+
 ### 2.2 프로젝트 (§8.4)
 
 - POST `/api/project/repo-checks` `{url}`
@@ -390,6 +408,7 @@ G§8.5, §8.5-1, §8.6, §8.7의 표 전체를 그대로 구현한다(재기술�
   - 왜: DB에서 두 값이 NOT NULL이라 기본값 없이 저장해야 한다(data-model §2.8 `ci_runs`).
 - CI retry/deploy-check → 202 `{jobId}`. 메일 발송·재발송·테스트 → 202 `{ids}`(발송 기록 ID). `GET /ci/pipeline`★(정의 표시), GET·PATCH `/ci/settings`★.
   - `GET /ci/pipeline`이 보여 주는 정의는 Runner가 main 커밋에서 따로 관측해 보고한 것이다(§3.1 입력 변경 보고의 `pipelineObservation`, M7-04 결정 6). 서버는 git을 읽지 않는다.
+  - 정의 응답(`Pipeline`)의 선택 필드 `pending[]`: 명령이 아직 정해지지 않은 단계(`단계:이름`, 예 `task:install`)다. 비어 있지 않으면 첫 커밋이 만든 기본 틀(또는 일부만 채운 정의)이다. 화면은 단계 코드를 그대로 보이지 않고 「① Task 검사」 같은 이름으로 바꿔 보인다.
 - 불일치 `resolve{how:"contract"}`는 Runner job을 만들고 **결과 커밋이 보고된 뒤** resolved. 호환 깨짐은 기술 결정 승인 필요(§4.12).
 - `POST /api/projects/:projectId/design/decisions`는 **Runner 토큰**(Agent 제안, §8.6)이며 `{jobId,fence,authority:"agent"|"free",…}`.
   - agent는 승인 대기, free는 기록.
@@ -790,9 +809,9 @@ POST /api/runner/jobs/:id/finish {fence,status,result?,error?}
 | `github_check` | mode | jobId·fence 포함 GitHub 상태 보고(서버가 job 종료) |
 | `bootstrap` / `input_diff` | 커밋, 지시, 이전 커밋, 재개 단계 | progress → draft / proposal |
 | `planning` / `estimate` / `split` | `tasks[{taskKey,subjectHash,content}]`, 정책. `planning`은 `proposal{id,ops,targets[{target,subjectHash,before,after}],splitSubjectHash,splitTasks[{taskKey,content}]}\|null`도 포함(아래 판단 payload 규칙) | planning API. 재판단 보고에 hash를 그대로 돌려보냄(data-model §2.3-1) |
-| `attempt` | taskKey, kind, agent, 브랜치, 기준 커밋, 입력 버전, 작업 지시 묶음 | status → result/interrupt |
+| `attempt` | taskKey, kind, agent, 브랜치, 기준 커밋, 입력 버전, 작업 지시 묶음, 선택 `pipelineTask`(「빌드·검사 정의」 Task) | status → result/interrupt |
 | `stop_attempt` | attemptId, 사유 | interrupt |
-| `integrate` / `deploy_check` / `ci_retry` | PR·커밋 | ci runs, queue |
+| `integrate` / `deploy_check` / `ci_retry` | PR·커밋. `integrate`는 선택 `pipelineTask`·`pipelineSha`(팀장이 승인한 정의 지문), `ci_retry`는 선택 `pipelineTask` | ci runs, queue |
 | `design_apply` / `merge_followup` | 항목·PR(`design_apply`는 `{itemKey, driftId}`) | design snapshot |
 
 Runner 앱의 수신 담당·기본값·유료 호출 한도는 [Runner README](../../agent-runner/README.md)의 14종 표를 따른다. `merge_followup`은 현재 계약에만 있으며 서버 발급 코드는 없다.
@@ -859,6 +878,9 @@ Planning Agent(계획을 세우는 Agent)가 결과를 보고하는 API다.
   - 내용: phases·wps·tasks(분류·담당·추정·명세·AC·체크리스트·등급·하위 Agent·분할 근거·`judgedRules`·충돌 묶음·설계 항목)·deps.
   - 판단 미기록·불충족 초안도 저장해 화면에 보이되 승인에서 보류.
   - 순환·참조·필수 검증, 실패 400
+  - 필수 `pipeline`(`skeleton`·`defined`, owner 결정 2026-12-01): 초안을 쓸 때 Runner가 main에서 읽은 검사 정의 상태다. 명령 미정 표식이 남았거나 정의를 읽지·해석하지 못하면 `skeleton`이다.
+    - `skeleton`이면 맨 앞(첫 Task)이 「빌드·검사 정의」 Task(산출물 `.agentwbs/pipeline.yaml`, 그 Task 하나만)이고, 다른 모든 Task가 완료 후 시작(FS)으로 이어져 그 Task를 기다려야 한다. 어기면 400 `VALIDATION_FAILED`(`path: tasks`, `rule: pipelineTask`, 사람이 읽는 이유)이고 초안을 저장하지 않는다.
+    - 왜: 그 상태에서는 어떤 Task 검사도 통과할 수 없다. 검사 정의를 먼저 채워야 한다.
 - POST `/planning/bootstrap/:jobId/tech`★
   - 기술 결정 제안(근거·대안)
 - POST `/planning/sessions`★ · `/:id/analyses` · `/:id/reviews`
@@ -1051,6 +1073,7 @@ Planning Agent(계획을 세우는 Agent)가 결과를 보고하는 API다.
    - 서버는 `prHead`가 그 시도의 브랜치와 같을 때만 받는다. 한쪽만 오거나 다르면 400 `VALIDATION_FAILED`다.
      - 왜: 서버는 GitHub를 읽지 않는다. 다른 Task의 PR 번호로 통합 job이 만들어지면 엉뚱한 PR을 병합한다.
    - GitHub 권한이 없으면 「외부 쓰기 막힘」으로 보류한다(M4 권한 3상태, §3.1 `github/status`).
+   - **「빌드·검사 정의」 Task의 예외**(owner 결정 2026-12-01): payload `pipelineTask`인 시도·재실행은 `.agentwbs/pipeline.yaml` 한 파일 변경을 허용받고, ①을 main 정의가 아니라 검사할 커밋의 새 정의로 실행한다. ① 보고의 `pipelineSha`는 그 새 정의의 지문이다. ②는 integrate payload의 승인 지문과 병합본의 정의 지문이 같을 때만 그 정의로 실행한다. main 정의가 기본 틀이거나 없거나 형식 오류면 기준(main) 설치·시험 수집은 건너뛴다. 일반 Task는 그런 main에서 예외 없이 사람이 읽는 기준 실패(`failScope=baseline`, 메모에 이유)로 끝난다.
 2. **실행 갱신 `PATCH /runner/ci/runs/:id`의 M7 필드**
    - `failScope`(선택, `baseline`·`task`): 실패한 ①의 원인 쪽이다. `baseline`이면 `baseSha`가 있어야 한다(없으면 400 `VALIDATION_FAILED`). 성공 결과에는 넣지 않는다.
    - Runner가 붙인 단계 이름은 `runner:`로 시작한다. 정의(`pipeline.yaml`)의 단계 이름은 영소문자·숫자·`-`만 쓰므로 섞이지 않는다.

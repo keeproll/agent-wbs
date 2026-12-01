@@ -2584,6 +2584,205 @@
         }
       }
     },
+    "/api/tasks/{taskKey}/pipeline-approval": {
+      "get": {
+        "operationId": "getPipelineApproval",
+        "summary": "「빌드·검사 정의」 Task의 검사 정의(.agentwbs/pipeline.yaml) 변경 승인 상태",
+        "tags": [
+          "lead"
+        ],
+        "security": [
+          {
+            "leadSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "taskKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "「빌드·검사 정의」 Task의 검사 정의(.agentwbs/pipeline.yaml) 변경 승인 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineApproval"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "LEAD_UNAUTHORIZED"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "FORBIDDEN_PRINCIPAL"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "TASK_NOT_FOUND"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "LEAD_UNAUTHORIZED"
+          ],
+          "403": [
+            "FORBIDDEN_PRINCIPAL"
+          ],
+          "404": [
+            "TASK_NOT_FOUND"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      },
+      "post": {
+        "operationId": "approvePipelineDefinition",
+        "summary": "검사 정의 변경 팀장 승인(G 4.13 「.agentwbs/ 변경은 팀장 승인」). 그 정의로 실행한 Task 검사 통과가 있어야 하고, 승인 전에는 병합하지 않는다",
+        "tags": [
+          "lead"
+        ],
+        "security": [
+          {
+            "leadSession": []
+          }
+        ],
+        "x-version-rule": "none",
+        "parameters": [
+          {
+            "name": "taskKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskKey"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/OptionalIdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pipelineSha"
+                ],
+                "properties": {
+                  "pipelineSha": {
+                    "$ref": "#/components/schemas/Sha"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "검사 정의 변경 팀장 승인(G 4.13 「.agentwbs/ 변경은 팀장 승인」). 그 정의로 실행한 Task 검사 통과가 있어야 하고, 승인 전에는 병합하지 않는다",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineApproval"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "LEAD_UNAUTHORIZED"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "FORBIDDEN_PRINCIPAL"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "TASK_NOT_FOUND"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "IDEMPOTENCY_CONFLICT, INVALID_TRANSITION"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "LEAD_UNAUTHORIZED"
+          ],
+          "403": [
+            "FORBIDDEN_PRINCIPAL"
+          ],
+          "404": [
+            "TASK_NOT_FOUND"
+          ],
+          "409": [
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_TRANSITION"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
     "/api/tasks/{taskKey}/complete": {
       "post": {
         "operationId": "completeTask",
@@ -34091,7 +34290,8 @@
                   "phases",
                   "wps",
                   "tasks",
-                  "deps"
+                  "deps",
+                  "pipeline"
                 ],
                 "properties": {
                   "fence": {
@@ -34701,6 +34901,12 @@
                       },
                       "additionalProperties": false
                     }
+                  },
+                  "pipeline": {
+                    "enum": [
+                      "skeleton",
+                      "defined"
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -38866,6 +39072,9 @@
                     "patternProperties": {
                       "^.*$": {}
                     }
+                  },
+                  "pipelineTask": {
+                    "type": "boolean"
                   }
                 }
               }
@@ -38953,6 +39162,12 @@
                     "maximum": 2147483647
                   },
                   "commit": {
+                    "$ref": "#/components/schemas/Sha"
+                  },
+                  "pipelineTask": {
+                    "type": "boolean"
+                  },
+                  "pipelineSha": {
                     "$ref": "#/components/schemas/Sha"
                   }
                 }
@@ -39049,6 +39264,9 @@
                   },
                   "commit": {
                     "$ref": "#/components/schemas/Sha"
+                  },
+                  "pipelineTask": {
+                    "type": "boolean"
                   }
                 }
               }
@@ -43611,9 +43829,104 @@
                 "type": "null"
               }
             ]
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "title": "Pipeline"
+      },
+      "PipelineApproval": {
+        "type": "object",
+        "required": [
+          "taskKey",
+          "state",
+          "pipelineSha",
+          "headSha",
+          "ciRunId",
+          "ciRunKey",
+          "pr",
+          "approvedAt"
+        ],
+        "properties": {
+          "taskKey": {
+            "$ref": "#/components/schemas/TaskKey"
+          },
+          "state": {
+            "enum": [
+              "not_required",
+              "waiting_check",
+              "waiting_approval",
+              "approved"
+            ]
+          },
+          "pipelineSha": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sha"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "headSha": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sha"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ciRunId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ciRunKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approvedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "PipelineApproval"
       },
       "Planning": {
         "type": "object",

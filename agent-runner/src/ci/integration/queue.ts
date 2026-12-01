@@ -10,7 +10,14 @@ import { runTaskCheck, type TaskCheckOptions, type TaskCheckResult } from '../ta
 import { runIntegrationCheck, type IntegrationCheck, type MainBasis } from './check.ts';
 import { diagnoseBatch, type BatchDiagnostic } from './batch.ts';
 
-export interface IntegrationRequest { pr: number; branch: string; qaHeadSha: string; specRevision: number }
+export interface IntegrationRequest {
+  pr: number; branch: string; qaHeadSha: string; specRevision: number;
+  /**
+   * 「빌드·검사 정의」 Task면 팀장이 승인한 검사 정의의 blob SHA(서버 integrate payload). 병합본의 정의가 이 SHA일 때만
+   * 그 정의로 ①·②를 실행한다. 왜: main 정의는 기본 틀일 수 있고, 승인하지 않은 정의로 통과시키면 안 된다(G 4.13).
+   */
+  pipelineSha?: string;
+}
 export interface IntegrationDeps extends Pick<TaskCheckOptions, 'repo' | 'heavy' | 'execute' | 'collectTests' | 'redact' | 'signal'> {
   directory: string;
   github: Pick<GitHubClient, 'getPullRequest' | 'mainSha' | 'setCommitStatus' | 'mergePullRequest' | 'reconcileMerge' | 'assertWritable'>;
@@ -108,7 +115,7 @@ export class IntegrationQueue {
     const pull = await github.getPullRequest(request.pr);
     if (pull.state !== 'open' || pull.merged || pull.branch !== request.branch || pull.headSha !== expectedHead ||
       await repo.fetchBranch(request.branch) !== expectedHead) return { kind: 'recheck', reason: 'head_changed' };
-    if (await github.mainSha() !== baseSha || (await repo.mainPipeline()).baseSha !== baseSha) return { kind: 'recheck', reason: 'main_changed' };
+    if (await github.mainSha() !== baseSha || (await repo.mainPipeline({ tolerant: true })).baseSha !== baseSha) return { kind: 'recheck', reason: 'main_changed' };
     return null;
   }
 
@@ -122,18 +129,24 @@ export class IntegrationQueue {
       if (this.journal) return { kind: 'blocked' };
       this.validateRequest(request);
       const { repo, github, signal } = this.deps; signal?.throwIfAborted();
-      const basis = await repo.mainPipeline();
+      // main 정의가 없거나 깨졌어도 「빌드·검사 정의」 Task는 승인한 새 정의로 진행한다. 일반 Task는 ①이 기준 실패로 끝낸다.
+      const basis = await repo.mainPipeline({ tolerant: true });
       await this.deps.observeMainPipeline(basis);
       const head = await repo.fetchBranch(request.branch);
       const previousProof = await repo.integrationChainProof(basis.baseSha, request.qaHeadSha, head);
       if (head !== request.qaHeadSha && !previousProof) return { kind: 'recheck', reason: 'head_changed' };
       const previous: SyncEvidence = { baseSha: basis.baseSha, qaHeadSha: request.qaHeadSha, syncedHeadSha: head,
-        pipelineSha: basis.pipelineSha, ...(previousProof && { headSync: previousProof }) };
+        pipelineSha: request.pipelineSha ?? basis.pipelineSha, ...(previousProof && { headSync: previousProof }) };
       const stale = await this.current(request, basis.baseSha, head); if (stale) return { ...stale, ...previous };
       const syncedHeadSha = await repo.prepareIntegration(basis.baseSha, head);
       if (!syncedHeadSha) return { kind: 'rework', reason: 'conflict', ...previous };
       const proof = await repo.integrationChainProof(basis.baseSha, request.qaHeadSha, syncedHeadSha);
       if (syncedHeadSha !== request.qaHeadSha && !proof) return { kind: 'rework', reason: 'invalid_sync', ...previous };
+      // 「빌드·검사 정의」 Task: 병합본(H′)의 정의가 팀장이 승인한 바로 그 정의여야 한다. 다르면 실행·push·병합하지 않는다.
+      const definition = request.pipelineSha ? await repo.definitionAt(syncedHeadSha) : undefined;
+      if (definition && definition.pipelineSha !== request.pipelineSha) {
+        throw new Error('병합본의 검사 정의(.agentwbs/pipeline.yaml)가 팀장이 승인한 정의와 다릅니다. 바뀐 정의를 다시 승인받아야 합니다.');
+      }
       const moved = await this.current(request, basis.baseSha, head); if (moved) return { ...moved, ...previous };
       if (syncedHeadSha !== head) {
         try { await repo.pushCommit(syncedHeadSha, request.branch, pushGate(github, this.deps.guard, this.deps.signal)); }
@@ -148,7 +161,7 @@ export class IntegrationQueue {
       const id = `ci-${randomUUID()}`;
       let task: TaskCheckResult;
       await repo.createTaskCheckWorktree(id, syncedHeadSha);
-      try { task = await runTaskCheck({ ...this.deps, basis, worktreeId: id, branch: `agent/${id}` }); }
+      try { task = await runTaskCheck({ ...this.deps, basis, worktreeId: id, branch: `agent/${id}`, pipelineTask: definition !== undefined }); }
       finally { await repo.removeWorktree(id); }
       await this.deps.onCheck?.(task,proof ?? undefined);
       const taskChanged = await this.current(request, basis.baseSha, syncedHeadSha); if (taskChanged) return { ...taskChanged, ...sync, task };
@@ -159,7 +172,7 @@ export class IntegrationQueue {
         return task.failScope === 'baseline' ? { kind: 'baseline_failed', failScope: 'baseline', ...sync, task }
           : { kind: 'rework', reason: 'task_failed', failScope: 'task', ...sync, task };
       }
-      const integration = await runIntegrationCheck(this.deps, basis, syncedHeadSha);
+      const integration = await runIntegrationCheck(this.deps, definition ? { baseSha: basis.baseSha, ...definition } : basis, syncedHeadSha);
       await this.deps.onCheck?.(integration,proof ?? undefined);
       const changed = await this.current(request, basis.baseSha, syncedHeadSha); if (changed) return { ...changed, ...sync, task, integration };
       await github.setCommitStatus({ sha: syncedHeadSha, context: 'agentwbs/int', state: integration.status === 'pass' ? 'success' : 'failure' });

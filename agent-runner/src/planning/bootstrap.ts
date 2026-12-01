@@ -4,7 +4,7 @@ import { isAnalysis, isCross, isDisagreements } from './guards.ts';
 import { bindingProblem, bound, boundRef, judgedContentHash, withoutJudged } from './binding.ts';
 import { judgedOfDraftTask } from './judged.ts';
 import type { BootstrapPayload } from './payload.ts';
-import { decisionGuide } from './instructions.ts';
+import { decisionGuide, pipelineGuide } from './instructions.ts';
 import { agreeEstimates, agreeJudgements, type Disagreement } from './consensus.ts';
 import { draftProblem } from './output-contract.ts';
 import { runSteps, type Step } from './steps.ts';
@@ -92,10 +92,13 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
           return null;
         };
         const response = await run.reporter.send('submitDraft', 'draft', () => bound(async () => {
+          // 검사 정의가 기본 틀이면 맨 앞 「빌드·검사 정의」 Task 규칙을 함께 준다. 서버도 같은 상태(pipeline)로 초안을 검증한다.
+          const pipeline = await ws.pipelineState();
           // 확정 결정 스냅샷(계약 3)과 허용된 하위 Agent 정의(계약 4)를 넘긴다. 교차 검토의 tech는 팀장이 정하기 전의 「제안」일 뿐이다.
-          const built = await buildDraft(run, { ...base(), cross: required(checkpoint.output('cross', isCross)), analyses: analyses(), decisions: decisionSnapshot, decisionGuide: guide ?? decisionGuide(decisionSnapshot), subagentDefs });
+          const built = await buildDraft(run, { ...base(), cross: required(checkpoint.output('cross', isCross)), analyses: analyses(), decisions: decisionSnapshot, decisionGuide: guide ?? decisionGuide(decisionSnapshot), subagentDefs,
+            pipeline, ...(pipeline === 'skeleton' && { pipelineGuide: pipelineGuide() }) });
           await checkpoint.saveOutput(`draft:${job.id}`, { disagreements: built.disagreements }, isDisagreements);
-          return { params: { jobId: job.id }, body: { fence: job.fence, ...built.body } };
+          return { params: { jobId: job.id }, body: { fence: job.fence, ...built.body, pipeline } };
         }, bind, (problem) => new PlanningAgentFailed('Runner', LABELS.draft ?? '', problem)), { bind, to: { params: { jobId: job.id } } });
         const saved = checkpoint.output(`draft:${job.id}`, isDisagreements);
         result = { revision: response.body.revision, disagreements: saved?.disagreements ?? [] };

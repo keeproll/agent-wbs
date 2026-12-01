@@ -95,7 +95,7 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
 
 작업 기록은 `state/queued-jobs/job.json`, Planning의 단계·전송 기록은 `state/planning/`에 둔다. 보고는 먼저 기록하고 같은 멱등 키로 보낸다. 임대를 15초마다 연장하며 만료 5초 전에 멈춘다. 같은 부팅의 재시작은 저장된 보고를 재생한다. bootId가 달라지면 옛 프로세스 종료만 `boot_changed`로 보고하고 임대 갱신·재실행을 멈춘다. 서버 만료 뒤 외부 효과가 가능한 job은 기존 `reconcile` 경로에서 실제 원격 결과를 대조한다. 부팅 변경으로 원격 쓰기 성공 여부를 추측하지 않는다. 모든 push는 서버의 외부 쓰기 권한과 현재 fence를 확인하는 기존 관문을 거친다. Agent 작업 폴더 안 git은 래퍼가 실행한다.
 
-초기 작업 구역에 파일이 없으면 bare 저장소에서 `.gitkeep` 생성 커밋을 만들고 시스템 배포 키로 보낸다. `pipeline.yaml`의 내용을 추측해 만들지는 않는다. 계약 반영은 요청 때 확인한 코드 명세와 현재 main이 같은 경우에만 수행하며, 지정 계약 파일 외 변경이나 검증 실패는 push하지 않는다. push 응답을 잃으면 저장한 결과와 원격 main을 먼저 대조한다. 코드 추출기가 없는 병합 후 snapshot은 「대조 안 함」으로 보고한다.
+초기 작업 구역에 파일이 없으면 bare 저장소에서 `src/`·`contracts/`의 `.gitkeep`과, 없을 때만 `.agentwbs/pipeline.yaml` 「기본 틀」을 만드는 커밋을 만들고 시스템 배포 키로 보낸다(G L228). 기본 틀은 단계만 있고 명령은 「아직 정하지 않음」 표식(`agentwbs:undefined`)이다. 명령을 추측해 넣지 않는다. 표식이 남은 단계는 실행하지 않고 「검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요」로 실패한다. 명령은 WBS 맨 앞 「빌드·검사 정의」 Task가 채우고 팀장이 승인한다. 이미 있는 정의는 건드리지 않는다. 계약 반영은 요청 때 확인한 코드 명세와 현재 main이 같은 경우에만 수행하며, 지정 계약 파일 외 변경이나 검증 실패는 push하지 않는다. push 응답을 잃으면 저장한 결과와 원격 main을 먼저 대조한다. 코드 추출기가 없는 병합 후 snapshot은 「대조 안 함」으로 보고한다.
 
 `pnpm -C agent-runner test -- queued-app`은 가짜 HTTP·CLI로 앱 시작부터 새 10종의 수신·보고를 검사한다. `TEST_DATABASE_URL=<전용 시험 DB> pnpm -C agent-wbs test:db -- runner-app`은 실제 API·PostgreSQL·Runner 앱·브라우저와 가짜 CLI로 저장소 확인 → 연결 확인 → 등록 → 기술 확정 → WBS 초안까지 검증한다. 산출물 위치는 `AWBS_RUNNER_JOBS_EVIDENCE`(기본 `/tmp/awbs-runner-jobs-evidence`)다. 실제 유료 CLI·GitHub·운영 DB는 부르지 않는다.
 

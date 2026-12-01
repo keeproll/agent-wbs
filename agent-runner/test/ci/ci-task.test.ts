@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { GitRepository } from '../../src/git/repository.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import type { CommandResult } from '../../src/readiness/command.ts';
-import { parsePipeline } from '../../src/ci/pipeline.ts';
+import { parsePipeline, pipelineState, PIPELINE_SKELETON, UNDEFINED_COMMAND, undefinedMessage, undefinedSteps } from '../../src/ci/pipeline.ts';
 import { runTaskCheck } from '../../src/ci/task.ts';
 import { RunnerApp } from '../../src/app.ts';
 import type { ApiClient } from '../../src/api/client.ts';
@@ -266,7 +266,10 @@ test('pipeline symlink는 git 객체에서 일반 파일이 아닌 것으로 거
   commit(source);
   git(source, 'push', 'origin', 'main');
   await repo.fetch();
-  await expect(run()).rejects.toThrow();
+  // 링크를 따라가 다른 파일을 정의로 읽지 않는다. 예외 대신 사람이 읽는 기준 실패로 끝난다(Codex 리뷰 2: 정의 Task가 고칠 수 있게).
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:baseline-install', failScope: 'baseline' });
+  expect(result.note).toContain('일반 파일이 아닙니다');
   expect(execute).not.toHaveBeenCalled();
 });
 
@@ -498,4 +501,175 @@ test('P3 재리뷰: Runner 시작에서 기록된 ci 사본만 정리하고 이�
     expect(await lstat(activePath)).toBeDefined();
     expect(await lstat(manual)).toBeDefined();
   } finally { await state.close(); }
+});
+
+/* ---- 검사 정의 기본 틀(skeleton)과 「빌드·검사 정의」 Task (owner 결정 2026-12-01) ---- */
+
+async function skeletonMain() {
+  await file(join(source, '.agentwbs/pipeline.yaml'), PIPELINE_SKELETON);
+  git(source, 'rm', '-q', '--cached', '-r', 'test', 'src');
+  commit(source);
+  git(source, 'push', 'origin', 'main');
+  const main = await repo.fetch();
+  await repo.removeWorktree('task-1');
+  work = await repo.createWorktree('task-1', 'agent/TASK-1-h1', main);
+  return main;
+}
+
+test('기본 틀은 parsePipeline이 받고, 모든 단계가 「명령 미정」이다', () => {
+  const skeleton = parsePipeline(PIPELINE_SKELETON);
+  expect(skeleton.stages.task.map((step) => step.name)).toEqual(names);
+  expect(pipelineState(skeleton)).toBe('skeleton');
+  expect(undefinedSteps(skeleton)).toContain('task:install');
+  expect(pipelineState(parsePipeline(JSON.stringify(definition)))).toBe('defined');
+  // 일부만 채운 정의도 아직 틀 상태다(남은 단계가 있으면 실행할 수 없음).
+  const partial = { ...definition, stages: { ...definition.stages, night: [{ name: 'e2e', argv: [UNDEFINED_COMMAND] }] } };
+  expect(undefinedSteps(parsePipeline(JSON.stringify(partial)))).toEqual(['night:e2e']);
+});
+
+test('main 정의가 기본 틀이면 일반 Task 검사는 아무 명령도 실행하지 않고 사람이 읽는 문장으로 실패한다(항상 성공 아님)', async () => {
+  await skeletonMain();
+  await file(join(work, 'src/new.ts'), 'export const value = 2;');
+  commit(work);
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:baseline-install', failScope: 'baseline' });
+  expect(result.note).toContain('검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요');
+  expect(result.steps.find((s) => s.name === 'runner:baseline-install')?.attempts[0]?.stderr).toContain('「빌드·검사 정의」 Task를 먼저 완료하세요');
+  expect(execute).not.toHaveBeenCalled();
+  expect(collectTests).not.toHaveBeenCalled();
+});
+
+test('일반 Task가 .agentwbs/pipeline.yaml을 바꾸면 지금처럼 보호 경로로 거부한다', async () => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  commit(work);
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths', rejectedPaths: [{ path: '.agentwbs/pipeline.yaml', reason: 'protected' }] });
+});
+
+test('「빌드·검사 정의」 Task는 head의 새 정의로 실행하고, 그 정의의 SHA를 근거로 보고한다', async () => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  await file(join(work, 'src/main.ts'), 'export const value = 1;');
+  const head = commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'pass', headSha: head, pipelineSha: git(work, 'rev-parse', 'HEAD:.agentwbs/pipeline.yaml'), rejectedPaths: [] });
+  expect(result.note).toContain('팀장 승인');
+  // main이 기본 틀이라 기준 설치·수집은 건너뛰고, 새 정의의 6개 명령만 실행한다.
+  expect(execute.mock.calls.map(([argv]) => argv)).toEqual(definition.stages.task.map((step) => step.argv));
+  expect(result.steps.filter((s) => s.status === 'skip').map((s) => s.name)).toEqual(['runner:baseline-install', 'runner:test-collection-before']);
+  expect(result.testReview.collection.before).toEqual([]);
+});
+
+test.each([
+  ['명령을 채우지 않음', PIPELINE_SKELETON, '아직 명령이 정해지지 않은 단계'],
+  ['형식 오류', 'version: 2\n', '형식이 올바르지 않습니다'],
+])('「빌드·검사 정의」 Task의 새 정의가 %s이면 Task 탓 실패(definitionProblem)로 끝나고 명령을 실행하지 않는다', async (_, text, message) => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), text);
+  await file(join(work, 'src/main.ts'), 'export const value = 3;');
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'fail', failStep: 'install', failScope: 'task' });
+  expect(result.definitionProblem).toContain(message);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test('「빌드·검사 정의」 Task도 .agentwbs/의 다른 파일과 prototype/은 거부한다', async () => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  await file(join(work, '.agentwbs/other.yaml'), '다른 설정');
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths', rejectedPaths: [{ path: '.agentwbs/other.yaml', reason: 'protected' }] });
+});
+
+test('main 정의가 이미 있으면 「빌드·검사 정의」 Task도 기준(main) 설치·시험 수집은 옛 정의로 한다', async () => {
+  const changed = { ...definition, stages: { ...definition.stages, task: definition.stages.task.map((s) => ({ ...s, argv: ['npm', 'run', s.name] })) } };
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(changed));
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result.status).toBe('pass');
+  expect(execute.mock.calls.map(([argv]) => argv)).toEqual([definition.stages.task[0]?.argv, ...changed.stages.task.map((s) => s.argv)]);
+  expect(collectTests.mock.calls.map(([argv]) => argv)).toEqual([['pnpm', 'unit'], ['pnpm', 'contract'], ['npm', 'run', 'unit'], ['npm', 'run', 'contract']]);
+});
+
+/* ---- Codex 리뷰(PR #51) 2번: main 정의가 형식 오류·없음이어도 「빌드·검사 정의」 Task가 고칠 수 있다 ---- */
+async function brokenMain(kind: 'invalid' | 'missing') {
+  if (kind === 'invalid') await file(join(source, '.agentwbs/pipeline.yaml'), 'version: 999\n');
+  else git(source, 'rm', '-q', '.agentwbs/pipeline.yaml');
+  commit(source);
+  git(source, 'push', 'origin', 'main');
+  const main = await repo.fetch();
+  await repo.removeWorktree('task-1');
+  work = await repo.createWorktree('task-1', 'agent/TASK-1-h1', main);
+}
+
+test.each(['invalid', 'missing'] as const)('main 정의가 %s이어도 「빌드·검사 정의」 Task는 자기 새 정의로 검사를 통과한다', async (kind) => {
+  await brokenMain(kind);
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  const head = commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'pass', headSha: head, pipelineSha: git(work, 'rev-parse', 'HEAD:.agentwbs/pipeline.yaml') });
+  expect(result.steps.filter((s) => s.status === 'skip').map((s) => s.name)).toEqual(['runner:baseline-install', 'runner:test-collection-before']);
+  expect(execute.mock.calls.map(([argv]) => argv)).toEqual(definition.stages.task.map((step) => step.argv));
+});
+
+test.each(['invalid', 'missing'] as const)('main 정의가 %s이면 일반 Task 검사는 예외 대신 사람이 읽는 기준 실패로 끝난다', async (kind) => {
+  await brokenMain(kind);
+  await file(join(work, 'src/new.ts'), 'export const value = 2;');
+  commit(work);
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:baseline-install', failScope: 'baseline' });
+  expect(result.note).toContain('「빌드·검사 정의」 Task');
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test('사람이 읽는 실패 문장에는 단계 코드(task:·int:) 대신 화면 이름을 쓴다(Codex 리뷰 4)', async () => {
+  expect(undefinedMessage(['task:install', 'task:typecheck', 'int:build'])).toBe(
+    '검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요. 아직 명령이 정해지지 않은 단계 — ① Task 검사: install, typecheck · ② 통합 확인: build');
+  await skeletonMain();
+  await file(join(work, 'src/new.ts'), 'export const value = 2;');
+  commit(work);
+  const result = await run();
+  expect(result.note).toContain('① Task 검사: install');
+  expect(result.note).not.toMatch(/\b(task|int|night|deploy):/);
+});
+
+/* ---- Codex 재리뷰(PR #51) 1번: 정의 경로가 폴더면, 정의 Task가 그 폴더를 정의 파일로 바꾸는 삭제만 좁게 허용한다 ---- */
+async function folderMain() {
+  git(source, 'rm', '-q', '.agentwbs/pipeline.yaml');
+  await file(join(source, '.agentwbs/pipeline.yaml/unexpected.txt'), '잘못 만든 폴더');
+  commit(source);
+  git(source, 'push', 'origin', 'main');
+  const main = await repo.fetch();
+  await repo.removeWorktree('task-1');
+  work = await repo.createWorktree('task-1', 'agent/TASK-1-h1', main);
+}
+
+test('main의 정의 경로가 폴더여도 「빌드·검사 정의」 Task는 그 폴더를 정의 파일로 바꿔 검사를 통과하고, 바꾼 사실을 남긴다', async () => {
+  await folderMain();
+  git(work, 'rm', '-q', '-r', '.agentwbs/pipeline.yaml');
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'pass', rejectedPaths: [] });
+  expect(result.note).toContain('폴더였던 .agentwbs/pipeline.yaml(안의 파일 1개 삭제)을 정의 파일로 바꿨습니다');
+});
+
+test('폴더 교체 예외는 좁다: 일반 Task, 폴더 안 파일 수정, 다른 .agentwbs/ 변경은 계속 거부한다', async () => {
+  await folderMain();
+  // 일반 Task가 폴더를 정의 파일로 바꾸면 거부
+  git(work, 'rm', '-q', '-r', '.agentwbs/pipeline.yaml');
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  commit(work);
+  expect((await run())).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths' });
+  // 정의 Task라도 폴더를 남긴 채 안의 파일을 고치거나 다른 파일을 더하면 거부
+  git(work, 'reset', '-q', '--hard', 'HEAD~1');
+  await file(join(work, '.agentwbs/pipeline.yaml/unexpected.txt'), '고침');
+  await file(join(work, '.agentwbs/other.yaml'), '다른 설정');
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths' });
+  expect(result.rejectedPaths.map((r) => r.path).sort()).toEqual(['.agentwbs/other.yaml', '.agentwbs/pipeline.yaml/unexpected.txt']);
 });

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitRepository } from '../../src/git/repository.ts';
+import { PIPELINE_SKELETON } from '../../src/ci/pipeline.ts';
 import { createGitHubClient, type WriteOperation } from '../../src/github/client.ts';
 import { Secret } from '../../src/security/secret.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
@@ -27,16 +28,22 @@ export const definition = { version: 1, stages: {
   night: [{ name: 'night', argv: ['fake', 'night'] }], deploy: [{ name: 'deploy', argv: ['fake', 'deploy'] }],
 } };
 
-export async function fixture(taskBranch = 'agent/task') {
+/** skeleton: main 정의가 첫 커밋의 기본 틀이고, Task 브랜치(「빌드·검사 정의」 Task)가 명령을 채운다. */
+export async function fixture(taskBranch = 'agent/task', options: { skeleton?: boolean; mainSource?: string; mainFolder?: boolean } = {}) {
   const root = await mkdtemp(join(process.env.AWBS_TEST_TMP ?? tmpdir(), 'ci-int-'));
   const source = join(root, 'source'); const remote = join(root, 'remote.git'); await mkdir(source);
   git(source, 'init', '-b', 'main');
-  await file(join(source, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  // mainFolder: 정의 경로가 잘못 폴더로 커밋된 main(안에 파일 하나).
+  if (options.mainFolder) await file(join(source, '.agentwbs/pipeline.yaml/unexpected.txt'), '잘못 만든 폴더');
+  else await file(join(source, '.agentwbs/pipeline.yaml'), options.mainSource ?? (options.skeleton ? PIPELINE_SKELETON : JSON.stringify(definition)));
   await file(join(source, '.gitignore'), 'node_modules/\ndist/\n');
   await file(join(source, 'shared'), 'original');
   commit(source);
   git(source, 'checkout', '-b', taskBranch);
-  await file(join(source, 'task'), 'task'); const head = commit(source);
+  await file(join(source, 'task'), 'task');
+  if (options.mainFolder) git(source, 'rm', '-q', '-r', '.agentwbs/pipeline.yaml');
+  if (options.skeleton || options.mainSource !== undefined || options.mainFolder) await file(join(source, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  const head = commit(source);
   git(source, 'checkout', 'main');
   await file(join(source, 'other'), 'main'); const base = commit(source);
   git(source, 'clone', '--bare', source, remote);

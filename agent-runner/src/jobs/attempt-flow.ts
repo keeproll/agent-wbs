@@ -132,9 +132,12 @@ export class AttemptFlow {
           stopped.throwIfAborted();
           if (check.status !== 'pass') {
             const step = check.steps.find(step => step.name === check.failStep);
-            if (check.failScope !== 'task' || !(check.rejectedPaths.length || step?.attempts.some(a => a.code !== null && a.code !== 0))) throw new Error('①의 기준 또는 실행 환경을 확인해야 합니다.');
+            // 검사 정의가 기본 틀이라 실행하지 못했으면 그 문장을 그대로 남긴다(사람이 읽는 이유).
+            if (check.failScope !== 'task') throw new Error(check.note ?? '①의 기준 또는 실행 환경을 확인해야 합니다.');
+            if (!(check.rejectedPaths.length || check.definitionProblem || step?.attempts.some(a => a.code !== null && a.code !== 0))) throw new Error('①의 기준 또는 실행 환경을 확인해야 합니다.');
             await reportEvent(d, 'reportAttemptResult', { epoch, params: { attemptId: output.attemptId }, body: {
-              fence: job.fence, summary: '① Task 검사 실패', failure: `① 실패: ${check.failStep ?? '미보고'}`, changedFiles: [], evidence: [], ...pullRequest,
+              fence: job.fence, summary: '① Task 검사 실패', failure: check.definitionProblem ? `① 실패: ${check.definitionProblem}` : `① 실패: ${check.failStep ?? '미보고'}`,
+              changedFiles: [], evidence: [], ...pullRequest,
             } }, stopped);
             return;
           }

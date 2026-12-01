@@ -5,7 +5,7 @@ import type { GitRepository } from '../../git/repository.ts';
 import type { HeavySemaphore } from '../../resources/heavy.ts';
 import { createRedactor, type Redact } from '../../security/redact.ts';
 import { atomicWrite } from '../../state/files.ts';
-import { parsePipeline, type PipelineStep } from '../pipeline.ts';
+import { parsePipeline, PIPELINE_UNDEFINED, undefinedMessage, undefinedSteps, type PipelineStep } from '../pipeline.ts';
 import type { CiReport } from '../night/report.ts';
 import { Evidence, excerpt, type CiExecute } from '../night/steps.ts';
 import { decodePng } from '../night/visual.ts';
@@ -190,7 +190,13 @@ async function deployOnce(options: DeployOptions): Promise<DeployResult> {
 
   let target: URL | null;
   try { target = options.url ? new URL(options.url) : null; } catch { target = null; }
-  if (!target || !['http:', 'https:'].includes(target.protocol) || !LOOPBACK.has(target.hostname)) {
+  const pending = undefinedSteps(pipeline, ['deploy']);
+  const first = pipeline.stages.deploy[0];
+  if (pending.length && first) {
+    // 이 커밋의 정의가 기본 틀(명령 미정)이다. 기동할 명령이 없으므로 실행하지 않고 정해진 실패로 끝낸다.
+    fail(first.name, undefinedMessage(pending));
+    notes.push(PIPELINE_UNDEFINED);
+  } else if (!target || !['http:', 'https:'].includes(target.protocol) || !LOOPBACK.has(target.hostname)) {
     fail(RUNNER_TARGET, '배포 확인 URL이 없거나 이 PC 주소가 아닙니다.');
     notes.push('Q-15(배포 대상) 결정 전에는 이 PC의 docker compose만 확인합니다');
   } else {

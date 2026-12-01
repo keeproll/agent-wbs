@@ -58,7 +58,7 @@ export interface CrossReview {
 
 type DraftBody = Omit<ApiRequest<'submitDraft'>['body'], 'fence'>;
 /** 작성자의 초안. 판단 기록은 두 Agent의 독립 판단으로 채우므로 받지 않는다. */
-export type DraftContent = Omit<DraftBody, 'tasks'> & { tasks: Omit<DraftBody['tasks'][number], 'judgedRules' | 'estimate'>[] };
+export type DraftContent = Omit<DraftBody, 'tasks' | 'pipeline'> & { tasks: Omit<DraftBody['tasks'][number], 'judgedRules' | 'estimate'>[] };
 export interface DraftRequest {
   jobId: string; instruction: string; inputPath: string; commit: string; cross: CrossReview; analyses: Record<AgentName, Analysis>;
   techConstraints: TechConstraint[];
@@ -68,6 +68,10 @@ export interface DraftRequest {
   decisionGuide: string;
   /** 초안 Task의 하위 Agent는 이 목록의 id만 고른다. */
   subagentDefs: SubagentDef[];
+  /** main의 검사 정의(.agentwbs/pipeline.yaml) 상태. skeleton이면 맨 앞에 「빌드·검사 정의」 Task를 둬야 한다(pipelineGuide). */
+  pipeline?: 'skeleton' | 'defined';
+  /** pipeline이 skeleton일 때 초안 작성자가 따를 규칙 글(`instructions.ts`의 `pipelineGuide`). 실제 CLI 어댑터는 요청에 그대로 넣는다. */
+  pipelineGuide?: string;
 }
 
 type StripJudged<T> = T extends { op: 'add'; t: infer U } ? Omit<T, 't'> & { t: Omit<U, 'judgedRules'> } : T;

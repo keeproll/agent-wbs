@@ -1,4 +1,5 @@
 import type { DecisionSnapshot, TechDecision } from './payload.ts';
+import { PIPELINE_OUTPUT, PIPELINE_TASK_TITLE } from './output-contract.ts';
 
 /*
  * Planning 지시문 중 「기술 결정 스냅샷」 부분(M5-04 fix4 남은 항목, M8 전 연결).
@@ -62,4 +63,23 @@ export function decisionGuide(snapshot: DecisionSnapshot): string {
     `반려된 결정: ${snapshot.rejected.length ? snapshot.rejected.join(', ') : '없음'}`,
   ];
   return lines.join('\n');
+}
+
+/**
+ * 검사 정의가 기본 틀(명령 미정)일 때 초안 작성자에게 주는 규칙(owner 결정 2026-12-01, G L228·4.13).
+ * 왜: 틀 상태에서는 어떤 Task 검사도 통과할 수 없다. 검사 정의를 먼저 채워야 다른 Task가 검사를 받을 수 있다.
+ * 같은 규칙을 Runner 초안 검사(output-contract.ts pipelineTaskProblem)와 서버 초안 검증이 확인한다.
+ */
+export function pipelineGuide(): string {
+  return [
+    '## 검사 정의(빌드 파이프라인) — 아직 기본 틀',
+    `저장소의 ${PIPELINE_OUTPUT}은 첫 커밋이 만든 기본 틀이다. 단계(Task 검사 · 통합 확인 · 야간 점검 · 배포 확인)는 있지만 명령은 아직 정해지지 않았다.`,
+    '이 상태에서는 어떤 Task의 검사도 통과하지 않는다. 그래서 초안은 아래 규칙을 반드시 지킨다.',
+    `1. WBS 맨 앞(tasks의 첫 항목)에 「${PIPELINE_TASK_TITLE}」 Task를 둔다. 제목에 「${PIPELINE_TASK_TITLE}」을 넣는다.`,
+    `2. 그 Task의 산출물(outputs)에 이름이 정확히 ${PIPELINE_OUTPUT}인 항목을 넣는다. 이 산출물은 그 Task 하나만 갖는다.`,
+    '3. 그 Task는 기술 결정의 스택에 맞는 명령을 정의 파일에 채운다: Task 검사 install · typecheck · lint · unit · build · contract(이름·순서 고정), 통합 확인 · 야간 점검 · 배포 확인 단계.',
+    '   명령은 셸 문자열이 아니라 [명령, 인자, …] 배열로 적고, 명령이 실제로 통과하도록 필요한 최소 프로젝트 골격(패키지 설정·빈 시험 등)도 함께 만든다.',
+    '4. 다른 모든 Task는 이 Task를 선행으로 둔다(deps에 predRef=이 Task, depType=FS 「완료 후 시작」). 다른 Task를 거쳐 이어져도 된다.',
+    '5. 이 Task의 정의 변경은 팀장 승인을 받아야 병합된다. 명세의 완료 조건에 「새 정의로 Task 검사 통과 · 팀장 승인」을 적는다.',
+  ].join('\n');
 }
