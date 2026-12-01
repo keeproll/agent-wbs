@@ -104,8 +104,11 @@ test('PC 변경으로 외부 쓰기가 차단되면 이미 받은 초기화 명�
   const remote = await privateRemote(remoteDir); remoteServer = remote.server;
   const repoUrl = 'https://github.com/o/r';
   // 시험용 자체 서명 인증서: 래퍼에서만 TLS 검증을 끈다. 제품 소스와 시스템 git 설정은 바꾸지 않는다.
+  // PR #48 뒤 제품은 인증 헤더를 등록 원격의 주소 범위(`http.https://github.com/.extraHeader`)에만 붙인다.
+  // 시험은 insteadOf로 github.com을 가짜 서버로 돌리므로, 그 범위도 같은 가짜 서버 주소로 바꿔 준다(제품의 범위 제한은 그대로 검증된다).
   const bin = join(root, 'bin'); await mkdir(bin);
-  await writeFile(join(bin, 'git'), `#!/bin/sh\nexec '${realGit}' -c http.sslVerify=false -c 'url.${remote.url}.insteadOf=${repoUrl}' "$@"\n`); await chmod(join(bin, 'git'), 0o700);
+  const fakeScope = `http.${new URL(remote.url).origin}/.extraHeader`;
+  await writeFile(join(bin, 'git'), `#!/bin/sh\nif [ "$GIT_CONFIG_KEY_0" = 'http.https://github.com/.extraHeader' ]; then GIT_CONFIG_KEY_0='${fakeScope}'; export GIT_CONFIG_KEY_0; fi\nexec '${realGit}' -c http.sslVerify=false -c 'url.${remote.url}.insteadOf=${repoUrl}' "$@"\n`); await chmod(join(bin, 'git'), 0o700);
   vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
 
   // Runner 로컬 저장소: 운영과 같이 인증해 clone한 private 저장소.
