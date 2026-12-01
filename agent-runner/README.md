@@ -60,6 +60,25 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
   - 빈 값(`AWBS_CALL_LIMIT=`)·음수·소수·`Unlimited` 같은 그 밖의 글은 설정 오류로 시작을 거부한다. 왜: 잘못 쓴 값을 조용히 「한도 없음」이나 「꺼짐」으로 읽으면 owner 뜻과 다르게 돈을 쓰거나 멈추기 때문이다.
 - 한도 없음이어도 바뀌지 않는 것: 장부(`paid-calls.json`)는 모든 호출을 기록하고 번호를 매긴다. `AWBS_AGENT_MAX_EFFORT` 상한, 하위 Agent 차단, 서버의 사용량 정책(남은 사용량이 0%면 대기 등)도 그대로다.
 - `AWBS_AGENT_MAX_EFFORT`: 기본 **high**, low·medium·high만 허용한다. 상한을 넘는 등급은 실행하지 않는다.
+
+## 구독 사용량 소진 대기(owner 2026-12-01)
+
+「한도 없음」은 무조건 계속 부른다는 뜻이 아니다. Claude·Codex 구독 사용량을 다 쓰면 다음 갱신까지 그 Agent는 일을 못 한다. 그래서 Runner와 서버는 실패 대신 「갱신 대기」로 다룬다.
+
+- **알아내는 법**(`src/cli/usage-limit.ts`)
+  - Claude: `rate_limit_event`의 남은 사용량이 0%(`status: rejected`)이거나, 실패 결과 글이 한도 문구(예: 「Claude AI usage limit reached|<초>」, 「You've hit your limit」)다. 갱신 시각은 `resetsAt`(또는 옛 글의 `|<초>`)이다.
+  - Codex: `exec --json`은 남은 사용량을 주지 않는다. `error`·`turn.failed`의 「You've hit your usage limit」로만 안다(공식 저장소 codex-rs `UsageLimitReachedError`). 갱신 시각은 모름이다.
+  - 성공한 호출은 소진으로 바꾸지 않는다. 「429 Too Many Requests」 같은 잠깐의 속도 제한도 소진이 아니다(CLI가 스스로 다시 시도한다).
+- **한 일**
+  - 남은 사용량 0%(아는 경우 갱신 시각)를 곧바로 서버에 보낸다(`POST /runner/usage`). 보내지 못하면 소진으로 끝내지 않고 지금처럼 실패로 둔다. 왜: 서버가 모르면 다시 넣은 일이 곧바로 배정되어 헛돈다.
+  - 시도(개발·검증): 실패 대신 중단 `usage_limit`으로 보고한다. 서버가 같은 시도를 이어 할 재개 job을 넣는다. 중단은 자동 재시도·재작업 횟수에 들어가지 않는다.
+  - Planning 계열: 단계 실패를 보고하지 않고 job을 `USAGE_EXHAUSTED`로 끝낸다. 형식 수정 요청도 하지 않는다. 서버가 같은 단계부터 이어 할 job을 넣는다. 이미 받은 Agent 답은 진행 기록(저장점)에서 다시 쓰므로 다시 사지 않는다.
+  - 한 job 안에서 다음 Agent를 부를 때(예: Codex 다음 Claude) 그 Agent가 소진 대기 중이면 부르지 않는다(유료 호출 0).
+- **다시 시작하는 때**(서버 `apps/api/src/runner/usage.ts`와 같은 규칙)
+  - 갱신 시각을 알면 그 시각 + 5초(시계 흔들림 여유) 뒤.
+  - 모르면 0% 보고 뒤 60분. 무료로 남은 사용량을 물을 방법이 없어 실제 일을 다시 시작해 보는 것이 확인이다. 아직 소진이면 CLI가 곧바로 한도 오류로 끝나 토큰은 거의 쓰지 않지만 유료 호출 장부에는 1회로 남는다. 5시간 창 기준 많아야 5번이다.
+- 한쪽 Agent만 소진이면 다른 Agent의 시도는 계속한다. Planning 계열(초기 분석 등)은 두 Agent를 함께 쓰므로 한쪽만 소진이어도 기다린다.
+- 화면: 초기 분석 진행 표시의 노란 대기 배너, 설정 → Runner · 실행 환경의 「Agent별 사용량」, 실행 화면의 실행할 수 없는 이유가 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」를 보인다.
 - Planning·계약 반영·시도·형식 수정 요청이 같은 `PaidCalls`를 쓴다. 해당 작업의 슬롯 확보와 프로세스 등록을 마친 뒤, 실제 CLI 실행 허가 직전에 `AWBS_HOME/paid-calls.json`에 순번을 동기화한다. 그 전의 슬롯 대기·준비 실패·취소는 차감하지 않는다. 허가 직전 차감 뒤의 실패·중단은 소비하며, 재시작·프로젝트 초기화로 횟수가 돌아오지 않는다. 이 파일을 지우거나 새 홈으로 한도를 우회하지 않는다.
 - 이전 이름 `AWBS_AGENT_CALL_LIMIT`도 읽는다. 두 이름을 함께 쓸 때 값이 다르면 시작을 거부한다. M8 검증 동안 owner 결정은 `AWBS_CALL_LIMIT=30`, `AWBS_AGENT_MAX_EFFORT=high`였다. 실사용(2026-12-01)에서 owner는 `AWBS_CALL_LIMIT=unlimited`(한도 없음)를 골랐다. 이 개발 시험은 가짜 CLI만 쓴다.
 - 하위 Agent는 끈다. 시도에 하위 Agent 정의가 켜져 있으면 실행을 거부한다. 별도 유료 세션을 장부 밖에서 만들지 않기 위해서다. 횟수는 Runner가 직접 허가한 CLI의 수이며 돈의 총액 제한이 아니다. Agent나 CI가 셸 안에서 다른 유료 CLI를 직접 실행하는 것까지 가로채지는 않는다. 검증 지시·pipeline에서 그런 실행을 허용하지 않는다.

@@ -24,7 +24,7 @@ const RESUME_NOTE = `${RESUME_PAID} 이미 만든 작업 폴더의 변경은 그
 const REASON_COPY: Record<string, InterruptCopy> = {
   reboot: { what: 'Runner PC가 재부팅되어 실행이 끊겼습니다.', next: `Runner가 다시 연결되면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
   power_off: { what: 'Runner PC가 꺼져 실행이 끊겼습니다.', next: `PC를 켜고 Runner가 연결되면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
-  usage_limit: { what: 'AI 사용량 한도에 닿아 실행을 멈췄습니다.', next: `사용량이 다시 생기면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
+  usage_limit: { what: 'AI 사용량 한도에 닿아 실행을 멈췄습니다.', next: `사용량이 갱신되면 Runner가 같은 시도를 자동으로 이어 합니다. 갱신 뒤에도 이어 하지 않으면 「재개 요청」을 누르세요. ${RESUME_NOTE}` },
   host_changed: { what: 'Runner PC가 바뀌어 이전 PC의 실행을 중단으로 닫았습니다.', next: `새 PC의 Runner가 연결되면 「재개 요청」을 누르세요. 이전 PC의 작업 폴더는 이어 쓰지 못합니다. ${RESUME_PAID}` },
   // ↑ 작업 폴더를 이어 쓴다는 공통 문장은 붙이지 않는다. PC가 바뀌면 이전 PC의 폴더를 쓰지 못한다(Codex 리뷰 P3-4).
   unknown: { what: 'Runner의 생존 신호(heartbeat)가 끊겨 실행을 중단으로 닫았습니다.', next: `Runner PC와 연결 상태를 확인한 뒤 「재개 요청」을 누르세요. ${RESUME_NOTE}` },

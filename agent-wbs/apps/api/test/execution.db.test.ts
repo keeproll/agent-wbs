@@ -284,6 +284,28 @@ test('0% 보고는 리셋 시각 전까지만 막고, 리셋이 지나면 새 �
   const retry = await next(a); expect(retry.attempt).not.toBe(a.attempt);
 });
 
+// 2026-12-01 owner: 구독 사용량을 다 쓰면 실패가 아니라 갱신 대기다. 팀장이 「재개 요청」을 누르지 않아도 갱신 뒤 같은 시도를 이어 한다.
+test('사용량 소진 중단(usage_limit): 재개 job을 스스로 넣고, 갱신 전에는 배정하지 않으며, 자동 재시도 횟수에 넣지 않는다', async () => {
+  const a = await running('dev');
+  await owner.query('set session_replication_role=replica'); await owner.query('truncate agent_usage'); await owner.query('set session_replication_role=origin');
+  expect((await post('usage',{ agent:'Codex',remainPct:0 })).statusCode).toBe(204);
+  const interrupted = await post(`attempts/${a.attempt}/interrupt`,{ fence:a.fence,reason:'usage_limit',at:new Date().toISOString() });
+  expect(interrupted.statusCode,interrupted.body).toBe(200);
+  expect((await get(`tasks/${a.key}`)).json()).toMatchObject({ lifecycleStatus:'paused' });
+  const queued = (await owner.query<{ dedup_key: string; payload: { kind: string; leaderRequested: boolean } }>(
+    "select dedup_key,payload from runner_jobs where kind='attempt' and state='queued' and payload->>'taskKey'=$1",[a.key])).rows;
+  expect(queued).toEqual([{ dedup_key:`usage:${a.attempt}`,payload:expect.objectContaining({ kind:'dev',leaderRequested:true }) }]);
+  expect((await owner.query("select count(*)::int n from task_history where task=$1 and kind='사용량 소진 — 갱신 뒤 자동 재개 대기'",[a.id])).rows).toEqual([{ n:1 }]);
+  // 갱신 시각을 모르는 0%(Codex)는 보고 뒤 60분 동안 배정하지 않는다.
+  expect((await post('jobs/claim',{ kinds:['attempt'],capacity:20 })).statusCode).toBe(204);
+  // agent_usage는 고칠 수 없는 기록이라 시험에서만 복제 모드로 보고 시각을 61분 전으로 옮긴다.
+  await owner.query('set session_replication_role=replica'); await owner.query("update agent_usage set created_at=now()-interval '61 minutes' where agent='Codex'"); await owner.query('set session_replication_role=origin');
+  await post(`jobs/${a.job}/release`,{ fence:a.fence,hostId:'host-a',proof:{ kind:'no_process',bootId:'boot-a' },at:new Date().toISOString() });
+  const resumed = await next(a);
+  expect(resumed.attempt).not.toBe(a.attempt);
+  expect((await owner.query('select status,kind,resumed_from from task_attempts where id=$1',[resumed.attempt])).rows).toEqual([{ status:'running',kind:'dev',resumed_from:a.attempt }]);
+});
+
 test('QA 프로세스 오류는 검증 FAIL이 아니며 같은 종류의 새 시도를 자동으로 두 번만 만든다', async () => {
   let a = await running('qa'); await check(a);
   for (let i = 0; i < 3; i++) {

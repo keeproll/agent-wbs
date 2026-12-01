@@ -12,10 +12,16 @@ import { RunnerRepository, required, type Job, type Task, type Attempt } from '.
 import { effortCap } from '../policy/effort-cap.ts';
 import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 import { resourcePressure, type PressureResources } from './swap.ts';
+import { usageWaits } from './usage.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
 const NO_SLOT_JOBS = ['repo_check', 'github_check', 'merge_followup', 'stop_attempt'];
+/**
+ * Codex·Claude를 함께 쓰는 유료 Planning 계열 job. 어느 한 Agent라도 사용량 소진이면 배정하지 않고 갱신을 기다린다(runner/usage.ts).
+ * 시도(attempt)는 담당 Agent 하나만 쓰므로 실행 등급 판정(USAGE_EXHAUSTED)이 그 Agent만 본다 — 다른 Agent의 시도는 계속한다.
+ */
+export const PAID_PLANNING_JOBS = ['bootstrap', 'input_diff', 'planning', 'estimate', 'split', 'design_apply'];
 function rejection(reasons: string[]): never { throw new PlatformError('CLAIM_REJECTED', { reasons }); }
 const kindOf = (job: Job) => job.payload.kind as AttemptKind;
 const previous = (history: Attempt[]) => history.at(-1);
@@ -187,6 +193,8 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
         }
         const reasons = await capacityReasons(repo, candidate, agent, slots, true, capacity);
         if (capacity === 0 || reasons.length) continue;
+        // 사용량 소진 대기는 실패가 아니다. job은 대기열에 그대로 두고, 갱신 시각(또는 다시 확인 시각)이 지나면 배정한다.
+        if (PAID_PLANNING_JOBS.includes(candidate.kind) && (await usageWaits(repo.client)).length) continue;
       }
       const authority = await repo.authority();
       if (EXTERNAL_JOBS.includes(candidate.kind) && (authority?.state !== 'granted' || githubWriteBlocked(await repo.githubSettings(), await repo.now()))) continue;
@@ -264,6 +272,32 @@ async function attemptPayload(repo: RunnerRepository, task: Task, kind: AttemptK
   return { taskKey: task.task_key, kind, agent, branch: taskBranch(task.task_key, authority?.generation ?? 1),
     baseCommit: input?.commit_sha ?? prev?.head_sha, inputVersion: input?.v ?? 1, instructions: { ...spec, ...(checklist && { checklist }) },
     evidenceInvalidated:task.status === 'verifying' && prev?.verification_disposition === 'stale',...extra };
+}
+
+/**
+ * 사용량 소진으로 중단된 시도(interrupt reason=usage_limit)를 갱신 뒤 자동으로 이어 할 job을 넣는다(2026-12-01 owner).
+ * - 팀장 「재개 요청」과 같은 재개 job이다(leaderRequested). 실행 등급 판정이 남은 사용량 0%인 동안 배정을 막고(USAGE_EXHAUSTED), 갱신 뒤 배정한다.
+ * - 중단(interrupted)은 자동 재시도·재작업 횟수에 들어가지 않는다(attemptPolicyCounts).
+ * - requestRun과 달리 지금 배정 가능 여부(checkAttempt)를 보지 않는다. 지금은 당연히 소진이라 막히기 때문이다.
+ */
+export async function queueUsageResume(repo: RunnerRepository, task: Task, attempt: Attempt, epoch: number) {
+  if (await repo.openJob(task.task_key)) return null;
+  const payload = await attemptPayload(repo, task, attempt.kind as AttemptKind, { leaderRequested: true });
+  if (!payload.baseCommit) return null;
+  const id = await repo.enqueue(task.project_id, epoch, 'attempt', payload, `usage:${attempt.id}`);
+  await repo.historyEvent(task, '사용량 소진 — 갱신 뒤 자동 재개 대기', { jobId: id, kind: attempt.kind, agent: payload.agent });
+  return id ?? null;
+}
+
+/**
+ * 사용량 소진으로 끝난 Planning·추정·분할·설계 반영 job을 같은 내용으로 다시 넣는다. 배정은 사용량이 갱신될 때까지 막힌다(claim).
+ * 처음 job ID(usageResumeOf)를 실어 Runner가 그 job의 진행 기록을 이어 쓰게 한다 — 이미 받은 답을 다시 사지 않는다.
+ * 초기 분석·입력 변경 분석은 단계 표가 있으므로 project/jobs.ts syncPlanningJob이 같은 단계부터 이어 할 job을 만든다.
+ */
+export async function requeueAfterUsage(repo: RunnerRepository, job: Job) {
+  if (['bootstrap', 'input_diff'].includes(job.kind)) return null;
+  const payload = job.kind === 'design_apply' ? job.payload : { ...job.payload, usageResumeOf: (job.payload.usageResumeOf as string | undefined) ?? job.id };
+  return await repo.enqueue(job.project_id, job.epoch, job.kind, payload, `usage:${job.id}:${String(job.fence)}`, job.generation) ?? null;
 }
 
 export async function requestRun(repo: RunnerRepository, task: Task, kind: AttemptKind, epoch: number) {

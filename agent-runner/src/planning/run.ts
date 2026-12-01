@@ -6,6 +6,7 @@ import { ANALYSIS_ORDER, type AgentName, type PlanningAgent, type PlanningAgents
 import type { PlanningCheckpoint, PlanningCheckpoints } from './checkpoint.ts';
 import { PlanningReporter, PlanningStopped } from './reporter.ts';
 import { fingerprint } from './binding.ts';
+import { usageExhaustedIn, type UsageExhaustedError } from '../cli/usage-limit.ts';
 
 /**
  * 준비 단계가 쓰는 로컬 작업 공간 포트. 실제 구현은 Git 안전 계층(src/git)과 GitHub 어댑터(src/github)를 묶어 연결한다.
@@ -111,6 +112,8 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
     }
     catch (error) {
       if (error instanceof PlanningStopped) throw error;
+      // 구독 사용량 소진은 Agent 답의 실패가 아니다. 형식 수정 요청도 하지 않고 그대로 올린다(job은 USAGE_EXHAUSTED로 끝난다).
+      if (usageExhaustedIn(error)) throw usageExhaustedIn(error) as UsageExhaustedError;
       throw new PlanningAgentFailed(agent.name, question, error instanceof Error ? error.message : String(error));
     }
   }

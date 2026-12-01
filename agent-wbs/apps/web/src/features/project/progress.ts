@@ -9,6 +9,7 @@
  */
 import { RUN_FAILURE_COPY } from '@awbs/shared';
 import { formatDateTime } from '../../shared/format.ts';
+import { usageWaitLine } from '../../shared/usage-wait.ts';
 import type { BootProject } from './labels.ts';
 
 export type BootProgress = BootProject['bootstrap']['progress'];
@@ -32,6 +33,15 @@ export function waitCopy(wait: BootWait): { what: string; next: string; short: s
         what: `유료 AI 호출 한도에 도달해 Runner가 AI 실행을 꺼 두었습니다${count}. 한도가 늘기 전에는 분석이 시작되지 않습니다.`,
         next: '관리자(owner)에게 유료 호출 한도를 올려 달라고 요청하세요. 한도가 늘면 Runner가 자동으로 이어서 진행합니다.',
         short: '유료 호출 한도 도달',
+      };
+    }
+    case 'usage': {
+      // 2026-12-01 owner: 구독 사용량을 다 쓰면 실패가 아니라 갱신 대기다. 갱신되면 같은 단계부터 자동으로 이어 한다.
+      const lines = wait.usage.map(usageWaitLine);
+      return {
+        what: `${lines.length ? lines.join(' · ') : '사용량 소진 — 갱신 대기'}. 초기 분석은 Codex·Claude를 함께 쓰므로 사용량이 갱신될 때까지 시작하지 않습니다.`,
+        next: '할 일은 없습니다. 갱신되면 Runner가 멈춘 단계부터 자동으로 이어 하고, 이미 끝난 Agent 답은 다시 사지 않습니다.',
+        short: '사용량 소진 — 갱신 대기',
       };
     }
     case 'runner_offline':

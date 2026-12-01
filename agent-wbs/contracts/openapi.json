@@ -25311,7 +25311,7 @@
     "/api/runner/attempts/{attemptId}/interrupt": {
       "post": {
         "operationId": "interruptAttempt",
-        "summary": "실행 중단 보고 → Task paused",
+        "summary": "실행 중단 보고 → Task paused. reason=usage_limit(구독 사용량 소진)이면 서버가 갱신 뒤 자동 재개할 job을 넣는다",
         "tags": [
           "runner"
         ],
@@ -25386,7 +25386,7 @@
         },
         "responses": {
           "200": {
-            "description": "실행 중단 보고 → Task paused",
+            "description": "실행 중단 보고 → Task paused. reason=usage_limit(구독 사용량 소진)이면 서버가 갱신 뒤 자동 재개할 job을 넣는다",
             "headers": {
               "Idempotency-Replayed": {
                 "schema": {
@@ -33552,7 +33552,7 @@
     "/api/runner/jobs/{id}/finish": {
       "post": {
         "operationId": "finishJob",
-        "summary": "작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED",
+        "summary": "작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED. 구독 사용량 소진은 error.code=USAGE_EXHAUSTED(실패로 끝내지 않고 갱신 뒤 같은 단계부터 이어 할 job을 서버가 다시 넣는다)",
         "tags": [
           "runner"
         ],
@@ -33634,7 +33634,7 @@
         },
         "responses": {
           "204": {
-            "description": "작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED",
+            "description": "작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED. 구독 사용량 소진은 error.code=USAGE_EXHAUSTED(실패로 끝내지 않고 갱신 뒤 같은 단계부터 이어 할 job을 서버가 다시 넣는다)",
             "headers": {
               "Idempotency-Replayed": {
                 "schema": {
@@ -38330,6 +38330,9 @@
                   },
                   "planning": {
                     "type": "null"
+                  },
+                  "usageResumeOf": {
+                    "$ref": "#/components/schemas/Id"
                   }
                 }
               }
@@ -38435,6 +38438,9 @@
                         "type": "string"
                       }
                     }
+                  },
+                  "usageResumeOf": {
+                    "$ref": "#/components/schemas/Id"
                   }
                 }
               }
@@ -38523,6 +38529,9 @@
                   },
                   "planning": {
                     "type": "null"
+                  },
+                  "usageResumeOf": {
+                    "$ref": "#/components/schemas/Id"
                   }
                 }
               }
@@ -38599,6 +38608,9 @@
                   },
                   "policy": {
                     "$ref": "#/components/schemas/EstimatePolicy"
+                  },
+                  "usageResumeOf": {
+                    "$ref": "#/components/schemas/Id"
                   }
                 }
               }
@@ -38781,6 +38793,9 @@
                         }
                       }
                     }
+                  },
+                  "usageResumeOf": {
+                    "$ref": "#/components/schemas/Id"
                   }
                 }
               }
@@ -46260,12 +46275,14 @@
                               "retryAt",
                               "busyJobs",
                               "github",
-                              "leaseUntil"
+                              "leaseUntil",
+                              "usage"
                             ],
                             "properties": {
                               "reason": {
                                 "enum": [
                                   "paid_limit",
+                                  "usage",
                                   "runner_offline",
                                   "lease_expired",
                                   "resources",
@@ -46369,6 +46386,45 @@
                                     "type": "null"
                                   }
                                 ]
+                              },
+                              "usage": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "agent",
+                                    "resetAt",
+                                    "recheckAt"
+                                  ],
+                                  "properties": {
+                                    "agent": {
+                                      "enum": [
+                                        "Codex",
+                                        "Claude"
+                                      ]
+                                    },
+                                    "resetAt": {
+                                      "anyOf": [
+                                        {
+                                          "$ref": "#/components/schemas/Timestamp"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "recheckAt": {
+                                      "anyOf": [
+                                        {
+                                          "$ref": "#/components/schemas/Timestamp"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                }
                               }
                             }
                           },
@@ -50674,7 +50730,8 @@
                 "agent",
                 "remainPct",
                 "resetAt",
-                "at"
+                "at",
+                "wait"
               ],
               "properties": {
                 "agent": {
@@ -50697,6 +50754,42 @@
                 },
                 "at": {
                   "$ref": "#/components/schemas/Timestamp"
+                },
+                "wait": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "resetAt",
+                        "recheckAt"
+                      ],
+                      "properties": {
+                        "resetAt": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Timestamp"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "recheckAt": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Timestamp"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }

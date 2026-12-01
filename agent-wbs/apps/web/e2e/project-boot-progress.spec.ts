@@ -13,7 +13,7 @@ const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
 const NOW = new Date('2026-11-05T20:00:00+09:00'); // = T0
 const ago = (seconds: number) => new Date(NOW.getTime() - seconds * 1000).toISOString();
 const step = (page: Page, key: string) => page.locator(`[data-step="${key}"]`);
-const wait = (over: Partial<NonNullable<Progress['wait']>>) => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, ...over }) as NonNullable<Progress['wait']>;
+const wait = (over: Partial<NonNullable<Progress['wait']>>) => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, usage: [], ...over }) as NonNullable<Progress['wait']>;
 
 async function shot(page: Page, name: string) {
   const dir = process.env.AWBS_PROGRESS_SHOTS;
@@ -90,6 +90,26 @@ test('한도 대기: 다시 시도 뒤 queued — 한도 n/n회 · 할 일 · �
   for (const text of await page.locator('.rpt-li').allInnerTexts()) expect(text).not.toMatch(CODE);
   await expect(page.locator('.rpt-li').first()).toContainText('팀장 다시 시도 — WBS 초안 작성부터');
   await shot(page, '2-paid-limit');
+});
+
+test('사용량 소진 대기(2026-12-01 owner): 실패가 아니라 노란 대기 배너에 Agent별 갱신 예상 시각, 할 일 없음, 코드값 없음', async ({ page }) => {
+  await open(page, bootProject({
+    runNo: 1, status: 'queued', steps: steps('claude', 'wait'),
+    progress: { state: 'waiting', at: T0, step: null, runnerJob: { state: 'queued', since: ago(120) },
+      wait: wait({ reason: 'usage', usage: [{ agent: 'Claude', resetAt: '2026-11-05T13:00:00.000Z', recheckAt: null }, { agent: 'Codex', resetAt: null, recheckAt: '2026-11-05T11:30:00.000Z' }] }),
+      calls: { count: 2, current: null } },
+  }));
+  const banner = page.getByTestId('boot-wait');
+  await expect(banner).toHaveAttribute('data-reason', 'usage');
+  await expect(banner).toContainText('사용량 소진 — Claude 갱신 대기(예상 2026-11-05 22:00)');
+  await expect(banner).toContainText('사용량 소진 — Codex 갱신 시각 모름(2026-11-05 20:30에 다시 확인)');
+  await expect(banner).toContainText('갱신되면 Runner가 멈춘 단계부터 자동으로 이어 하고');
+  await expect(page.getByTestId('boot-fail')).toHaveCount(0);
+  await expect(page.locator('.bspin')).toHaveCount(0);
+  const text = await page.locator('main').innerText();
+  expect(text).not.toMatch(CODE);
+  expect(text).not.toMatch(/\busage\b/);
+  await shot(page, '6-usage-wait');
 });
 
 test('Runner 끊김: 진행 중이던 단계는 「멈춤」, 배너는 하나에 마지막 생존 보고 시각을 보인다', async ({ page }) => {

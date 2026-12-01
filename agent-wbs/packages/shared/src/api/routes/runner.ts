@@ -164,6 +164,11 @@ const JudgedProposal = Type.Union([
   }),
 ]);
 const planningRun = { planningJobId: c.Id, runNo: c.PositiveInt4, version: c.PositiveInt4 };
+/**
+ * 사용량 소진으로 다시 넣은 job이 처음 job의 진행 기록(저장점)을 이어 쓰도록 처음 job ID를 알려 준다(2026-12-01 owner).
+ * 왜: Planning·추정·분할의 진행 기록은 job ID로 찾는다. 이미 받은 답을 다시 사지 않으려면 같은 기록을 열어야 한다.
+ */
+const usageResume = { usageResumeOf: Opt(c.Id) };
 const tech = {
   techDecisionVersion: c.Sha256,
   techDecisions: List(Type.Object({
@@ -198,12 +203,14 @@ export const ClaimedJob = Type.Union(
       policy: c.Json,
       proposal: JudgedProposal,
       planning: Type.Null(),
+      ...usageResume,
     }),
     Job('planning', {
       tasks: JudgedTasks,
       policy: c.Json,
       proposal: Type.Null(),
       planning: Type.Object({ id: c.Id, title: Text, scope: Type.String() }),
+      ...usageResume,
     }),
     // 기존 Task 재판단은 CP·세션 없이 대상 Task가 있어야 한다.
     Job('planning', {
@@ -211,10 +218,11 @@ export const ClaimedJob = Type.Union(
       policy: c.Json,
       proposal: Type.Null(),
       planning: Type.Null(),
+      ...usageResume,
     }),
     // 재판단(M2-08)도 같은 모양이고, 이유·대상 역할은 policy.rejudge에 싣는다.
-    Job('estimate', { tasks: JudgedTasks, policy: m.EstimatePolicy }),
-    Job('split', { tasks: JudgedTasks, policy: c.Json, wbs: WbsSnapshot }),
+    Job('estimate', { tasks: JudgedTasks, policy: m.EstimatePolicy, ...usageResume }),
+    Job('split', { tasks: JudgedTasks, policy: c.Json, wbs: WbsSnapshot, ...usageResume }),
     Job('attempt', {
       taskKey: c.TaskKey,
       kind: c.AttemptKind,
@@ -480,7 +488,7 @@ export const runnerOperations = [
     id: 'interruptAttempt',
     method: 'POST',
     path: '/api/runner/attempts/:attemptId/interrupt',
-    summary: '실행 중단 보고 → Task paused',
+    summary: '실행 중단 보고 → Task paused. reason=usage_limit(구독 사용량 소진)이면 서버가 갱신 뒤 자동 재개할 job을 넣는다',
     body: Body({
       fence,
       reason: AnyOf('reboot', 'power_off', 'usage_limit', 'error'),
@@ -987,7 +995,7 @@ export const runnerOperations = [
     id: 'finishJob',
     method: 'POST',
     path: '/api/runner/jobs/:id/finish',
-    summary: '작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED',
+    summary: '작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED. 구독 사용량 소진은 error.code=USAGE_EXHAUSTED(실패로 끝내지 않고 갱신 뒤 같은 단계부터 이어 할 job을 서버가 다시 넣는다)',
     body: Body({
       fence,
       status: AnyOf('done', 'failed', 'cancelled'),

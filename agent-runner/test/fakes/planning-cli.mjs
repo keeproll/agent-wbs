@@ -25,6 +25,22 @@ if (!method) throw new Error('가짜 CLI가 모르는 질문입니다.');
 const scenarioPath = `${process.argv[1]}.scenario.json`;
 const scenario = existsSync(scenarioPath) ? JSON.parse(readFileSync(scenarioPath, 'utf8')) : {};
 if (scenario.fail === method) process.exit(1);
+// 구독 사용량 한도로 끝나는 호출(usageLimit: 질문 이름). 모양은 cli/usage-limit.ts 머리말의 근거와 같다.
+// Claude: rate_limit_event status=rejected(+resetsAt) 뒤 is_error 결과. Codex: error·turn.failed의 「You've hit your usage limit」.
+if (scenario.usageLimit === method) {
+  if (name === 'Codex') {
+    const message = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again in 2 hours 13 minutes.";
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fake-session' }));
+    console.log(JSON.stringify({ type: 'error', message }));
+    console.log(JSON.stringify({ type: 'turn.failed', error: { message } }));
+  } else {
+    const resetsAt = scenario.usageReset ?? 1796558400;
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session' }));
+    console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 1, resetsAt, status: 'rejected' } } } }));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: `Claude AI usage limit reached|${String(resetsAt)}` }));
+  }
+  process.exit(1);
+}
 const request = JSON.parse(prompt.slice(prompt.lastIndexOf('\n요청: ') + 5));
 const fake = new FakeAgent(name);
 const result = await fake[method](request);

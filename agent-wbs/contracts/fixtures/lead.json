@@ -1068,7 +1068,8 @@
      "agent": "Claude",
      "remainPct": 64,
      "resetAt": null,
-     "at": "2026-11-25T01:02:03.123456Z"
+     "at": "2026-11-25T01:02:03.123456Z",
+     "wait": null
     }
    ],
    "externalWrite": {

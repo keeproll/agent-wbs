@@ -2,10 +2,11 @@
  * 초기 분석 진행 표시 문구(features/project/progress.ts). 대기 이유마다 무슨 일·할 일이 있고 코드값이 없다.
  */
 import { describe, expect, test } from 'vitest';
+import { formatDateTime } from '../src/shared/format.ts';
 import { formatElapsed, runningLine, sinceOf, waitCopy, type BootProgress, type BootWait } from '../src/features/project/progress.ts';
 
 const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
-const wait = (over: Partial<BootWait>): BootWait => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, ...over });
+const wait = (over: Partial<BootWait>): BootWait => ({ reason: 'pending', paidUsed: null, paidLimit: null, lastHeartbeatAt: null, retryAt: null, busyJobs: 0, github: null, leaseUntil: null, usage: [], ...over });
 const progress = (over: Partial<BootProgress>): BootProgress => ({
   at: '2026-11-30T09:00:00.000Z', state: 'running', runnerJob: { state: 'started', since: '2026-11-30T08:50:00.000Z' }, step: null,
   calls: { count: 0, current: null }, wait: null, failure: null, paid: null, ...over,
@@ -53,6 +54,20 @@ describe('waitCopy', () => {
       expect(copy.what.length, reason).toBeGreaterThan(10);
       expect(`${copy.what} ${copy.next} ${copy.short}`, reason).not.toMatch(CODE);
     }
+  });
+});
+
+describe('사용량 소진 대기(2026-12-01 owner)', () => {
+  test('갱신 시각을 알면 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」, 모르면 다시 확인 시각, 코드값 없음', () => {
+    const copy = waitCopy(wait({ reason: 'usage', usage: [
+      { agent: 'Claude', resetAt: '2026-12-02T06:00:00.000Z', recheckAt: null },
+      { agent: 'Codex', resetAt: null, recheckAt: '2026-12-01T12:00:00.000Z' },
+    ] }));
+    expect(copy.what).toContain(`사용량 소진 — Claude 갱신 대기(예상 ${formatDateTime('2026-12-02T06:00:00.000Z')})`);
+    expect(copy.what).toContain(`사용량 소진 — Codex 갱신 시각 모름(${formatDateTime('2026-12-01T12:00:00.000Z')}에 다시 확인)`);
+    expect(copy.short).toBe('사용량 소진 — 갱신 대기');
+    expect(copy.next).toContain('자동으로 이어');
+    expect(`${copy.what} ${copy.next} ${copy.short}`).not.toMatch(/USAGE|usage|[A-Z]+_[A-Z]+/);
   });
 });
 

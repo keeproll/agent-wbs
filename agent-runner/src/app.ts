@@ -324,6 +324,12 @@ export class RunnerApp {
       paidCalls: this.paidCalls,
       // CLI 출력의 남은 사용량(Claude rate_limit_event)을 모아 두면 주기 보고(reportUsage)가 서버로 보낸다(2026-11-30 운영 409: 보고가 한 번도 없었다).
       usage: (agent, reading) => { this.usage.update(agent, reading); },
+      // 구독 사용량 소진(owner 2026-12-01): 0%를 적고 곧바로 서버에 보낸다. 서버는 이 보고로 배정을 멈추고 갱신 뒤 다시 배정한다.
+      usageLimits: {
+        exhausted: async hit => { this.usage.exhausted(hit.agent, hit.resetAt ? new Date(hit.resetAt) : undefined); await this.reporter.reportUsage(this.usage); },
+        waiting: agent => { const until = this.usage.waitUntil(agent); const resetAt = this.usage.resetAt(agent); return until ? (resetAt ? { agent, resetAt } : { agent }) : null; },
+        flush: () => this.reporter.reportUsage(this.usage),
+      },
       sessions: this.sessions, heavy: this.heavy,
       canStart: (agent, slots, sessions) => this.reporter.canStart(agent, slots, sessions),
       budget: role => this.runner.policy?.subagentBudget[role] ?? 0,

@@ -55,6 +55,17 @@ test('유료 호출 한도 없음(2026-12-01 owner 결정): 준비 상태 표가
   expect(table).not.toContain('AWBS_CALL_LIMIT');
 });
 
+test('사용량 소진 대기(2026-12-01 owner): Agent별 사용량 칸에 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」, 다른 Agent는 정상', async ({ page }) => {
+  settingsApi(await fakeApi(page), { ...RUNNER_FULL, usage: [
+    { agent: 'Claude', remainPct: 0, resetAt: '2026-11-05T15:00:00.000Z', at: '2026-11-05T10:58:00.000Z', wait: { resetAt: '2026-11-05T15:00:00.000Z', recheckAt: null } },
+    { agent: 'Codex', remainPct: 40, resetAt: null, at: '2026-11-05T10:58:00.000Z', wait: null },
+  ] });
+  await page.goto('/settings/runner');
+  await expect(page.getByTestId('usage-wait-Claude')).toContainText('사용량 소진 — Claude 갱신 대기(예상 2026-11-06 00:00). 갱신되면 Runner가 멈춘 작업을 자동으로 이어 하고, 다른 Agent의 작업은 계속합니다.');
+  await expect(page.getByTestId('usage-wait-Codex')).toHaveCount(0);
+  await expect(page.getByText('사용량 소진 — 갱신 대기', { exact: true })).toHaveCount(1);
+});
+
 test('UAT-RUNNER-UI b: 가동률·중단 구간·남은 사용량/리셋을 보이고 유령 슬롯 행이 없다', async ({ page }) => {
   settingsApi(await fakeApi(page));
   await page.goto('/settings/runner');
