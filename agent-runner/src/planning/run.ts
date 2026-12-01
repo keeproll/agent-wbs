@@ -62,8 +62,6 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
   readonly job: J;
   readonly ctx: PlanningContext;
   readonly checkpoint: PlanningCheckpoint;
-  /** 입력 인자 없는 호출의 순번(Agent·질문별). call()의 저장 키에 쓴다. */
-  readonly #asked = new Map<string, number>();
 
   constructor(job: J, ctx: PlanningContext, checkpoint: PlanningCheckpoint) {
     this.job = job;
@@ -100,23 +98,16 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
     this.ctx.signal?.throwIfAborted();
     // 재시도의 job ID·resumeStep·usageResumeOf만 달라진 경우에도 같은 입력의 성공한 호출은 다시 사지 않는다.
     const payload = { ...this.job.payload, resumeStep: undefined, usageResumeOf: undefined };
-    // 입력 인자가 없는 호출(추정·Planning·분할 경로)도 성공한 답을 Agent별로 곧바로 저장한다(Codex 리뷰 PR #50 P1).
-    // 왜: 두 번째 Agent가 사용량 소진으로 멈추면, 묶음 저장 전이라 첫 Agent의 성공한 답이 남지 않아 이어 할 때 다시 샀다.
-    // 키는 job 내용(payload) + Agent + 질문 + 이 job에서 그 질문을 몇 번째로 했는지다. 앞 답은 저장된 값을 다시 쓰므로 이어 할 때도 순서가 같다.
-    // 진행 기록 파일은 job 단위(사용량 재개는 처음 job)라 다른 job의 답과 섞이지 않는다.
-    const ordinal = this.#asked.get(`${agent.name}:${question}`) ?? 0;
-    this.#asked.set(`${agent.name}:${question}`, ordinal + 1);
-    const key = input === undefined
-      ? `call:${agent.name}:${question}:#${String(ordinal)}:${fingerprint({ payload })}`
-      : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
-    const guard = (v: unknown): v is { value: T; hash: string } => {
+    const guard = (v: unknown): v is { value: unknown; hash: string } => {
       if (!v || typeof v !== 'object' || !('value' in v) || !('hash' in v)) return false;
       try { return v.hash === fingerprint(v.value); } catch { return false; }
     };
+    // 입력 인자를 주면 지금처럼 (job 내용 + 입력)으로 호출 결과 전체를 저장한다(이미 저장된 진행 기록과 키가 같다).
+    const key = input === undefined ? undefined : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
     const saved = key && this.checkpoint.output(key, guard);
-    if (saved) return structuredClone(saved.value);
+    if (saved) return structuredClone(saved.value) as T;
     try {
-      const value = await call(agent);
+      const value = await call(key ? agent : this.#remembering(agent, question, payload, guard));
       if (key) await this.checkpoint.saveOutput(key, { value, hash: fingerprint(value) }, guard);
       return value;
     }
@@ -127,6 +118,31 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
       throw new PlanningAgentFailed(agent.name, question, error instanceof Error ? error.message : String(error));
     }
   }
+
+  /**
+   * 입력 인자를 주지 않은 호출: Agent에게 실제로 보내는 질문(메서드 + 요청 본문, jobId 제외) 하나하나를 저장 키로 삼아
+   * 성공한 답을 곧바로 저장하고, 같은 질문이면 저장된 답을 돌려준다(Codex 리뷰 PR #50 P1: 사용량 재개 때 끝난 답 재구매).
+   * 왜 호출 순번이 아닌가(Codex 재리뷰 P1-2): 같은 job을 복구하면 이미 보고한 앞 Task를 건너뛰어 순번이 밀리고, 앞 Task의 답을 다음 Task에 썼다.
+   * 요청 본문에 대상 Task(taskKey·내용)와 질문 입력이 들어 있으므로 다른 Task·다른 질문의 답과 섞이지 않는다.
+   * Agent 메서드를 감싸기만 하므로 호출 함수는 한 번만 돈다(질문을 알아내려고 미리 실행하지 않는다).
+   */
+  #remembering(agent: PlanningAgent, question: string, payload: unknown, guard: (v: unknown) => v is { value: unknown; hash: string }): PlanningAgent {
+    return new Proxy(agent, { get: (target, method, receiver) => {
+      const member: unknown = Reflect.get(target, method, receiver);
+      if (typeof member !== 'function' || typeof method !== 'string') return member;
+      return async (...args: unknown[]) => {
+        // jobId는 job마다 다르다(사용량 재개는 새 job). 질문 내용이 아니므로 키에서 뺀다.
+        const request = args.map(arg => arg && typeof arg === 'object' && !Array.isArray(arg) ? { ...(arg as Record<string, unknown>), jobId: undefined } : arg);
+        const key = `call:${agent.name}:${question}:req:${method}:${fingerprint({ payload, request })}`;
+        const saved = this.checkpoint.output(key, guard);
+        if (saved) return structuredClone(saved.value);
+        const value: unknown = await (member as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        await this.checkpoint.saveOutput(key, { value, hash: fingerprint(value) }, guard);
+        return value;
+      };
+    } });
+  }
+
 
   /** 단계 메모·오류 메시지. 비밀값을 가리고 길이를 줄인다. */
   note(text: string): string {
