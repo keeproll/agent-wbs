@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { PlatformError } from '../platform/errors.ts';
 import { inEpoch } from '../platform/transaction.ts';
 import { RunnerRepository, required } from './repository.ts';
-import { assertExternal, caps, claim, checkedJob, release, requestRun, runGrade, start, retryFailedAttempt, wireCaps, type Proof } from './service.ts';
+import { assertExternal, caps, claim, checkedJob, release, requestRun, runGrade, start, retryFailedAttempt, wireCaps, queueUsageResume, requeueAfterUsage, PAID_PLANNING_JOBS, type Proof } from './service.ts';
 import { reportAttemptObservation, reportConcurrency, reportHost } from './telemetry.ts';
 import { runnerState } from './state.ts';
 import { installResetRunner } from '../reset/routes.ts';
@@ -166,6 +166,16 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
       await repo.historyEvent(task, '시작 전 실패', { jobId:job.id,error:b.error ?? null });
     }
     await repo.state(job.id, b.status, b.error);
+    // 구독 사용량 소진(2026-12-01 owner): 실패로 끝내지 않고 같은 일을 다시 넣는다. 배정은 갱신 뒤다(runner/usage.ts).
+    // 초기 분석·입력 변경 분석은 repo.state → syncPlanningJob이 같은 단계부터 이어 할 job을 이미 넣었다.
+    if (b.status === 'failed' && b.error?.code === 'USAGE_EXHAUSTED' && PAID_PLANNING_JOBS.includes(job.kind) && !['bootstrap', 'input_diff'].includes(job.kind)) {
+      if (job.kind === 'design_apply') {
+        const driftId = String(job.payload.driftId);
+        const existing = await activeDesignApply(repo.client, job.project_id, driftId);
+        const next = existing ?? await repo.enqueue(job.project_id, job.epoch, job.kind, job.payload, `usage:${job.id}:${String(job.fence)}`, job.generation);
+        await linkDesignApply(repo.client, job.project_id, driftId, required(next));
+      } else await requeueAfterUsage(repo, job);
+    }
   }, 204);
   route('reconcileJob', async (repo, r) => {
     const b = body<{ fence: number; evidence: { outcome: 'none' | 'done' | 'partial'; checkedAt: string; detail: object } }>(r);
@@ -197,6 +207,11 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     await repo.closeAttempt(a, 'interrupted', new Date(b.at), { reason: b.reason, ...(b.cause !== undefined && { cause: b.cause }) });
     await repo.unconfirm(a.job);
     await repo.state(a.job, 'cancelled');
+    // 구독 사용량 소진은 팀장이 누를 일이 아니다(2026-12-01 owner). 갱신 뒤 같은 시도를 이어 할 job을 바로 넣어 둔다.
+    if (b.reason === 'usage_limit') {
+      const task = await repo.taskById(a.task);
+      if (task) await queueUsageResume(repo, task, a, (await repo.job(a.job))?.epoch ?? required(r.platform).epoch);
+    }
     return { taskStatus: 'paused' };
   });
   route('reportAttemptStatus', async (repo, r) => {

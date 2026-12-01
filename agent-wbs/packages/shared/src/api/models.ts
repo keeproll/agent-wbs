@@ -828,6 +828,7 @@ const jobView = <const T extends readonly string[]>(...keys: T) => ({
  * - calls: 이번 분석(같은 Planning 작업)의 유료 AI 호출 수와 지금 실행 중인 호출(Runner 준비 점검 paid_calls 장부 기준).
  * - failure: 이 분석의 가장 최근 실패. current=false면 지금 job보다 앞선 실행의 실패다(다시 시도 뒤 대기 중일 때 이유를 보인다).
  * - paid: Runner 유료 호출 장부 요약(준비 점검 paid_calls). reached면 Runner가 분석 job을 가져가지 않는다 — 실패 상태에서 「다시 시도」 전에 알린다.
+ *   unlimited면 owner가 한도를 「한도 없음」으로 두었다(limit=null, used=장부 전체 사용 수, 2026-12-01 owner 결정).
  * 코드값은 보내지 않고 종류(kind)만 보낸다. 문장은 화면이 shared RUN_FAILURE_COPY로 만든다.
  */
 const BootProgress = obj({
@@ -840,7 +841,7 @@ const BootProgress = obj({
     current: Nullable(obj({ n: c.PositiveInt4, agent: AnyOf('Codex', 'Claude'), at: c.Timestamp })),
   }),
   wait: Nullable(obj({
-    reason: AnyOf('paid_limit', 'runner_offline', 'lease_expired', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'),
+    reason: AnyOf('paid_limit', 'usage', 'runner_offline', 'lease_expired', 'resources', 'busy', 'github', 'cleanup', 'reconcile', 'pending'),
     paidUsed: Nullable(c.Count),
     paidLimit: Nullable(c.Count),
     lastHeartbeatAt: Nullable(c.Timestamp),
@@ -853,9 +854,14 @@ const BootProgress = obj({
     })),
     /** reason=lease_expired: 끝난 임대 기한. 임대가 끝난 job은 서버가 보고를 받지 않으므로 「실행 중」이 아니다(시계 여유 5초) */
     leaseUntil: Nullable(c.Timestamp),
+    /**
+     * reason=usage: 구독 사용량을 다 써서 갱신을 기다리는 Agent(2026-12-01 owner). 분석은 Codex·Claude를 함께 쓰므로 한쪽만 소진이어도 기다린다.
+     * resetAt: CLI가 알려 준 갱신 시각, recheckAt: 갱신 시각을 모를 때 다시 실행해 볼 시각. 다른 이유면 빈 목록.
+     */
+    usage: List(obj({ agent: AnyOf('Codex', 'Claude'), resetAt: Nullable(c.Timestamp), recheckAt: Nullable(c.Timestamp) })),
   })),
   failure: Nullable(obj({ kind: AnyOf(...RUN_FAILURE_KINDS), at: c.Timestamp, current: Type.Boolean() })),
-  paid: Nullable(obj({ used: Nullable(c.Count), limit: Nullable(c.Count), reached: Type.Boolean() })),
+  paid: Nullable(obj({ used: Nullable(c.Count), limit: Nullable(c.Count), reached: Type.Boolean(), unlimited: Type.Boolean() })),
 });
 const projectBase = {
   epoch: c.Epoch,
@@ -1133,7 +1139,12 @@ export const RunnerState = Type.Object(
         }),
       ),
     }),
-    usage: List(obj({ agent: c.Agent, remainPct: c.Pct, resetAt: Nullable(c.Timestamp), at: c.Timestamp })),
+    /**
+     * wait: 지금 사용량 소진으로 이 Agent의 유료 작업을 시작하지 않고 기다리는 중(2026-12-01 owner). 아니면 null.
+     * resetAt은 CLI가 알려 준 갱신 시각(그 시각 + 5초 뒤 자동 재개), recheckAt은 갱신 시각을 모를 때 다시 실행해 볼 시각(보고 + 60분).
+     */
+    usage: List(obj({ agent: c.Agent, remainPct: c.Pct, resetAt: Nullable(c.Timestamp), at: c.Timestamp,
+      wait: Nullable(obj({ resetAt: Nullable(c.Timestamp), recheckAt: Nullable(c.Timestamp) })) })),
     // 최근 중단 구간. to가 null이면 아직 끊긴 상태(P L6684)
     gaps: List(obj({ from: c.Timestamp, to: Nullable(c.Timestamp), reason: EndReason })),
     externalWrite: obj({ state: AnyOf('granted', 'blocked'), reason: MaybeStr }),

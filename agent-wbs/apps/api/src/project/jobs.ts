@@ -77,6 +77,24 @@ export async function syncPlanningJob(db: Db, runnerId: string, state: string, e
     return;
   }
   if (job.status === 'failed') return;
+  // 구독 사용량 소진(2026-12-01 owner): 실패가 아니다. 하던 단계를 대기로 되돌리고 같은 단계부터 이어 할 job을 넣는다.
+  // 배정은 사용량이 갱신될 때까지 막힌다(runner/service.ts claim). Runner는 같은 회차의 진행 기록을 이어 써서 이미 받은 답을 다시 사지 않는다.
+  if (state === 'failed' && error?.code === 'USAGE_EXHAUSTED') {
+    const keys: readonly string[] = job.kind === 'input_diff' ? INPUT_STEPS : BOOT_STEPS.filter((key) => !LEAD_STEPS.has(key));
+    const running = keys.filter((key) => progress.get(key) === 'run');
+    if (running.length) await resetSteps(db, id, running);
+    const epoch = (await db.query<{ epoch: number }>('select epoch from runner_jobs where id=$1', [runnerId])).rows[0]?.epoch;
+    try {
+      if (epoch !== undefined) {
+        const { resumePlanning } = await import('./service.ts');
+        await resumePlanning(db, job, epoch, '사용량 소진 — 갱신 뒤 자동으로 이어 함');
+        return;
+      }
+    } catch (resumeError) {
+      if (!(resumeError instanceof ProjectError)) throw resumeError;
+      // 이어 할 단계를 찾지 못하면 아래의 실패 처리로 팀장에게 알린다.
+    }
+  }
   if (state === 'done' && job.kind === 'input_diff' && INPUT_STEPS.every((key) => progress.get(key) === 'done')) {
     await db.query("update planning_jobs set status='done' where id=$1", [id]);
   } else {

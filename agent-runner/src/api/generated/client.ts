@@ -150,6 +150,7 @@ export type ClaimedJob = {
       })[];
     };
     planning: null;
+    usageResumeOf?: Id;
   };
 } | {
   id: Id;
@@ -171,6 +172,7 @@ export type ClaimedJob = {
       title: string;
       scope: string;
     };
+    usageResumeOf?: Id;
   };
 } | {
   id: Id;
@@ -188,6 +190,7 @@ export type ClaimedJob = {
     policy: Record<string, unknown>;
     proposal: null;
     planning: null;
+    usageResumeOf?: Id;
   };
 } | {
   id: Id;
@@ -203,6 +206,7 @@ export type ClaimedJob = {
       gradeChange?: Uuid | null;
     })[];
     policy: EstimatePolicy;
+    usageResumeOf?: Id;
   };
 } | {
   id: Id;
@@ -240,6 +244,7 @@ export type ClaimedJob = {
         type: DepType;
       })[];
     };
+    usageResumeOf?: Id;
   };
 } | {
   id: Id;
@@ -1295,7 +1300,7 @@ export interface Operations {
       204: undefined;
     };
   };
-  /** 실행 중단 보고 → Task paused */
+  /** 실행 중단 보고 → Task paused. reason=usage_limit(구독 사용량 소진)이면 서버가 갱신 뒤 자동 재개할 job을 넣는다 */
   interruptAttempt: {
     request: {
       params: {
@@ -2540,7 +2545,7 @@ export interface Operations {
       204: undefined;
     };
   };
-  /** 작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED */
+  /** 작업 종료. 설치 실패는 error.code=SUBAGENT_INSTALL_FAILED. 구독 사용량 소진은 error.code=USAGE_EXHAUSTED(실패로 끝내지 않고 갱신 뒤 같은 단계부터 이어 할 job을 서버가 다시 넣는다) */
   finishJob: {
     request: {
       params: {

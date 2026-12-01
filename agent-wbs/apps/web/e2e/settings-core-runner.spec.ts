@@ -39,6 +39,33 @@ test('UAT-RUNNER-UI a: 헤더·설정 연결 상태와 준비 상태 결과·조
   await expect(page.getByRole('button', { name: /Mock/ })).toHaveCount(0);
 });
 
+test('유료 호출 한도 없음(2026-12-01 owner 결정): 준비 상태 표가 「한도 없음 · n회 사용」을 사람이 읽는 문장으로 보이고 설정 글자(unlimited)는 없다', async ({ page }) => {
+  // detail은 agent-runner paidCallDetail(exec/paid-calls.ts)의 한도 없음 모양 그대로다.
+  const detail = ['AI 실행 예산 있음 · 한도 없음 · 48회 사용 · 최대 high · 하위 Agent 꺼짐(안전 경계 미검증, 유효 상한 0)',
+    '#48 2026-11-05T10:58:00.000Z job=00000000-0000-4000-8000-000000000048 Claude claude-opus high 결과=succeeded 종료=0'].join('\n');
+  const readiness = { at: '2026-11-05T10:58:00.000Z', items: [{ key: 'paid_calls', status: 'ok', detail, fix: '유료 호출 한도는 owner가 Runner 설정에서 정합니다.' }] } as const;
+  settingsApi(await fakeApi(page), { ...RUNNER_FULL, readiness: readiness as unknown as typeof RUNNER_FULL.readiness });
+  await page.goto('/settings/runner');
+  const ready = page.getByRole('region', { name: 'Runner 준비 상태' });
+  const row = ready.locator('.gtr', { hasText: '유료 AI 호출 한도' });
+  await expect(row).toContainText('정상');
+  await expect(row).toContainText('AI 실행 예산 있음 · 한도 없음 · 48회 사용');
+  const table = await row.innerText();
+  expect(table).not.toMatch(/unlimited/i);
+  expect(table).not.toContain('AWBS_CALL_LIMIT');
+});
+
+test('사용량 소진 대기(2026-12-01 owner): Agent별 사용량 칸에 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」, 다른 Agent는 정상', async ({ page }) => {
+  settingsApi(await fakeApi(page), { ...RUNNER_FULL, usage: [
+    { agent: 'Claude', remainPct: 0, resetAt: '2026-11-05T15:00:00.000Z', at: '2026-11-05T10:58:00.000Z', wait: { resetAt: '2026-11-05T15:00:00.000Z', recheckAt: null } },
+    { agent: 'Codex', remainPct: 40, resetAt: null, at: '2026-11-05T10:58:00.000Z', wait: null },
+  ] });
+  await page.goto('/settings/runner');
+  await expect(page.getByTestId('usage-wait-Claude')).toContainText('사용량 소진 — Claude 갱신 대기(예상 2026-11-06 00:00). 갱신되면 Runner가 멈춘 작업을 자동으로 이어 하고, 다른 Agent의 작업은 계속합니다.');
+  await expect(page.getByTestId('usage-wait-Codex')).toHaveCount(0);
+  await expect(page.getByText('사용량 소진 — 갱신 대기', { exact: true })).toHaveCount(1);
+});
+
 test('UAT-RUNNER-UI b: 가동률·중단 구간·남은 사용량/리셋을 보이고 유령 슬롯 행이 없다', async ({ page }) => {
   settingsApi(await fakeApi(page));
   await page.goto('/settings/runner');

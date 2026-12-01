@@ -12,6 +12,7 @@ import { useApi } from '../../shared/api/ApiProvider.tsx';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { useApiQuery } from '../../shared/api/queries.ts';
 import { formatDateTime } from '../../shared/format.ts';
+import { usageWaitLine } from '../../shared/usage-wait.ts';
 import { useRefreshError } from '../../shared/layout/MenuScreen.tsx';
 import { useSave } from '../../shared/state/useSave.tsx';
 import { BusyButton } from '../../shared/ui/BusyButton.tsx';
@@ -351,8 +352,11 @@ function CapacityCard({ runner }: { runner: RunnerState | undefined }) {
             const remain = usage?.remainPct;
             // 보고가 없으면 「사용량 모름」이다. 모름은 실행을 막지 않는다 — 0%만 막는다(G §6.2·§7.3, 2026-11-30 운영 409).
             // Codex CLI는 실행 출력에 남은 사용량을 주지 않아 늘 모름이고, Claude도 첫 실행 전에는 모른다.
+            // 소진 대기(서버 판정, 2026-12-01 owner): 갱신 시각(+5초) 또는 다시 확인 시각까지 이 Agent의 유료 작업을 시작하지 않는다.
+            const waiting = usage?.wait ? usageWaitLine({ agent, ...usage.wait }) : null;
             const st = remain === undefined ? { l: '사용량 모름', c: 'sc sc-none' }
-              : remain <= 0 ? { l: '한도 — 배정 보류', c: 'sc sc-bad' } : remain < 20 ? { l: '여유 적음', c: 'sc sc-warn' } : { l: '정상', c: 'sc sc-ok' };
+              : waiting ? { l: '사용량 소진 — 갱신 대기', c: 'sc sc-bad' }
+              : remain <= 0 ? { l: '갱신 시각 지남 — 다음 실행에서 확인', c: 'sc sc-warn' } : remain < 20 ? { l: '여유 적음', c: 'sc sc-warn' } : { l: '정상', c: 'sc sc-ok' };
             return (
               <div key={agent} className="agbox">
                 <div className="dp-h" style={{ margin: '0 0 6px' }}>
@@ -368,6 +372,7 @@ function CapacityCard({ runner }: { runner: RunnerState | undefined }) {
                   </span>
                   <span className="kv-l">리셋 예정</span><span className="kv-v mono">{at(usage?.resetAt)}</span>
                 </div>
+                {waiting && <p className="fhint" data-testid={`usage-wait-${agent}`} style={{ margin: '6px 0 0' }}>{waiting}. 갱신되면 Runner가 멈춘 작업을 자동으로 이어 하고, 다른 Agent의 작업은 계속합니다.</p>}
               </div>
             );
           })}

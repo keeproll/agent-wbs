@@ -6,6 +6,7 @@ import { ANALYSIS_ORDER, type AgentName, type PlanningAgent, type PlanningAgents
 import type { PlanningCheckpoint, PlanningCheckpoints } from './checkpoint.ts';
 import { PlanningReporter, PlanningStopped } from './reporter.ts';
 import { fingerprint } from './binding.ts';
+import { usageExhaustedIn, type UsageExhaustedError } from '../cli/usage-limit.ts';
 
 /**
  * 준비 단계가 쓰는 로컬 작업 공간 포트. 실제 구현은 Git 안전 계층(src/git)과 GitHub 어댑터(src/github)를 묶어 연결한다.
@@ -95,25 +96,53 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
 
   async call<T>(agent: PlanningAgent, question: string, call: (agent: PlanningAgent) => Promise<T>, input?: unknown): Promise<T> {
     this.ctx.signal?.throwIfAborted();
-    // 재시도의 job ID·resumeStep만 달라진 경우에도 같은 입력의 성공한 호출은 다시 사지 않는다.
-    const payload = { ...this.job.payload, resumeStep: undefined };
-    const key = input === undefined ? undefined : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
-    const guard = (v: unknown): v is { value: T; hash: string } => {
+    // 재시도의 job ID·resumeStep·usageResumeOf만 달라진 경우에도 같은 입력의 성공한 호출은 다시 사지 않는다.
+    const payload = { ...this.job.payload, resumeStep: undefined, usageResumeOf: undefined };
+    const guard = (v: unknown): v is { value: unknown; hash: string } => {
       if (!v || typeof v !== 'object' || !('value' in v) || !('hash' in v)) return false;
       try { return v.hash === fingerprint(v.value); } catch { return false; }
     };
+    // 입력 인자를 주면 지금처럼 (job 내용 + 입력)으로 호출 결과 전체를 저장한다(이미 저장된 진행 기록과 키가 같다).
+    const key = input === undefined ? undefined : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
     const saved = key && this.checkpoint.output(key, guard);
-    if (saved) return structuredClone(saved.value);
+    if (saved) return structuredClone(saved.value) as T;
     try {
-      const value = await call(agent);
+      const value = await call(key ? agent : this.#remembering(agent, question, payload, guard));
       if (key) await this.checkpoint.saveOutput(key, { value, hash: fingerprint(value) }, guard);
       return value;
     }
     catch (error) {
       if (error instanceof PlanningStopped) throw error;
+      // 구독 사용량 소진은 Agent 답의 실패가 아니다. 형식 수정 요청도 하지 않고 그대로 올린다(job은 USAGE_EXHAUSTED로 끝난다).
+      if (usageExhaustedIn(error)) throw usageExhaustedIn(error) as UsageExhaustedError;
       throw new PlanningAgentFailed(agent.name, question, error instanceof Error ? error.message : String(error));
     }
   }
+
+  /**
+   * 입력 인자를 주지 않은 호출: Agent에게 실제로 보내는 질문(메서드 + 요청 본문, jobId 제외) 하나하나를 저장 키로 삼아
+   * 성공한 답을 곧바로 저장하고, 같은 질문이면 저장된 답을 돌려준다(Codex 리뷰 PR #50 P1: 사용량 재개 때 끝난 답 재구매).
+   * 왜 호출 순번이 아닌가(Codex 재리뷰 P1-2): 같은 job을 복구하면 이미 보고한 앞 Task를 건너뛰어 순번이 밀리고, 앞 Task의 답을 다음 Task에 썼다.
+   * 요청 본문에 대상 Task(taskKey·내용)와 질문 입력이 들어 있으므로 다른 Task·다른 질문의 답과 섞이지 않는다.
+   * Agent 메서드를 감싸기만 하므로 호출 함수는 한 번만 돈다(질문을 알아내려고 미리 실행하지 않는다).
+   */
+  #remembering(agent: PlanningAgent, question: string, payload: unknown, guard: (v: unknown) => v is { value: unknown; hash: string }): PlanningAgent {
+    return new Proxy(agent, { get: (target, method, receiver) => {
+      const member: unknown = Reflect.get(target, method, receiver);
+      if (typeof member !== 'function' || typeof method !== 'string') return member;
+      return async (...args: unknown[]) => {
+        // jobId는 job마다 다르다(사용량 재개는 새 job). 질문 내용이 아니므로 키에서 뺀다.
+        const request = args.map(arg => arg && typeof arg === 'object' && !Array.isArray(arg) ? { ...(arg as Record<string, unknown>), jobId: undefined } : arg);
+        const key = `call:${agent.name}:${question}:req:${method}:${fingerprint({ payload, request })}`;
+        const saved = this.checkpoint.output(key, guard);
+        if (saved) return structuredClone(saved.value);
+        const value: unknown = await (member as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        await this.checkpoint.saveOutput(key, { value, hash: fingerprint(value) }, guard);
+        return value;
+      };
+    } });
+  }
+
 
   /** 단계 메모·오류 메시지. 비밀값을 가리고 길이를 줄인다. */
   note(text: string): string {

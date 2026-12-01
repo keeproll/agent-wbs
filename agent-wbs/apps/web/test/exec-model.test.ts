@@ -1,3 +1,4 @@
+import { formatDateTime } from '../src/shared/format.ts';
 import { describe, expect, it } from 'vitest';
 import {
   attemptCounters, deliveryView, flowOf, flowSteps, nextStep, pickAttempt, runnerReason, sortAttempts, sortVerifications, type ExecAttempt, type ExecVerification,
@@ -133,6 +134,9 @@ describe('실행할 수 없는 이유(P capReason L6097, 보고값 기반)', () 
     expect(runnerReason(r, 'Claude', 'T', reset)).toBe('');
     // 리셋 시각을 모르면 지났는지 알 수 없어 계속 막는다(서버와 같다).
     expect(runnerReason(runner({ usage: [{ agent: 'Claude', remainPct: 0, resetAt: null }] }), 'Claude', 'T', reset)).toContain('리셋 시각 미보고');
+    // 서버가 소진 대기를 판정했으면 그 문장(2026-12-01 owner): 갱신 뒤 자동으로 실행한다.
+    expect(runnerReason(runner({ usage: [{ agent: 'Codex', remainPct: 0, resetAt: null, wait: { resetAt: null, recheckAt: '2026-11-05T13:00:00.000Z' } }] }), 'Codex', 'T'))
+      .toBe(`사용량 소진 — Codex 갱신 시각 모름(${formatDateTime('2026-11-05T13:00:00.000Z')}에 다시 확인) — 갱신되면 자동으로 실행합니다.`);
   });
   it('이 Task의 보유가 미확인이면 종료 확인 전까지 보류', () => {
     expect(runnerReason(runner({ unconfirmedHolds: [{ taskKey: 'T' }] }), 'Claude', 'T'))

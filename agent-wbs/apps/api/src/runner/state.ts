@@ -2,6 +2,7 @@ import { fromDb, OBSERVATION_GRADE } from '@awbs/db';
 import { concurrency, parallelWidth, sumHolds, type ObservationKey } from '@awbs/shared';
 import { resourcePressure, type PressureResources } from './swap.ts';
 import { RunnerRepository, required } from './repository.ts';
+import { usageWaits } from './usage.ts';
 import { caps, githubWriteBlocked, wireCaps } from './service.ts';
 
 export async function runnerState(repo: RunnerRepository) {
@@ -54,7 +55,9 @@ export async function runnerState(repo: RunnerRepository) {
       adjustments:conc?.adjust ? [{ at:conc.created_at,...conc.adjust as object,by:'Runner' }] : [] },
     sessions:observations,unconfirmedHolds:holds.filter(h=>h.slot_state==='unconfirmed').map(h=>({ jobId:h.job,taskKey:tasks.find(t=>t.id===h.task)?.task_key ?? null,hostId:h.host_id,slots:h.slots })),
     observation:{ budget:cfg?.budget ?? { dev:0,qa:0 },profiles },
-    usage:(await repo.allUsage()).map(u=>({ agent:u.agent,remainPct:Number(u.remain_pct),resetAt:u.reset_at,at:u.created_at })),
+    usage:await (async () => { const waits = await usageWaits(repo.client);
+      return (await repo.allUsage()).map(u=>{ const w = waits.find(x=>x.agent===u.agent);
+        return { agent:u.agent,remainPct:Number(u.remain_pct),resetAt:u.reset_at,at:u.created_at,wait:w ? { resetAt:w.resetAt,recheckAt:w.recheckAt } : null }; }); })(),
     gaps:sessions.filter(s=>s.ended_at).slice(-6).reverse().map(s=>({ from:s.ended_at,to:sessions.find(n=>n.started_at>required(s.ended_at))?.started_at ?? null,reason:s.end_reason ?? 'unknown' })),
     externalWrite:{ state:githubBlocked ? 'blocked' : authority?.state ?? 'blocked',reason:authority?.state === 'blocked' ? authority.blocked_reason : githubBlocked ? 'GitHub 연결과 권한을 다시 확인하세요.' : authority?.blocked_reason ?? null },
   };

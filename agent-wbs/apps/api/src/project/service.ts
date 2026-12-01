@@ -474,7 +474,8 @@ export async function retryBootstrap(db: Db, body: { revision: number } | { revi
   return { jobId: await resumePlanning(db, job, epoch) };
 }
 
-export async function resumePlanning(db: Db, job: PlanningJob, epoch: number): Promise<string> {
+/** how: 진행 기록에 남길 「누가·왜」(기본 팀장 다시 시도, 사용량 소진 자동 재개는 project/jobs.ts syncPlanningJob). */
+export async function resumePlanning(db: Db, job: PlanningJob, epoch: number, how = '팀장 다시 시도'): Promise<string> {
   if (waitingForLead(job.kind, await steps(db, job.id))) {
     throw new ProjectError('INVALID_TRANSITION', { message: '팀장의 기술 결정 또는 초안 승인을 기다리고 있습니다.' });
   }
@@ -508,7 +509,7 @@ export async function resumePlanning(db: Db, job: PlanningJob, epoch: number): P
     job = { ...job, run_no: next ?? job.run_no + 1 };
   }
   await db.query("update planning_jobs set status='queued',fail=null where id=$1", [job.id]);
-  await log(db, job, `팀장 다시 시도 — ${STEP_LABEL[resumeStep] ?? resumeStep}부터`);
+  await log(db, job, `${how} — ${STEP_LABEL[resumeStep] ?? resumeStep}부터`);
   await followUpJob(db, job, epoch, { resumeStep, ...(base && { base }) });
   await changeEvent(db, job.project_id, { kind: 'planning_job', id: job.id }, 'planning');
   return job.id;

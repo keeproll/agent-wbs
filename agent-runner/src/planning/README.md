@@ -272,6 +272,7 @@ const outcome = await runPlanningJob(job, {
 | failed | `UNSUPPORTED_PAYLOAD` | 처리할 내용이 없거나 필수 값(planningJobId·runNo·version·wbs 등)이 없는 payload다 |
 | failed | `VERSION_CONFLICT` | 판단 전제(기술 결정·WBS)가 바뀌어 서버가 받지 않았다. 「다시 시도」가 새 스냅샷으로 다시 분석한다 |
 | failed | `CHECKPOINT_UNREADABLE` | 진행 기록을 읽지 못했다 |
+| failed | `USAGE_EXHAUSTED` | 구독 사용량을 다 썼다(2026-12-01 owner). 실패가 아니다. 단계 실패를 보고하지 않고, 형식 수정 요청도 하지 않는다. 서버가 갱신 뒤 같은 단계부터 이어 할 job을 넣는다 |
 | failed | 서버 오류 코드 | 서버가 보고를 거부했다(예: `VERSION_CONFLICT`) |
 | lost | `LEASE_LOST`·`EPOCH_MISMATCH`·`AUTHENTICATION_FAILED` | 더 보고하지 않는다 |
 

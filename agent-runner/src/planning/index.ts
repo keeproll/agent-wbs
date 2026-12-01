@@ -7,6 +7,7 @@ import { PlanningReportFailed, PlanningStopped } from './reporter.ts';
 import { bootstrapPayload, inputDiffPayload, PlanningPayloadError } from './payload.ts';
 import { JobRun, PlanningAgentFailed, type PlanningContext, type PlanningOutcome } from './run.ts';
 import { runEstimate, runPlanning, runSplit } from './tasks.ts';
+import { usageExhaustedIn } from '../cli/usage-limit.ts';
 
 export type { PlanningContext, PlanningOutcome, PlanningWorkspace } from './run.ts';
 export type { PlanningAgent, PlanningAgents } from './agents.ts';
@@ -42,12 +43,15 @@ async function run(job: PlanningJob, ctx: PlanningContext): Promise<PlanningOutc
         const payload = inputDiffPayload(job);
         return await runInputDiff(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, payload.workKey, payload.runNo)), payload);
       }
-      case 'planning': return await runPlanning(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, `planning:${job.id}`, 1)));
-      case 'estimate': return await runEstimate(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, `estimate:${job.id}`, 1)));
-      case 'split': return await runSplit(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, `split:${job.id}`, 1)));
+      // 사용량 소진으로 서버가 다시 넣은 job(usageResumeOf)은 처음 job의 진행 기록을 이어 쓴다 — 이미 받은 답을 다시 사지 않는다.
+      case 'planning': return await runPlanning(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, `planning:${job.payload.usageResumeOf ?? job.id}`, 1)));
+      case 'estimate': return await runEstimate(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, `estimate:${job.payload.usageResumeOf ?? job.id}`, 1)));
+      case 'split': return await runSplit(new JobRun(job, ctx, await ctx.checkpoints.load(ctx.epoch, `split:${job.payload.usageResumeOf ?? job.id}`, 1)));
     }
   } catch (error) {
     if (error instanceof PlanningStopped) return { status: 'lost', code: error.code, message: error.message };
+    const exhausted = usageExhaustedIn(error);
+    if (exhausted) return { status: 'failed', error: { code: 'USAGE_EXHAUSTED', message: exhausted.message } };
     if (error instanceof PlanningPayloadError) return { status: 'failed', error: { code: 'UNSUPPORTED_PAYLOAD', message: error.message } };
     if (error instanceof PlanningAgentFailed || error instanceof PlanningOutputInvalid) return { status: 'failed', error: { code: 'PLANNING_AGENT_FAILED', message: error.message } };
     if (error instanceof PlanningReportFailed) return { status: 'failed', error: { code: error.code, message: error.message } };

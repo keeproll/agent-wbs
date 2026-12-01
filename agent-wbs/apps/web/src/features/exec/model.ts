@@ -8,6 +8,7 @@
  */
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { formatDateTime } from '../../shared/format.ts';
+import { usageWaitLine } from '../../shared/usage-wait.ts';
 import { readinessText } from '../../shared/ui/errors.ts';
 
 export type ExecAttempt = ResponseOf<'getTaskAttempts'>['items'][number];
@@ -162,7 +163,7 @@ export function attemptCounters(attemptsIn: readonly ExecAttempt[], verification
 export interface RunnerSlice {
   connection: { online: boolean };
   readiness: { items: readonly { key: string | number; status: string | number; detail: string; fix: string | null }[] } | null;
-  usage: readonly { agent: string | number; remainPct: number; resetAt: string | null }[];
+  usage: readonly { agent: string | number; remainPct: number; resetAt: string | null; wait?: { resetAt: string | null; recheckAt: string | null } | null }[];
   sessions: readonly { taskKey: string; state: string | number }[];
   unconfirmedHolds: readonly { taskKey: string | null }[];
   concurrency: {
@@ -181,6 +182,8 @@ export function runnerReason(runner: RunnerSlice, agent: string, taskKey: string
   const ready = runner.readiness?.items.find((x) => x.key === agent.toLowerCase());
   if (ready?.status === 'fail') { const r = readinessText(ready); return `${agent} 실행 준비 안 됨 — ${r.result} ${r.fix}`; }
   const usage = runner.usage.find((u) => u.agent === agent);
+  // 서버가 사용량 소진 대기를 판정했으면(2026-12-01 owner) 그 문장을 쓴다. 갱신 뒤 자동으로 이어 한다.
+  if (usage?.wait) return `${usageWaitLine({ agent, ...usage.wait })} — 갱신되면 자동으로 실행합니다.`;
   const expired = now !== undefined && usage?.resetAt != null && Date.parse(usage.resetAt) <= now;
   if (usage && usage.remainPct <= 0 && !expired) return `${agent} 사용량 한도 — ${usage.resetAt ? formatDateTime(usage.resetAt) : '리셋 시각 미보고'} 리셋 후 실행합니다.`;
   if (runner.unconfirmedHolds.some((h) => h.taskKey === taskKey)) {
