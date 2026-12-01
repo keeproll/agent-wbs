@@ -62,7 +62,6 @@ const PIPELINE_UNDEFINED = '검사 정의가 아직 없음 — 「빌드·검사
 const RULES = [
   '명령은 Runner가 실행하고 종료 코드 · 로그 · 스크린샷을 근거로 남깁니다 — Agent의 「통과했다」는 근거가 아닙니다.',
   '파이프라인 정의는 main 기준 버전으로 실행합니다 — Task 브랜치에서 바꾼 정의 · 테스트 삭제로 통과시킬 수 없습니다. .agentwbs/ 변경은 팀장 승인.',
-  '예외는 「빌드·검사 정의」 Task 하나입니다 — 그 Task의 새 정의로 실제로 실행해 통과를 보이고, 팀장이 그 정의를 승인해야 병합됩니다.',
   '실패한 테스트는 1회 자동 재시도 — 재시도로만 통과하면 「불안정 테스트」 후보로 기록합니다.',
   '같은 정의 파일을 나중에 GitHub Actions로 옮겨 실행할 수 있게 Runner에 빌드 로직을 넣지 않습니다.',
   '보관하는 것은 커밋 해시와 실행 기록뿐입니다 (Agent WBS DB) — 빌드 결과물 · 이미지는 보관하지 않고 필요하면 커밋 해시로 다시 빌드합니다.',
@@ -478,7 +477,7 @@ function PipeTab({ projectId }: { projectId: string }) {
             <ul className="ds-ul">{RULES.map((x) => <li key={x}>{x}</li>)}</ul>
             {pipe.data.status === 'missing' && <p className="empty">아직 Runner가 main의 정의 파일을 읽어 보고하지 않았습니다. 정의 파일이 없으면 초기 분석의 작업 준비(첫 커밋)에서 명령이 정해지지 않은 기본 틀을 만들고 보고합니다. 그 전에는 단계를 표시할 수 없습니다.</p>}
             {(pipe.data.pending ?? []).length > 0 && (
-              <div className="banner warn" role="status" style={{ margin: '0 0 10px' }}><div className="banner-b"><b>{PIPELINE_UNDEFINED}</b> — 지금 정의는 첫 커밋이 만든 기본 틀이라 단계는 있지만 명령이 정해지지 않았습니다. 명령이 없는 단계는 실행하지 않고 실패로 남습니다(검사를 건너뛰고 통과시키지 않음). WBS 맨 앞 「빌드·검사 정의」 Task가 명령을 채우고, 팀장이 그 정의를 승인해 병합하면 그때부터 검사합니다.</div></div>
+              <div className="banner warn" role="status" style={{ margin: '0 0 10px' }}><div className="banner-b"><b>{PIPELINE_UNDEFINED}</b> — 지금 정의는 첫 커밋이 만든 기본 틀이라 단계는 있지만 명령이 정해지지 않았습니다. 명령이 없는 단계는 실행하지 않고 실패로 남습니다(검사를 건너뛰고 통과시키지 않음). WBS 맨 앞 「빌드·검사 정의」 Task가 명령을 채웁니다. 그 Task만 예외로 자기 새 정의로 실제로 실행해 통과를 보이고, 팀장이 그 정의를 승인해 병합하면 그때부터 모든 검사가 이 정의로 실행됩니다.</div></div>
             )}
             {pipe.data.status === 'error' && (
               <div className="banner danger" role="alert"><div className="banner-b"><b>정의 파일을 해석하지 못했습니다</b> — {RESULT_COPY.pipelineParse}</div></div>

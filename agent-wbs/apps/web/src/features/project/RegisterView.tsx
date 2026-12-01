@@ -54,7 +54,7 @@ export function structureRows(check: RepoCheck): { p: string; c: string; l: stri
     { p: 'prototype/docs/', c: md.length ? 'sc sc-ok' : 'sc sc-bad', l: md.length ? '확인' : '없음', t: md.length ? `md ${String(md.length)}개` : 'md 파일이 없습니다 — prototype/docs/ 에 설계 의도 · 구현 가이드 md를 1개 이상 두세요' },
     opt(s.src, 'src/', '첫 커밋에서 생성합니다'),
     opt(s.contracts, 'contracts/', '계약 설계 Task가 생성합니다'),
-    opt(s.agentwbs, '.agentwbs/', '첫 커밋에서 생성합니다 (pipeline.yaml 기본 틀 — 명령은 「빌드·검사 정의」 Task가 채움)'),
+    opt(s.agentwbs, '.agentwbs/', '첫 커밋에서 생성합니다 (pipeline.yaml)'),
   ];
 }
 

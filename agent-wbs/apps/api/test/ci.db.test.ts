@@ -1227,3 +1227,18 @@ test('새 정의 ① 통과 보고가 들어오면 승인 요청 경고를 남�
   // 일반 Task의 승인 요청은 받지 않는다.
   expect((await app.inject({ method:'POST',url:`/api/tasks/${plain.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:defined } })).statusCode).toBe(409);
 });
+
+test('「빌드·검사 정의」 Task의 실패한 실행을 다시 실행하면 Runner에 같은 새 정의로 하라고 알린다(pipelineTask)', async () => {
+  const a = await running('dev');
+  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'.agentwbs/pipeline.yaml','설정',true,'승인',false)", [project,a.id]);
+  const plain = await running('dev');
+  const failed = async (t: Running) => ((await owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence,fail_scope)
+    values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','fail',$7,$8,'task') returning id`, [project,randomUUID(),'d'.repeat(40),sha,t.id,t.attempt,t.job,t.fence])).rows[0] as { id: string }).id;
+  for (const [t, expected] of [[a, true], [plain, undefined]] as const) {
+    const r = await app.inject({ method:'POST',url:`/api/projects/${project}/ci/runs/${await failed(t)}/retry`,headers:lead(),payload:{} });
+    expect(r.statusCode,r.body).toBe(202);
+    const payload = (await owner.query<{ kind: string; payload: { pipelineTask?: boolean } }>('select kind,payload from runner_jobs where id=$1',[r.json().jobId])).rows[0];
+    expect(payload?.kind).toBe('ci_retry');
+    expect(payload?.payload.pipelineTask).toBe(expected);
+  }
+});

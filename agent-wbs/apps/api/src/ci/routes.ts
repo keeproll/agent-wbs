@@ -13,6 +13,7 @@ import { inputHead } from '../project/service.ts';
 import { enqueueIntegration, gateInput, integrationDecision } from '../execution/gate.ts';
 import { ciRunDecisions, ciRunDecisionsMany, retryDecision } from './decisions.ts';
 import { pipelineDefinition } from './pipeline.ts';
+import { isPipelineTask } from '../execution/pipeline-approval.ts';
 import { reportQueue, startRun, updateRun, type Start, type Update, type QueueReport } from './service.ts';
 
 const params = (r: FastifyRequest) => r.params as { projectId: string; id: string };
@@ -117,8 +118,10 @@ export function registerCiRoutes(app: FastifyInstance, pool: Pool) {
       const commit = id === 'retryCiRun' ? source?.head_sha : await inputHead(client,params(r).projectId);
       if (!commit) throw new PlatformError('INVALID_TRANSITION');
       const authority = await repo.authority();
+      // 「빌드·검사 정의」 Task의 실행은 그 커밋의 새 정의로 했다. 다시 실행도 같은 정의로 하도록 Runner에 알린다.
+      const pipelineTask = source?.task ? await isPipelineTask(client,source.task) : false;
       const jobId = required(await repo.enqueue(params(r).projectId,r.platform?.epoch ?? 0,kind,
-        id === 'retryCiRun' ? { runId:source?.id,pr:source?.pr,commit } : { commit },`ci:${r.id}:${crypto.randomUUID()}`,authority?.generation ?? null));
+        id === 'retryCiRun' ? { runId:source?.id,pr:source?.pr,commit,...(pipelineTask && { pipelineTask }) } : { commit },`ci:${r.id}:${crypto.randomUUID()}`,authority?.generation ?? null));
       await assertExternal(repo,required(await repo.job(jobId)));
       return reply.code(202).send({ jobId });
     });
