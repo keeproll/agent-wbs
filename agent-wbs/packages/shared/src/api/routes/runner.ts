@@ -544,6 +544,23 @@ export const runnerOperations = [
   }),
   operation({
     ...runner,
+    id: 'reportAttemptObservation',
+    method: 'POST',
+    path: '/api/runner/attempts/:attemptId/observation',
+    summary: '세션이 끝난 뒤 하위 Agent 끝 관측 1건. job이 끝났어도 그 job의 마지막 fence면 받음',
+    /*
+     * 주기 보고(concurrency)는 실행 중 시도만 받는다. 보고 주기보다 짧은 시도는 관측이 0건이 된다(2026-11-30 운영, M8-04).
+     * 그래서 CLI 출력이 끝나면 Runner가 이 보고를 시도마다 한 번 보낸다(G L870 「시도마다 기록」, §6.7-7 「세션 종료 후」).
+     * - observed: 시도 동안 동시에 관측한 하위 Agent 수의 최댓값(peak). 끝 순간의 수가 아니다.
+     * - state: 출력이 결과 없이 끊겼거나 관측이 불완전하면 unconfirmed(§6.7-3). 앞 관측이 unconfirmed면 서버가 unconfirmed로 둔다.
+     * - 시도마다 끝 관측은 1건이다. 같은 값의 재전송은 그대로 204, 다른 값은 409 INVALID_TRANSITION.
+     */
+    body: Body({ fence, observed: c.Int4Count, state: c.ObservationState, at: c.Timestamp }),
+    responses: { 204: null },
+    errors: ['INVALID_TRANSITION'],
+  }),
+  operation({
+    ...runner,
     id: 'reportInputChanges',
     method: 'POST',
     path: '/api/runner/input-changes',

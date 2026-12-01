@@ -9,7 +9,7 @@ import { PlatformError } from '../platform/errors.ts';
 import { inEpoch } from '../platform/transaction.ts';
 import { RunnerRepository, required } from './repository.ts';
 import { assertExternal, caps, claim, checkedJob, release, requestRun, runGrade, start, retryFailedAttempt, wireCaps, type Proof } from './service.ts';
-import { reportConcurrency, reportHost } from './telemetry.ts';
+import { reportAttemptObservation, reportConcurrency, reportHost } from './telemetry.ts';
 import { runnerState } from './state.ts';
 import { installResetRunner } from '../reset/routes.ts';
 import { activeDesignApply, linkDesignApply } from '../design/jobs.ts';
@@ -221,6 +221,8 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     if (!job || job.fence !== b.fence || job.lease_owner !== principal(r)) throw new PlatformError('LEASE_LOST');
     await repo.saveSubagentUsage(a, b.confirm, b.items);
   }, 204);
+  // 끝 관측(M8-04). 시도마다 한 번, 세션이 끝난 뒤 온다. 받는 조건은 subagent-usage와 같다(telemetry.ts).
+  route('reportAttemptObservation', (repo, r) => reportAttemptObservation(repo, params(r).attemptId, principal(r), body<Parameters<typeof reportAttemptObservation>[3]>(r)), 204);
   route('requestRun', async (repo, r) => {
     const b = body<{ updatedAt: string; kind: AttemptKind }>(r);
     const task = await repo.task(params(r).taskKey);

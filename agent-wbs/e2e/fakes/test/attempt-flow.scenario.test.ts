@@ -695,8 +695,8 @@ test('M8-04 관측 재현: 보고 주기보다 짧은 시도(중단 → 완료 �
   await flow.runNext(20);
   await runner.outbox.flush();
   expect(await observations()).toEqual([
-    // 결과 없이 출력이 끊긴 중단은 「미확인」이다(0으로 확정하지 않음, §6.7-3).
-    { kind: 'dev', status: 'interrupted', observed: 0, state: 'unconfirmed', process_state: { ended: true } },
+    // 이 가짜 CLI는 결과 줄을 낸 뒤 멈춘다. 결과를 봤으므로 중단돼도 끊김이 아니다(결과 없는 단절은 Runner 단위 시험이 unconfirmed로 본다).
+    { kind: 'dev', status: 'interrupted', observed: 0, state: 'ok', process_state: { ended: true } },
     { kind: 'dev', status: 'completed', observed: 0, state: 'ok', process_state: { ended: true } },
     { kind: 'qa', status: 'completed', observed: 0, state: 'ok', process_state: { ended: true } },
   ]);

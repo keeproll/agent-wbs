@@ -33,6 +33,48 @@ export async function reportHost(repo: RunnerRepository, body: HostBody) {
   return { mode: config.mode, caps: wireCaps(config.caps), recommended: wireCaps(config.recommended), hostChanged };
 }
 
+type Attempt = NonNullable<Awaited<ReturnType<RunnerRepository['attempt']>>>;
+/**
+ * 관측 1건의 등급·상태·보유 계산. 주기 보고와 끝 관측이 같은 규칙을 쓴다.
+ * - 등급: 그 Agent의 마지막 보고 조합(CLI·버전·모델·옵션)이 등록 등급과 맞는지. 모델이 다르면 미검증.
+ * - 상태: 앞 관측이 unconfirmed면 unconfirmed를 유지한다(한 번 끊긴 관측은 되돌리지 않음, G §6.7-3).
+ */
+async function observe(repo: RunnerRepository, a: Attempt, observed: number, reported: 'ok' | 'unconfirmed', budget: { dev: number; qa: number }, holdHeld: number) {
+  const registered = (await repo.observations()).map(r => ({ cli: r.cli, version: r.version, model: r.model, options: r.options, grade: fromDb(OBSERVATION_GRADE, r.grade) }));
+  const cli = await repo.observationConfig(a.agent);
+  const conditions = cli ? cli.conditions as ObservationKey : { cli: a.agent, version: 'unknown', model: a.model_id, options: 'unknown' };
+  const grade = conditions.model === a.model_id ? observationGrade(conditions, registered) : 'unverified';
+  const prior = await repo.latestObservation(a.id);
+  const state = prior?.state === 'unconfirmed' ? 'unconfirmed' : reported;
+  const reserved = heldSubagents({ grade, state, observed, budget: budget[a.kind === 'dev' || a.kind === 'rework' ? 'dev' : 'qa'], previousHeld: prior?.reserved ?? holdHeld });
+  return { conditions, grade, prior, state, reserved };
+}
+
+/**
+ * 끝 관측(M8-04 운영 버그, 2026-11-30). CLI 출력이 끝난 뒤 Runner가 시도마다 한 번 보낸다.
+ * - 왜: 주기 보고는 실행 중 시도만 받아, 보고 주기보다 짧은 시도에는 관측이 하나도 남지 않았다(G L870 「시도마다 기록」).
+ * - 시도·job이 끝났어도 받는다. 낡은 Runner를 막는 조건은 subagent-usage와 같다(그 job의 마지막 fence + 같은 Runner).
+ * - 실행 보유(execution_holds)는 바꾸지 않는다. 슬롯 반환은 프로세스 그룹 종료 증거로만 한다(G §6.7-4).
+ * - 시도마다 1건. 같은 값이면 그대로 두고(재전송), 다른 값이면 거부한다.
+ */
+export async function reportAttemptObservation(repo: RunnerRepository, attemptId: string, runner: string, b: { fence: number; observed: number; state: 'ok' | 'unconfirmed'; at: string }) {
+  await repo.lock();
+  const a = await repo.attempt(attemptId);
+  if (!a) throw new PlatformError('ATTEMPT_NOT_FOUND');
+  const job = await repo.job(a.job);
+  if (!job || job.fence !== b.fence || job.lease_owner !== runner) throw new PlatformError('LEASE_LOST');
+  const existing = await repo.finalObservation(a.id);
+  if (existing) {
+    if (existing.observed === b.observed && (existing.state === b.state || existing.state === 'unconfirmed')) return;
+    throw new PlatformError('INVALID_TRANSITION');
+  }
+  const config = await caps(repo);
+  const hold = await repo.hold(a.job);
+  const { conditions, grade, state, reserved } = await observe(repo, a, b.observed, b.state, config.budget, Math.max(0, (hold?.slots ?? 1) - 1));
+  await repo.saveFinalObservation(a, conditions.version, OBSERVATION_GRADE[grade], b.observed, reserved, state, b.at);
+  await repo.attemptChanged(a);
+}
+
 type ConcurrencyBody = Parameters<RunnerRepository['saveConcurrency']>[1] & { at: string; resources: PressureResources; sessions: { attemptId: string; observed: number; reserved: number; state: 'ok' | 'unconfirmed' }[] };
 export async function reportConcurrency(repo: RunnerRepository, b: ConcurrencyBody) {
   if (b.running.Claude + b.running.Codex > 2147483647) throw new PlatformError('VALIDATION_FAILED', {}, [
@@ -42,19 +84,17 @@ export async function reportConcurrency(repo: RunnerRepository, b: ConcurrencyBo
   const config = await caps(repo);
   if (b.limit > config.caps.total) throw new PlatformError('LIMIT_EXCEEDS_CAP');
   const pressure = await assessResources(repo, b.resources, config.memReserveGB, config.host.boot_id);
-  const registered = (await repo.observations()).map(r => ({ cli: r.cli, version: r.version, model: r.model, options: r.options, grade: fromDb(OBSERVATION_GRADE, r.grade) }));
   for (const [index, s] of b.sessions.entries()) {
     const a = await repo.attempt(s.attemptId);
-    if (!a || a.status !== 'running') throw new PlatformError('ATTEMPT_CLOSED');
+    if (!a) throw new PlatformError('ATTEMPT_CLOSED');
+    // 끝 관측(reportAttemptObservation)이 이미 있으면 그 시도의 관측은 끝났다. 늦게 도착한 주기 보고가 「마지막 관측」을 덮지 않게 건너뛴다.
+    if (await repo.finalObservation(a.id)) continue;
+    if (a.status !== 'running') throw new PlatformError('ATTEMPT_CLOSED');
     const hold = await repo.hold(a.job);
     if (!hold || hold.host_id !== config.host.host_id || hold.closed_at) throw new PlatformError('INVALID_TRANSITION');
-    const cli = await repo.observationConfig(a.agent);
-    const conditions = cli ? cli.conditions as ObservationKey : { cli: a.agent, version: 'unknown', model: a.model_id, options: 'unknown' };
-    const grade = conditions.model === a.model_id ? observationGrade(conditions, registered) : 'unverified';
-    const prior = await repo.latestObservation(a.id);
-    const state = prior?.state === 'unconfirmed' ? 'unconfirmed' : s.state;
+    const { conditions, grade, prior, state, reserved: held } = await observe(repo, a, s.observed, s.state, config.budget, Math.max(0, hold.slots - 1));
     // Agent별 최신 조합이 다른 동시 실행의 것일 수 있다. Runner의 보수 보유보다 적게 확정하지 않는다.
-    const reserved = Math.max(s.reserved - 1, heldSubagents({ grade, state, observed: s.observed, budget: config.budget[a.kind === 'dev' || a.kind === 'rework' ? 'dev' : 'qa'], previousHeld: prior?.reserved ?? Math.max(0, hold.slots - 1) }));
+    const reserved = Math.max(s.reserved - 1, held);
     // 슬롯에는 실행 중인 세션 자신도 1개 더해 저장한다.
     if (hold.slot_state !== 'none' && reserved >= 2147483647) throw new PlatformError('VALIDATION_FAILED', {}, [
       { path: `sessions.${String(index)}.observed`, rule: 'maximum', message: '세션 자신을 포함한 슬롯 수는 2147483647 이하여야 합니다.' },

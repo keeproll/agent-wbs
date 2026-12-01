@@ -1413,6 +1413,25 @@ export interface Operations {
       204: undefined;
     };
   };
+  /** 세션이 끝난 뒤 하위 Agent 끝 관측 1건. job이 끝났어도 그 job의 마지막 fence면 받음 */
+  reportAttemptObservation: {
+    request: {
+      params: {
+        attemptId: Id;
+      };
+      body: {
+        fence: number;
+        observed: number;
+        state: "ok" | "unconfirmed";
+        at: Timestamp;
+      };
+      epoch: number;
+      idempotencyKey: string;
+    };
+    responses: {
+      204: undefined;
+    };
+  };
   /** 입력 변경 보고(비교 후 갱신). base가 서버의 입력 head와 다르면 409와 현재 head */
   reportInputChanges: {
     request: {
@@ -3007,6 +3026,7 @@ export const OPERATIONS = {
   reportAttemptResult: { method: 'POST', path: '/api/runner/attempts/{attemptId}/result', content: 'json', statuses: { 201: false } },
   uploadEvidence: { method: 'POST', path: '/api/runner/attempts/{attemptId}/evidence', content: 'multipart', statuses: { 201: true } },
   reportSubagentUsage: { method: 'POST', path: '/api/runner/attempts/{attemptId}/subagent-usage', content: 'json', statuses: { 204: false } },
+  reportAttemptObservation: { method: 'POST', path: '/api/runner/attempts/{attemptId}/observation', content: 'json', statuses: { 204: false } },
   reportInputChanges: { method: 'POST', path: '/api/runner/input-changes', content: 'json', statuses: { 200: true } },
   reportRepoCheck: { method: 'POST', path: '/api/runner/repo-checks/{id}/result', content: 'json', statuses: { 204: false } },
   reportBootstrapProgress: { method: 'POST', path: '/api/runner/bootstrap/{jobId}/progress', content: 'json', statuses: { 204: false } },

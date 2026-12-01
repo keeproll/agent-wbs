@@ -77,6 +77,8 @@ export class RunnerRepository {
   async knownSwapStream(stream: string) { return Boolean((await this.client.query("select 1 from runner_concurrency_log where host_id=(select host_id from runner_hosts order by record_no desc limit 1) and resources->'observation'->>'streamId'=$1 limit 1", [stream])).rowCount); }
   async observations() { return (await this.client.query<typeof schema.cliObservationGrades.$inferSelect>('select * from cli_observation_grades')).rows; }
   async latestObservation(attempt: string) { return (await this.client.query<typeof schema.attemptObservations.$inferSelect>('select * from attempt_observations where attempt=$1 order by record_no desc limit 1', [attempt])).rows[0]; }
+  /** 끝 관측(process_state.ended=true). 시도마다 최대 1건이다(reportAttemptObservation). */
+  async finalObservation(attempt: string) { return (await this.client.query<typeof schema.attemptObservations.$inferSelect>(`select * from attempt_observations where attempt=$1 and process_state @> '{"ended":true}' order by record_no limit 1`, [attempt])).rows[0]; }
   async dependencies(task: string) {
     return (await this.client.query<{ dep_type: 'FS' | 'SS'; status: Task['status'] }>('select d.dep_type,t.status from task_dependencies d join tasks t on t.id=d.pred where d.succ=$1', [task])).rows;
   }
@@ -250,6 +252,10 @@ export class RunnerRepository {
   async saveObservation(h: Hold, cli: string, version: string, grade: string, observed: number, reserved: number, state: string, at: string) {
     await this.client.query("insert into attempt_observations(project_id,attempt,cli,version,grade,observed,reserved,state,process_state,at) values($1,$2,$3,$4,$5,$6,$7,$8,'{}',$9)", [h.project_id,h.attempt,cli,version,grade,observed,reserved,state,at]);
     if (h.slot_state !== 'none') await this.client.query("update execution_holds set slots=$2,slot_state=case when $3='unconfirmed' then 'unconfirmed' else slot_state end where id=$1", [h.id,1+reserved,state]);
+  }
+  /** 끝 관측 저장. process_state에 「CLI 프로세스가 끝난 뒤의 관측」임을 적는다. 실행 보유(execution_holds)는 건드리지 않는다. */
+  async saveFinalObservation(a: Pick<Attempt, 'id' | 'project_id' | 'agent'>, version: string, grade: string, observed: number, reserved: number, state: string, at: string) {
+    await this.client.query(`insert into attempt_observations(project_id,attempt,cli,version,grade,observed,reserved,state,process_state,at) values($1,$2,$3,$4,$5,$6,$7,$8,'{"ended":true}',$9)`, [a.project_id,a.id,a.agent,version,grade,observed,reserved,state,at]);
   }
   async observationConfig(agent: string) { return (await this.client.query<{ conditions: object }>("select report->'cli' as conditions from agent_models where agent=$1 and report->'cli' is not null limit 1", [agent])).rows[0]; }
   async saveObservationConfig(agent: string, detail: object) {
