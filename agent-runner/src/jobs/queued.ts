@@ -10,6 +10,7 @@ import { GitPushAbortedError, GitPushUnknownError } from '../git/repository.ts';
 import { createRedactor } from '../security/redact.ts';
 import { atomicWrite } from '../state/files.ts';
 import type { Entry, ReportId } from '../state/state.ts';
+import { usageExhaustedIn } from '../cli/usage-limit.ts';
 
 export const CHECK_KINDS = ['repo_check', 'github_check'] as const;
 const NO_SLOT_KINDS: readonly ClaimedJob['kind'][] = [...CHECK_KINDS, 'merge_followup'];
@@ -125,7 +126,9 @@ export class QueuedJobs {
         try { saved.outcome = await d.execute(job, signal, this.report.bind(this), this.remember.bind(this)); signal.throwIfAborted(); }
         catch (error) {
           if (signal.aborted || retryable(error) || error instanceof GitPushUnknownError || error instanceof GitPushAbortedError || authenticationFailed(error) || error instanceof ApiError && ['LEASE_LOST', 'EPOCH_MISMATCH', 'EXTERNAL_WRITE_BLOCKED'].includes(error.error?.code ?? '')) throw error;
-          saved.outcome = { status: 'failed', error: { code: 'RUNNER_JOB_FAILED', message: createRedactor()(error instanceof Error ? error.message : String(error)).slice(0, 300) } };
+          // 구독 사용량 소진(owner 2026-12-01)은 실패가 아니다. 서버가 갱신 뒤 같은 일을 다시 넣는다(예: 설계 반영 job).
+          const exhausted = usageExhaustedIn(error);
+          saved.outcome = { status: 'failed', error: { code: exhausted ? 'USAGE_EXHAUSTED' : 'RUNNER_JOB_FAILED', message: createRedactor()(error instanceof Error ? error.message : String(error)).slice(0, 300) } };
         }
         await this.#save();
       }

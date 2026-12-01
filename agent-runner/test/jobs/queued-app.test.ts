@@ -1,13 +1,14 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { RunnerApp, type RunnerAppDeps } from '../../src/app.ts';
 import { ApiTransportError, type OperationId } from '../../src/api/client.ts';
 import { buildDesignSnapshot } from '../../src/design/snapshot.ts';
 import type { ClaimedJob } from '../../src/api/generated/client.ts';
 import { GitPushUnknownError, type GitRepository } from '../../src/git/repository.ts';
-import { PaidCalls } from '../../src/exec/paid-calls.ts';
+import { PaidCalls, type CallLimit } from '../../src/exec/paid-calls.ts';
+import { kst } from '../../src/cli/usage-limit.ts';
 import { QueuedJobs } from '../../src/jobs/queued.ts';
 import { Outbox } from '../../src/api/outbox.ts';
 import { State } from '../../src/state/state.ts';
@@ -30,8 +31,9 @@ const cases: [string, () => ClaimedJob, string][] = [
   ['split', () => ({ ...lease(), kind: 'split', payload: { tasks: [task()], policy: {}, wbs: wbsSnapshot() } }), 'submitPlanningProposal'],
 ];
 
-async function setup(job: ClaimedJob, auto = true, limit = 30, overrides: Partial<RunnerAppDeps> = {}, extra?: (operation: OperationId) => unknown) {
+async function setup(job: ClaimedJob, auto = true, limit: CallLimit = 30, overrides: Partial<RunnerAppDeps> = {}, extra?: (operation: OperationId) => unknown, prepare?: (home: string) => Promise<void>) {
   const home = await mkdtemp(join(tmpdir(), 'queued-app-')); cleanup.push(() => rm(home, { recursive: true, force: true }));
+  await prepare?.(home);
   const state = await State.open(home); cleanup.push(() => state.close());
   await installPlanningCli(home);
   const jobs = [job];
@@ -195,7 +197,8 @@ test('예산 상한은 재시작·동시 요청에도 유지되고 high 초과�
   await writeFile(join(home, 'paid-calls.json'), 'broken');
   expect(await new PaidCalls(home, 30).available()).toBe(false);
   await expect(new PaidCalls(home, 30).take(input('high'))).rejects.toThrow();
-  expect(() => new PaidCalls(home, 31)).toThrow();
+  expect(() => new PaidCalls(home, -1)).toThrow();
+  expect(() => new PaidCalls(home, 1.5)).toThrow();
 });
 
 test('앱의 초기 분석은 예산 2회에서 세 번째 교차 검토 CLI를 띄우지 않고 실패를 보고한다', { timeout: 10_000 }, async () => {
@@ -209,6 +212,90 @@ test('앱의 초기 분석은 예산 2회에서 세 번째 교차 검토 CLI를 
   expect(server.calls.filter(call => call.operation === 'reportReadiness').some(call => JSON.stringify(call.body).includes('유료 호출 한도 도달: AI 실행 꺼짐'))).toBe(true);
   expect(server.calls.some(call => call.operation === 'submitTechProposals')).toBe(false);
   expect(await app.paidCalls.used()).toBe(2);
+});
+
+test('한도 없음(unlimited): 장부가 30회를 넘어도 초기 분석을 실행하고 모든 호출을 이어 번호 매김하며 준비 점검은 정상이다', { timeout: 15_000 }, async () => {
+  const job = { ...bootstrapJob(), ...lease() };
+  // 앱 시작 전 옛 장부(used만, M8 시험 한도 30을 넘긴 수)도 이어 센다.
+  const { app, server } = await setup(job, true, 'unlimited', {}, undefined, home => writeFile(join(home, 'paid-calls.json'), JSON.stringify({ used: 45 })));
+  await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ status: 'done' });
+  const ledger = await app.paidCalls.snapshot();
+  expect(ledger.used).toBe(48);
+  expect(ledger.calls.map(call => call.number)).toEqual([46, 47, 48]);
+  await app.reportPaidCalls();
+  const paid = server.calls.filter(call => call.operation === 'reportReadiness').flatMap(call => (call.body as { items: { key: string; status: string; detail: string; fix: string }[] }).items).filter(item => item.key === 'paid_calls').at(-1);
+  expect(paid).toMatchObject({ status: 'ok' });
+  expect(paid?.detail.split('\n')[0]).toBe('AI 실행 예산 있음 · 한도 없음 · 48회 사용 · 최대 high · 하위 Agent 꺼짐(안전 경계 미검증, 유효 상한 0)');
+  expect(paid?.detail).not.toContain('unlimited');
+  expect(server.schemaErrors).toEqual([]);
+});
+
+describe('구독 사용량 소진(owner 2026-12-01): 실패가 아니라 갱신 대기 · 같은 단계부터 이어 하기', () => {
+  const usageReports = (server: ReturnType<typeof queuedServer>) => server.calls.filter(call => call.operation === 'reportUsage').map(call => call.body);
+  test('Claude가 한도로 끝나면 단계 실패 없이 USAGE_EXHAUSTED로 끝내고 0%·갱신 시각을 먼저 보고하며, 갱신 뒤 이어 하기는 끝난 Codex 답을 다시 사지 않는다', { timeout: 30_000 }, async () => {
+    const job = { ...bootstrapJob(), ...lease() };
+    const { app, server, jobs } = await setup(job);
+    const past = Math.floor(Date.now() / 1000) - 10;
+    await writeFile(`${app.bins.claude}.scenario.json`, JSON.stringify({ usageLimit: 'analyze', usageReset: past }));
+    await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ status: 'failed', error: { code: 'USAGE_EXHAUSTED' } });
+    // 단계 실패(fail)를 보고하지 않는다 — 화면에 빨간 실패가 뜨지 않는다.
+    expect(server.calls.some(call => call.operation === 'reportBootstrapProgress' && call.body.status === 'fail')).toBe(false);
+    // 끝내기 전에 0%와 갱신 시각을 서버에 보냈다(서버가 그 보고로 배정을 막는다).
+    const finishAt = server.calls.findIndex(call => call.operation === 'finishJob');
+    const reportAt = server.calls.findIndex(call => call.operation === 'reportUsage' && call.body.agent === 'Claude' && call.body.remainPct === 0);
+    expect(reportAt).toBeGreaterThanOrEqual(0);
+    expect(reportAt).toBeLessThan(finishAt);
+    expect(usageReports(server).find(body => body.agent === 'Claude')).toMatchObject({ remainPct: 0, resetAt: new Date(past * 1000).toISOString() });
+    // 형식 수정 요청을 하지 않았다: Codex 분석 1 + Claude 분석 1(한도로 끝남)
+    const used = await app.paidCalls.used();
+    expect(used).toBe(2);
+    expect((await app.paidCalls.snapshot()).calls.map(call => [call.agent, call.result])).toEqual([['Codex', 'succeeded'], ['Claude', 'failed']]);
+    // 서버가 같은 단계(claude)부터 이어 할 job을 넣었다고 보고 갱신 뒤 실행한다(이미 지난 갱신 시각이라 Runner도 막지 않는다).
+    await rm(`${app.bins.claude}.scenario.json`);
+    const resumed = { ...bootstrapJob({ id: crypto.randomUUID(), resumeStep: 'claude' }), ...lease() } as ClaimedJob;
+    jobs.push(resumed);
+    await expect.poll(() => server.finished.get(resumed.id), { timeout: 12_000 }).toMatchObject({ status: 'done' });
+    // 처음부터 끝까지 한 번에 하면 3회다. 끝난 Codex 분석은 진행 기록에서 다시 써서 한도로 끝난 1회만 더해진다.
+    expect(await app.paidCalls.used()).toBe(4);
+  });
+
+  test('갱신 시각 전에는 그 Agent를 부르지 않는다(유료 호출 0) — 다시 넣은 job도 곧바로 USAGE_EXHAUSTED', { timeout: 30_000 }, async () => {
+    const job = { ...bootstrapJob(), ...lease() };
+    const { app, server, jobs } = await setup(job);
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    await writeFile(`${app.bins.claude}.scenario.json`, JSON.stringify({ usageLimit: 'analyze', usageReset: future }));
+    await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ error: { code: 'USAGE_EXHAUSTED' } });
+    const used = await app.paidCalls.used();
+    await rm(`${app.bins.claude}.scenario.json`);
+    const again = { ...bootstrapJob({ id: crypto.randomUUID(), resumeStep: 'claude' }), ...lease() } as ClaimedJob;
+    jobs.push(again);
+    await expect.poll(() => server.finished.get(again.id), { timeout: 12_000 }).toMatchObject({ status: 'failed', error: { code: 'USAGE_EXHAUSTED' } });
+    expect(await app.paidCalls.used()).toBe(used);
+    expect(app.usage.waitUntil('Claude')?.toISOString()).toBe(new Date(future * 1000 + 5000).toISOString());
+    // 다른 Agent(Codex)는 막지 않는다.
+    expect(app.usage.waitUntil('Codex')).toBeNull();
+    // 준비 점검 paid_calls: 첫 줄은 그대로, 그 아래에 사람이 읽는 대기 줄(코드값 없음).
+    await app.reportPaidCalls();
+    const paid = server.calls.filter(call => call.operation === 'reportReadiness').flatMap(call => (call.body as { items: { key: string; detail: string }[] }).items).filter(item => item.key === 'paid_calls').at(-1);
+    const lines = paid?.detail.split('\n') ?? [];
+    expect(lines[0]).toMatch(/^AI 실행 예산 있음 · \d+\/30회 사용/);
+    expect(lines[1]).toBe(`사용량 소진 — Claude 갱신 대기(예상 ${kst(new Date(future * 1000))})`);
+    expect(paid?.detail).not.toMatch(/USAGE_EXHAUSTED|usage_limit/);
+  });
+
+  test('Codex 한도 오류(갱신 시각 모름): 0%를 갱신 시각 없이 보고하고 60분 동안 Codex를 부르지 않는다', { timeout: 30_000 }, async () => {
+    const job = { ...bootstrapJob(), ...lease() };
+    const { app, server } = await setup(job);
+    await writeFile(`${app.bins.codex}.scenario.json`, JSON.stringify({ usageLimit: 'analyze' }));
+    await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ status: 'failed', error: { code: 'USAGE_EXHAUSTED' } });
+    const codex = usageReports(server).find(body => body.agent === 'Codex');
+    expect(codex).toMatchObject({ remainPct: 0 });
+    expect(codex).not.toHaveProperty('resetAt');
+    expect(await app.paidCalls.used()).toBe(1);
+    const until = app.usage.waitUntil('Codex');
+    expect(until).not.toBeNull();
+    expect(Math.abs((until?.getTime() ?? 0) - (Date.now() + 60 * 60_000))).toBeLessThan(15_000);
+  });
 });
 
 test('5초 여유가 없는 임대는 start·실행·성공 보고를 하지 않는다', async () => {

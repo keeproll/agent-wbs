@@ -89,8 +89,8 @@ export const RUNNER_FULL: ResponseOf<'getRunnerState'> = {
     ],
   },
   usage: [
-    { agent: 'Claude', remainPct: 64, resetAt: '2026-11-05T15:00:00.000Z', at: '2026-11-05T10:58:00.000Z' },
-    { agent: 'Codex', remainPct: 12, resetAt: '2026-11-06T00:00:00.000Z', at: '2026-11-05T10:58:00.000Z' },
+    { agent: 'Claude', remainPct: 64, resetAt: '2026-11-05T15:00:00.000Z', at: '2026-11-05T10:58:00.000Z', wait: null },
+    { agent: 'Codex', remainPct: 12, resetAt: '2026-11-06T00:00:00.000Z', at: '2026-11-05T10:58:00.000Z', wait: null },
   ],
   gaps: [{ from: '2026-11-04T13:00:00.000Z', to: '2026-11-04T14:30:00.000Z', reason: 'reboot' }],
   externalWrite: { state: 'granted', reason: null },

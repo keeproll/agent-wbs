@@ -5,7 +5,7 @@ import { agentIsolationConfig } from './cli/dedicated-user.ts';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseRepoUrl, type GithubMode, type RepoRef } from './github/client.ts';
 import { Secret } from './security/secret.ts';
-import { PaidCalls } from './exec/paid-calls.ts';
+import { PaidCalls, parseCallLimit, type CallLimit } from './exec/paid-calls.ts';
 import { requiresSecureRunner } from './security/mode.ts';
 
 export interface GithubSettings {
@@ -42,7 +42,7 @@ export interface Config {
    */
   attemptAuto: boolean;
   planningAuto: boolean;
-  agentCallLimit: number;
+  agentCallLimit: CallLimit;
   agentMaxEffort: string;
 }
 
@@ -156,11 +156,12 @@ export function loadConfig(env: NodeJS.ProcessEnv, development = false): Config 
   if (env.AWBS_PLANNING_AUTO !== undefined && !['0', '1', ''].includes(env.AWBS_PLANNING_AUTO)) problems.push('AWBS_PLANNING_AUTO는 1(켜기) 또는 0(끄기)만 쓸 수 있습니다.');
   if (planningAuto && (!github || !env.AWBS_PLANNING_CODEX_MODEL || !env.AWBS_PLANNING_CLAUDE_MODEL)) problems.push('Planning 자동 실행에는 GitHub 저장소와 AWBS_PLANNING_CODEX_MODEL·AWBS_PLANNING_CLAUDE_MODEL을 설정하세요.');
   if (env.AWBS_CALL_LIMIT !== undefined && env.AWBS_AGENT_CALL_LIMIT !== undefined && env.AWBS_CALL_LIMIT !== env.AWBS_AGENT_CALL_LIMIT) problems.push('AWBS_CALL_LIMIT와 이전 이름 AWBS_AGENT_CALL_LIMIT의 값이 다릅니다.');
+  // 없으면 0(AI 실행 꺼짐). 숫자는 누적 한도, unlimited는 한도 없음(2026-12-01 owner 결정). 빈 값·그 밖의 글은 설정 오류다.
   const callLimit = env.AWBS_CALL_LIMIT ?? env.AWBS_AGENT_CALL_LIMIT ?? '0';
-  const agentCallLimit = Number(callLimit);
+  let agentCallLimit: CallLimit = 0;
   const agentMaxEffort = env.AWBS_AGENT_MAX_EFFORT ?? 'high';
-  try { new PaidCalls(home, /^\d+$/.test(callLimit) ? agentCallLimit : NaN, agentMaxEffort); }
-  catch (error) { problems.push((error as Error).message); }
+  try { agentCallLimit = parseCallLimit(callLimit); } catch (error) { problems.push((error as Error).message); }
+  try { new PaidCalls(home, agentCallLimit, agentMaxEffort); } catch (error) { problems.push((error as Error).message); }
   let agentRoot: string | null = null;
   try {
     agentRoot = agentIsolationConfig(env)?.root ?? null;

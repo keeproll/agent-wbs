@@ -4,6 +4,7 @@ import type { PoolClient, schema, ExecPolicyRow } from '@awbs/db';
 import { attemptKey, placeModel, modelRanks, taskBranch, type ModelSettings, type Agent, type AttemptKind } from '@awbs/shared';
 import assert from 'node:assert/strict';
 import { syncPlanningJob } from '../project/jobs.ts';
+import { USAGE_RESET_MARGIN_SECONDS, USAGE_UNTIL } from './usage.ts';
 import { PlatformError } from '../platform/errors.ts';
 import { DEFAULT_SUBAGENTS_ENABLED } from '../policy/subagents-enabled.ts';
 
@@ -56,12 +57,14 @@ export class RunnerRepository {
   async settings() { return (await this.client.query<typeof schema.concurrencySettings.$inferSelect>('select * from concurrency_settings where singleton')).rows[0]; }
   async appSettings() { return required((await this.client.query<typeof schema.appSettings.$inferSelect>('select * from app_settings where singleton')).rows[0]); }
   /**
-   * 가장 최근 사용량 보고. `expired`는 그 보고의 리셋 시각이 이미 지났다는 뜻이다(리셋 시각이 없으면 만료 아님).
+   * 가장 최근 사용량 보고. `expired`는 그 보고의 리셋 시각(+5초 여유)이 이미 지났다는 뜻이다.
+   * 리셋 시각이 없는 0% 보고는 보고 뒤 60분이 지나면 만료다(runner/usage.ts 사용량 소진 대기). 리셋 시각이 없는 0% 초과 보고는 만료가 없다.
    * 최신 행을 먼저 고른 뒤 만료를 본다. 왜: 만료된 최신 보고를 건너뛰면 더 오래된 보고로 되돌아간다(Codex 교차 리뷰 1).
    */
   async usage(agent: string) {
     return (await this.client.query<{ remain_pct: string; expired: boolean }>(
-      'select remain_pct,(reset_at is not null and reset_at<=now()) expired from agent_usage where agent=$1 order by record_no desc limit 1', [agent])).rows[0];
+      `select remain_pct,coalesce(case when reset_at is not null then reset_at+make_interval(secs=>$2)<=now() when remain_pct<=0 then ${USAGE_UNTIL}<=now() end,false) expired
+       from agent_usage u where agent=$1 order by record_no desc limit 1`, [agent, USAGE_RESET_MARGIN_SECONDS])).rows[0];
   }
   async readiness() { return (await this.client.query<typeof schema.runnerReadiness.$inferSelect>('select * from runner_readiness')).rows; }
   async concurrency() { return (await this.client.query<PgRow<typeof schema.runnerConcurrencyLog.$inferSelect>>('select * from runner_concurrency_log where host_id=(select host_id from runner_hosts order by record_no desc limit 1) order by record_no desc limit 1')).rows[0]; }

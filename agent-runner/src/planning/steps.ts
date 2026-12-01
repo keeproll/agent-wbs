@@ -2,6 +2,7 @@ import type { ClaimedJob } from '../api/generated/client.ts';
 import { PlanningCheckpointError } from './checkpoint.ts';
 import { PlanningReportFailed, PlanningStopped } from './reporter.ts';
 import { JobRun, type PlanningOutcome } from './run.ts';
+import { usageExhaustedIn } from '../cli/usage-limit.ts';
 
 /*
  * 단계 실행기: 초기 분석·차이 분석을 단계별로 진행하고 서버에 진행을 보고한다(POST /runner/bootstrap/:jobId/progress).
@@ -69,6 +70,10 @@ export async function runSteps(run: JobRun<Stepped>, steps: readonly Step[], hoo
     return null;
   } catch (error) {
     if (error instanceof PlanningStopped) throw error;
+    // 구독 사용량 소진(owner 2026-12-01)은 단계 실패가 아니다. 단계를 실패로 보고하지 않고 job을 USAGE_EXHAUSTED로 끝낸다.
+    // 서버가 이 단계를 대기로 되돌리고 갱신 뒤 같은 단계부터 이어 할 job을 넣는다(이미 받은 답은 진행 기록에서 다시 쓴다).
+    const exhausted = usageExhaustedIn(error);
+    if (exhausted) return { status: 'failed', error: { code: 'USAGE_EXHAUSTED', message: run.note(exhausted.message) } };
     if (!current) throw error;
     // VERSION_CONFLICT: 이 job의 판단 전제(기술 결정 버전·WBS 스냅샷)가 지금 서버 값과 다르다(서버 후속 4).
     // 같은 키로 다시 보내지 않고 단계 실패로 남긴다. 팀장의 「다시 시도」는 서버가 새 스냅샷·새 runNo로 job을 다시 만든다.

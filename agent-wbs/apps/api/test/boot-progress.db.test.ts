@@ -40,7 +40,7 @@ interface Progress {
   calls: { count: number; current: { n: number; agent: string; at: string } | null };
   wait: { reason: string; paidUsed: number | null; paidLimit: number | null; lastHeartbeatAt: string | null; retryAt: string | null; busyJobs: number;
     github: { problem: string; missing: string[] } | null; leaseUntil: string | null } | null;
-  failure: { kind: string; at: string; current: boolean } | null; paid: { used: number | null; limit: number | null; reached: boolean } | null;
+  failure: { kind: string; at: string; current: boolean } | null; paid: { used: number | null; limit: number | null; reached: boolean; unlimited: boolean } | null;
 }
 interface Boot { bootstrap: { status: string; runNo: number; progress: Progress; logs: { text: string }[]; steps: { key: string; status: string }[] } }
 
@@ -75,7 +75,12 @@ async function heartbeat(ago: number) {
   if (!moved.rowCount) await ownerPool.query("insert into runner_sessions(runner_id,started_at,last_heartbeat_at) values('test-runner',now()-interval '2 hours',now()-make_interval(secs=>$1))", [ago]);
 }
 /** Runner 준비 점검 paid_calls(agent-runner paidCallDetail 모양) */
-async function paidCalls(used: number, limit: number, calls: string[] = []) {
+async function paidCalls(used: number, limit: number | 'unlimited', calls: string[] = []) {
+  if (limit === 'unlimited') {
+    await ownerPool.query(`insert into runner_readiness(key,status,detail,fix,at) values('paid_calls','ok',$1,'',now())
+      on conflict(key) do update set status=excluded.status,detail=excluded.detail,at=excluded.at`, [[`AI 실행 예산 있음 · 한도 없음 · ${String(used)}회 사용 · 최대 high · 하위 Agent 꺼짐(안전 경계 미검증, 유효 상한 0)`, ...calls, '하위 Agent 안내'].join('\n')]);
+    return;
+  }
   const head = used >= limit ? `유료 호출 한도 도달: AI 실행 꺼짐 · ${String(used)}/${String(limit)}회 사용 · 남은 0회` : `AI 실행 예산 있음 · ${String(used)}/${String(limit)}회 사용 · 남은 ${String(limit - used)}회`;
   await ownerPool.query(`insert into runner_readiness(key,status,detail,fix,at) values('paid_calls',$1,$2,'',now())
     on conflict(key) do update set status=excluded.status,detail=excluded.detail,at=excluded.at`, [used >= limit ? 'warn' : 'ok', [head, ...calls, '하위 Agent 안내'].join('\n')]);
@@ -184,6 +189,15 @@ describe('초기 분석 진행 표시(bootstrap.progress)', () => {
       calls: { count: 2, current: { n: 2, agent: 'Claude', at: '2026-11-30T08:02:00.000Z' } } });
     expect(p.step?.startedAt).not.toBeNull();
     expect(Date.parse(p.at)).toBeGreaterThanOrEqual(Date.parse(p.runnerJob?.since ?? ''));
+    expect(p.paid).toEqual({ used: 5, limit: 30, reached: false, unlimited: false });
+    // 한도 없음(2026-12-01 owner 결정): 장부가 M8 한도 30을 넘어도 대기가 아니고 실행 중이며, 전체 사용 수를 보낸다.
+    await paidCalls(48, 'unlimited', [
+      `#47 2026-11-30T08:01:00.000Z job=${job.id} Codex gpt-5 high 결과=succeeded 종료=0`,
+      `#48 2026-11-30T08:02:00.000Z job=${job.id} Claude claude-opus high 결과=unknown`,
+    ]);
+    const open = (await boot()).progress;
+    expect(open).toMatchObject({ state: 'running', wait: null, calls: { count: 2, current: { n: 2, agent: 'Claude' } } });
+    expect(open.paid).toEqual({ used: 48, limit: null, reached: false, unlimited: true });
   });
 
   test('실행 중이라도 생존 보고가 끊기면 「Runner 끊김」 대기로 바꾼다', async () => {

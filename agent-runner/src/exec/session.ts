@@ -11,6 +11,7 @@ import { createParser } from '../cli/adapters.ts';
 import type { CliEvent } from '../cli/events.ts';
 import { SubagentObserver, sessionSlots } from '../cli/observe.ts';
 import { SubagentUsage } from '../cli/usage.ts';
+import { UsageExhaustedError, UsageLimitWatch, type UsageLimitHit } from '../cli/usage-limit.ts';
 import { JsonlDecoder } from '../cli/stream.ts';
 import type { IsolationLayer, Launch } from '../cli/isolation.ts';
 import { IsolationUndecidedError } from '../cli/isolation.ts';
@@ -76,6 +77,12 @@ export interface ExecutionOptions {
    * 지금은 Claude `rate_limit_event`만 이 값을 준다. Codex `exec --json`에는 없어 늘 모름(미보고)이다.
    */
   usage?: (agent: Agent, reading: { remainPct: number; resetAt?: Date }) => void;
+  /**
+   * 구독 사용량 소진(owner 2026-12-01). `exhausted`는 CLI가 한도로 끝난 호출을 0%로 적고 서버에 곧바로 보낸다(실패하면 throw).
+   * `waiting`은 지금 이 Agent를 부르지 말고 기다려야 하면 그 내용을 준다(서버와 같은 규칙, resources/usage.ts).
+   * `flush`는 아직 못 보낸 사용량을 보낸다. 서버가 모르면 다시 넣은 job이 곧바로 배정되어 헛돌기 때문에 job을 끝내기 전에 꼭 보낸다.
+   */
+  usageLimits?: { exhausted(hit: UsageLimitHit): Promise<void>; waiting(agent: Agent): UsageLimitHit | null; flush(): Promise<void> };
 }
 interface Resume { cwd: string; agent: Agent; model: string; effort: string; sessionId: string }
 class ResourceUnavailableError extends Error {}
@@ -265,6 +272,17 @@ export class Execution {
     return { ok: ok && result.code === 0, code: result.code, text: resultText ?? text };
   }
 
+  /** 사용량 소진을 적고 서버에 보낸다. 보내지 못하면 소진으로 끝내지 않는다 — 서버가 모르면 다시 넣은 job이 곧바로 배정되어 헛돈다. */
+  async #markExhausted(hit: UsageLimitHit): Promise<void> {
+    try { await this.#d.usageLimits?.exhausted(hit); }
+    catch (error) { throw new Error('사용량 소진을 서버에 알리지 못했습니다. Runner 연결을 확인하세요.', { cause: error }); }
+  }
+
+  async #flushUsage(): Promise<void> {
+    try { await this.#d.usageLimits?.flush(); }
+    catch (error) { throw new Error('사용량 소진을 서버에 알리지 못했습니다. Runner 연결을 확인하세요.', { cause: error }); }
+  }
+
   /** 남은 사용량 이벤트를 앱에 넘긴다. 넘기다 실패해도(값 거부 등) 실행은 계속한다 — 사용량은 보고용이다. */
   #usage(agent: Agent, event: CliEvent): void {
     if (event.type !== 'rate_limit') return;
@@ -285,7 +303,11 @@ export class Execution {
     let paidCall: number | undefined, paidFinished = false;
     let transcript: Awaited<ReturnType<typeof openTranscript>> | undefined;
     const reservation: SessionState = { attemptId: `command:${job.id}`, agent, reserved: 1, observed: 0, state: 'ok' };
+    const watch = paid ? new UsageLimitWatch(agent) : undefined;
     try {
+      // 사용량 소진 중인 Agent는 부르지 않는다(유료 호출 0). 서버가 그 사실을 알아야 다시 넣은 job이 헛돌지 않으므로 먼저 보낸다.
+      const waiting = paid ? d.usageLimits?.waiting(agent) : null;
+      if (waiting) { await this.#flushUsage(); throw new UsageExhaustedError(waiting); }
       this.#assertStart(agent, 1);
       this.#reservations.add(reservation);
       const renewed = await this.#call('renewJob', { epoch: job.epoch, params: { id: job.id }, idempotencyKey: randomUUID(), body: { fence: job.fence } }, stopped);
@@ -319,7 +341,7 @@ export class Execution {
       const decoder = new JsonlDecoder(), parse = createParser(agent);
       const inspectRecords = (records: ReturnType<JsonlDecoder['end']>) => {
         const events = records.flatMap(parse);
-        for (const event of events) this.#usage(agent, event);
+        for (const event of events) { this.#usage(agent, event); watch?.apply(event); }
         if (paid && events.some(subagentCreated)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
       };
       const result = await runProcess({ launches: this.launches, job, launch: wrapped, signal: stopped,
@@ -335,6 +357,8 @@ export class Execution {
       } });
       proof = result.proof;
       if (paidCall !== undefined) { await d.paidCalls?.finish(paidCall, stopped.aborted ? 'cancelled' : result.code === 0 ? 'succeeded' : 'failed', result.code); paidFinished = true; }
+      const hit = watch && !stopped.aborted ? watch.hit(result.code === 0) : null;
+      if (hit) { await this.#markExhausted(hit); throw new UsageExhaustedError(hit); }
       return { ...result, code: stopped.aborted ? 125 : result.code, stdout: Buffer.concat(logs.stdout).toString('utf8'), stderr: Buffer.concat(logs.stderr).toString('utf8') };
     } finally {
       try {
@@ -465,6 +489,7 @@ export class Execution {
       await this.#report('reportAttemptStatus', { epoch, params: { attemptId }, body: { fence: job.fence, status: 'running', model: grade.model, effort: grade.effort, at: new Date().toISOString(), ...(grade.adjust && { adjust: grade.adjust }) } }, signal);
       await options.started?.(attemptId);
       const usage = new SubagentUsage(), decoder = new JsonlDecoder(), parse = createParser(job.payload.agent);
+      const limitWatch = new UsageLimitWatch(job.payload.agent);
       let reserved = 1 + budget, ok = false, text = '', sessionId: string | undefined;
       let resultEvent: Extract<CliEvent, { type: 'result' }> | undefined;
       const tokens = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -476,6 +501,7 @@ export class Execution {
         for (const record of records) for (const event of parse(record)) {
           observer.apply(event);
           usage.apply(event);
+          limitWatch.apply(event);
           this.#usage(job.payload.agent, event);
           // 현재 두 CLI의 유효 상한은 0이다. 관측 불가 생성도 성공으로 넘기지 않고 그룹 전체를 중단한다.
           if (subagentCreated(event)) controller.abort(new Error('SUBAGENT_LIMIT: 안전 검증 전 하위 Agent 상한은 0입니다.'));
@@ -530,8 +556,13 @@ export class Execution {
       // 실제 사용 보고(UAT-TASK-10 「실제」 태그). 출력 스트림에서 본 이름·횟수만 보낸다(SubagentUsage).
       // shortcut: CLI 세션 기록 형식이 검증되기 전에는 「세션 기록 확인(confirmed)」으로 확정하지 않는다. 항상 partial(일부 관측).
       await d.outbox.enqueue('reportSubagentUsage', { epoch, params: { attemptId }, body: { fence: job.fence, confirm: 'partial', items: usage.items(definitions.enabled ? definitions.items : []) } });
+      // 구독 사용량 소진(owner 2026-12-01): 실패가 아니라 중단(usage_limit)이다. 서버가 갱신 뒤 같은 시도를 이어 할 job을 넣는다.
+      // 0%를 서버에 먼저 보낸다. 보내지 못하면 지금처럼 실패로 보고한다(서버가 모르는 채 재개 job이 헛돌지 않게).
+      const limited = !signal.aborted ? limitWatch.hit(ok && result.code === 0) : null;
+      const usageInterrupt = limited ? await this.#markExhausted(limited).then(() => true, () => false) : false;
       if (signal.aborted || !ok || result.code !== 0) {
         if (signal.aborted) await this.#report('interruptAttempt', { epoch, params: { attemptId }, body: { fence: job.fence, reason: 'error', at: new Date().toISOString() } });
+        else if (usageInterrupt) await this.#report('interruptAttempt', { epoch, params: { attemptId }, body: { fence: job.fence, reason: 'usage_limit', at: new Date().toISOString() } });
         else await this.#report('reportAttemptStatus', { epoch, params: { attemptId }, body: { fence: job.fence, status: 'failed', model: grade.model, effort: grade.effort, at: new Date().toISOString() } });
         await this.#report('releaseJob', { epoch, params: { id: job.id }, body: { fence: job.fence, hostId: d.identity.hostId, proof: result.proof, at: new Date().toISOString() } });
       }

@@ -347,6 +347,8 @@ else
   {
     say "# Agent WBS Runner 설정(비밀 아님). install.sh가 처음 한 번 만들었다. 다시 설치해도 덮어쓰지 않는다."
     say "# Runner 토큰은 여기 넣지 않는다(etc/secrets/runner-token → systemd LoadCredential). NODE_EXTRA_CA_CERTS·NODE_TLS_REJECT_UNAUTHORIZED·NODE_OPTIONS도 두지 않는다."
+    say "# 유료 AI 호출 한도 AWBS_CALL_LIMIT: 줄이 없거나 0이면 AI 실행 꺼짐, 0 이상 정수면 그 누적 횟수까지, unlimited(소문자 그대로)면 한도 없음."
+    say "#   한도 없음이어도 장부(AWBS_HOME/paid-calls.json)는 모든 호출을 기록하고, 최대 Effort(AWBS_AGENT_MAX_EFFORT)·하위 Agent 차단은 그대로다. 빈 값·다른 글은 시작 오류."
     say "AWBS_URL=https://127.0.0.1:$web_port"
     say "AWBS_CA_FILE=$P/etc/ca.crt"
   } > "$t"

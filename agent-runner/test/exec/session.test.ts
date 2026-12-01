@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { RunnerApp } from '../../src/app.ts';
 import { sessionOptions } from '../../src/cli/args.ts';
 import { nodeHostSources } from '../../src/resources/host.ts';
@@ -981,4 +981,41 @@ test('끝 관측: 대기함 첫 저장이 실패해도 오류 처리에서 다�
   expect(failed).toBe(2);
   expect(finals(t)).toHaveLength(1);
   expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+});
+
+describe('구독 사용량 소진(owner 2026-12-01): 시도', () => {
+  const message = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again in 2 hours 13 minutes.";
+  const limitLines = [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'error', message }, { type: 'turn.failed', error: { message } }];
+  test('CLI가 한도로 끝나면 실패 대신 usage_limit 중단으로 보고하고, 그 전에 0%를 보낸다(자동 재시도·재작업 횟수에 들어가지 않음)', async () => {
+    const t = await setup({ lines: limitLines });
+    const order: string[] = [];
+    const exec = new Execution({ ...t.options, usageLimits: { exhausted: async hit => { order.push(`exhausted:${hit.agent}:${hit.resetAt ?? '모름'}`); }, waiting: () => null, flush: async () => undefined } });
+    await exec.recover();
+    const result = await exec.run(job);
+    expect(result.ok).toBe(false);
+    await t.outbox.flush();
+    expect(order).toEqual(['exhausted:Codex:모름']);
+    expect(t.requests.find(r => r.path.endsWith('/interrupt'))?.body).toMatchObject({ reason: 'usage_limit', fence: 9 });
+    expect(t.requests.some(r => r.path.endsWith('/status') && r.body.status === 'failed')).toBe(false);
+  });
+  test('0%를 서버에 보내지 못하면 지금처럼 실패로 보고한다(서버가 모르는 재개가 헛돌지 않게)', async () => {
+    const t = await setup({ lines: limitLines });
+    const exec = new Execution({ ...t.options, usageLimits: { exhausted: async () => { throw new Error('보고 실패'); }, waiting: () => null, flush: async () => undefined } });
+    await exec.recover();
+    await exec.run(job);
+    await t.outbox.flush();
+    expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(false);
+    expect(t.requests.find(r => r.path.endsWith('/status') && r.body.status === 'failed')?.body).toMatchObject({ status: 'failed' });
+  });
+  test('한도와 무관한 실패(429 속도 제한 재시도 끝)는 그대로 실패다', async () => {
+    const other = 'exceeded retry limit, last status: 429 Too Many Requests';
+    const t = await setup({ lines: [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'error', message: other }, { type: 'turn.failed', error: { message: other } }] });
+    const hits: unknown[] = [];
+    const exec = new Execution({ ...t.options, usageLimits: { exhausted: async hit => { hits.push(hit); }, waiting: () => null, flush: async () => undefined } });
+    await exec.recover();
+    await exec.run(job);
+    await t.outbox.flush();
+    expect(hits).toEqual([]);
+    expect(t.requests.some(r => r.path.endsWith('/status') && r.body.status === 'failed')).toBe(true);
+  });
 });
