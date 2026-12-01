@@ -560,7 +560,11 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - 서버가 직접 닫은 시도(재부팅·PC 변경 보고, 임대 만료)는 Runner가 출력 끝을 보지 못했으므로 끝 관측이 없을 수 있다.
   - 이미 끝난 시도의 관측은 소급해서 만들지 않는다. 이 판 이후의 시도부터 남는다.
   - **배포 순서: 서버를 먼저 올리고, 새 계약이 적용된 뒤 Runner를 시작한다.** 되돌릴 때는 Runner를 먼저 멈추거나 되돌린 뒤 서버를 되돌린다.
-    - 왜: 옛 서버에는 이 경로가 없어 404로 거절한다. outbox는 4xx를 영구 거절로 옮기므로(준비 점검 `reports` 경고), 서버를 나중에 올려도 그 끝 관측은 다시 가지 않는다. 유료 실행 자체는 막히지 않는다.
+    - 왜: 옛 서버에는 이 경로가 없어 404로 거절한다. outbox는 4xx를 영구 거절로 옮기므로(준비 점검 `reports` 경고), 서버를 나중에 올려도 그 끝 관측은 다시 가지 않는다.
+    - **거절은 그 한 건으로 끝나지 않는다.** outbox는 거절된 보고의 묶음(`attempt:<시도 id>`)을 막는다. 그래서 같은 시도의 뒤 보고(하위 Agent 사용 보고, 결과 보고 등)도 대기함에서 보내지 않는다. 서버를 나중에 올리고 다시 보내도 이 막힘은 풀리지 않는다(Codex 리뷰 3, `agent-runner/src/state/rejections.ts` `blocked`).
+    - 그래서 「유료 CLI 실행을 시작할 수 있다」와 「그 시도의 뒤 보고까지 마무리된다」는 다르다. 순서를 어기면 그 사이에 끝난 시도들은 결과가 서버에 닿지 않는다.
+  - 서버는 시도 보유(`execution_holds`)의 호스트가 지금 Runner의 호스트(마지막 host 보고)와 같을 때만 끝 관측을 받는다. 다르면 409 `INVALID_TRANSITION`이고 저장하지 않는다. 같은 PC의 재시작(boot만 다름)은 받는다.
+    - 왜: Runner ID와 fence는 PC가 바뀌어도 같을 수 있다. 새 PC가 옛 PC 시도의 끝 관측을 확정하면 안 된다. 주기 보고(concurrency)의 소유 검증과 같은 기준이다(Codex 리뷰 1).
 - POST `/runner/input-changes`, `/runner/repo-checks/:id/result`, `/runner/bootstrap/:jobId/progress`
   - §8.4
 - **입력 변경 보고 `POST /runner/input-changes`의 모양** (M2-03 새 계약, 입력 원장)

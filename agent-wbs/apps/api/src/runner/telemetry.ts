@@ -54,6 +54,7 @@ async function observe(repo: RunnerRepository, a: Attempt, observed: number, rep
  * 끝 관측(M8-04 운영 버그, 2026-11-30). CLI 출력이 끝난 뒤 Runner가 시도마다 한 번 보낸다.
  * - 왜: 주기 보고는 실행 중 시도만 받아, 보고 주기보다 짧은 시도에는 관측이 하나도 남지 않았다(G L870 「시도마다 기록」).
  * - 시도·job이 끝났어도 받는다. 낡은 Runner를 막는 조건은 subagent-usage와 같다(그 job의 마지막 fence + 같은 Runner).
+ *   여기에 더해 시도 보유의 호스트가 지금 Runner의 호스트여야 한다(PC 변경 뒤 새 PC는 거부).
  * - 실행 보유(execution_holds)는 바꾸지 않는다. 슬롯 반환은 프로세스 그룹 종료 증거로만 한다(G §6.7-4).
  * - 시도마다 1건. 같은 값이면 그대로 두고(재전송), 다른 값이면 거부한다.
  */
@@ -70,7 +71,11 @@ export async function reportAttemptObservation(repo: RunnerRepository, attemptId
   }
   const config = await caps(repo);
   const hold = await repo.hold(a.job);
-  const { conditions, grade, state, reserved } = await observe(repo, a, b.observed, b.state, config.budget, Math.max(0, (hold?.slots ?? 1) - 1));
+  // 호스트 소유 검증(Codex 리뷰 1): 주기 보고와 같이, 시도의 보유 호스트가 지금 보고하는 Runner 호스트일 때만 받는다.
+  // 왜: Runner ID와 fence는 PC가 바뀌어도 같을 수 있다. 새 PC가 옛 PC 시도의 끝 관측을 확정하면 안 된다.
+  // 같은 PC의 재시작(boot만 다름)은 받는다. 대기함은 재시작을 넘어 옛 시도의 보고를 보낸다.
+  if (!hold || hold.host_id !== config.host.host_id) throw new PlatformError('INVALID_TRANSITION');
+  const { conditions, grade, state, reserved } = await observe(repo, a, b.observed, b.state, config.budget, Math.max(0, hold.slots - 1));
   await repo.saveFinalObservation(a, conditions.version, OBSERVATION_GRADE[grade], b.observed, reserved, state, b.at);
   await repo.attemptChanged(a);
 }

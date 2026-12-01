@@ -428,12 +428,13 @@ export class Execution {
     let launched = false, streamEnded = false, finalReported = false;
     const reportFinal = async () => {
       if (!attemptId || finalReported) return;
-      finalReported = true;
       // CLI를 띄웠는데 출력 끝을 못 봤으면(오류로 빠져나옴) 끊긴 것으로 친다. 띄우기 전이면 본 하위 Agent가 있을 수 없다(0·ok).
       if (launched && !streamEnded) { streamEnded = true; observer.finish(); }
       const seen = observer.snapshot();
       // observed는 시도 동안의 최댓값(peak)이다. 끝 순간의 수만 보내면 짧게 떴다 끝난 하위 Agent가 묻힌다.
       await d.outbox.enqueue('reportAttemptObservation', { epoch, params: { attemptId }, body: { fence: job.fence, observed: seen.peak, state: seen.state, at: new Date().toISOString() } });
+      // 대기함에 적은 뒤에만 「보냄」으로 표시한다. 저장이 실패하면 오류 처리에서 한 번 더 적는다(Codex 리뷰 2).
+      finalReported = true;
     };
     try {
       this.#assertStart(job.payload.agent, slots);
