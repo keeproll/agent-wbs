@@ -671,3 +671,42 @@ test('시나리오 6: 실제 세션 결합으로 개발→QA FAIL→상향 재�
   expect(await h.rows("select count(*)::int n from ci_runs where stage=2")).toEqual([{ n: 0 }]);
   expect(await h.rows("select count(*)::int n from execution_holds where closed_at is null")).toEqual([{ n: 0 }]);
 }, 60_000);
+
+/*
+ * M8-04 운영 재현(2026-11-30): TASK-0001 시도 3개(dev 중단 · dev 완료 · qa 완료)가 각 11~16초로 끝나
+ * Runner의 동시 실행 주기 보고(60초)를 한 번도 받지 못해 attempt_observations가 0행이었다.
+ * 이 흐름은 주기 보고를 보내지 않는다. 그래도 끝난 시도마다 「끝 관측」 1행이 남아야 한다(G L870 · §6.7-7).
+ */
+const observations = () => h.rows(`select a.kind,a.status,o.observed,o.state,o.process_state
+  from task_attempts a left join attempt_observations o on o.attempt=a.id order by a.attempt_no,o.record_no`);
+
+test('M8-04 관측 재현: 보고 주기보다 짧은 시도(중단 → 완료 → QA 완료)도 시도마다 끝 관측 1행을 남긴다', async () => {
+  const fake = installFakeCli(join(home, 'fake'), 'claude', cli('PASS', true));
+  expect((await h.run('TASK-0001')).status).toBe(202);
+  await flow.poll(20);
+  await expect.poll(() => fake.calls().length, { timeout: 10_000 }).toBe(1);
+  const task = (await h.lead('GET', '/api/tasks/TASK-0001')).body;
+  const first = (await h.lead('GET', '/api/tasks/TASK-0001/attempts')).body.items[0] as { id: string; updatedAt: string };
+  expect((await h.lead('POST', `/api/attempts/${first.id}/stop`, { updatedAt: task.updatedAt, attemptUpdatedAt: first.updatedAt })).status).toBe(202);
+  expect((await flow.runNext(20))?.kind).toBe('stop_attempt');
+  installFakeCli(join(home, 'fake'), 'claude', cli());
+  expect((await h.resume(first.id)).status).toBe(202);
+  await flow.runNext(20);
+  await flow.runNext(20);
+  await runner.outbox.flush();
+  expect(await observations()).toEqual([
+    // 결과 없이 출력이 끊긴 중단은 「미확인」이다(0으로 확정하지 않음, §6.7-3).
+    { kind: 'dev', status: 'interrupted', observed: 0, state: 'unconfirmed', process_state: { ended: true } },
+    { kind: 'dev', status: 'completed', observed: 0, state: 'ok', process_state: { ended: true } },
+    { kind: 'qa', status: 'completed', observed: 0, state: 'ok', process_state: { ended: true } },
+  ]);
+  expect(await h.rows('select count(*)::int n from runner_concurrency_log')).toEqual([{ n: 0 }]);
+}, 30_000);
+
+test('M8-04 관측 재현: 실행 실패로 끝난 짧은 시도도 끝 관측을 남긴다', async () => {
+  installFakeCli(join(home, 'fake'), 'claude', { ...cli(), exitCode: 1 });
+  expect((await h.run('TASK-0001')).status).toBe(202);
+  await flow.runNext(20);
+  await runner.outbox.flush();
+  expect(await observations()).toEqual([{ kind: 'dev', status: 'failed', observed: 0, state: 'ok', process_state: { ended: true } }]);
+});
