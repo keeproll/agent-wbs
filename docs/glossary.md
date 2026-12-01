@@ -356,7 +356,7 @@
 - **그림 글자** — Type3를 보라.
 - **기준 실패** — Task 브랜치가 아니라 기준(main) 쪽에서 난 실패(`failScope=baseline`). Task 잘못이 아니므로 재작업 횟수에 세지 않고, main이 움직이면 다시 통합한다. → contracts §3.5
 - **기준 일정(baseline)** — 비교의 기준으로 고정해 둔 일정 버전. → data-model §2.7
-- **끝 관측** — CLI 출력이 끝난 뒤 Runner가 시도마다 한 번 보내는 하위 Agent 관측(시도 중 최댓값·끊김 여부). 보고 주기보다 짧은 시도에도 관측이 남게 한다. `attempt_observations.process_state={"ended":true}` 행이다. → contracts §3.2 `attempts/:id/observation`
+- **끝 관측** — CLI 출력이 끝난 뒤 Runner가 시도마다 한 번 보내는 하위 Agent 관측(시도 중 최댓값·끊김 여부). 보고 주기보다 짧은 시도에도 관측이 남게 한다. `attempt_observations.process_state={"ended":true}` 행이다. → contracts §3.1 `attempts/:id/observation`
 
 ## ㄴ
 
