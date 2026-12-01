@@ -127,7 +127,9 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
     catch { return problem(`새 검사 정의(${PIPELINE_PATH})의 형식이 올바르지 않습니다. 기본 틀의 단계 이름·순서와 [명령, 인자…] 배열 형식을 지키세요.`); }
     const remaining = undefinedSteps(pipeline);
     if (remaining.length) return problem(`새 검사 정의에 아직 명령이 정해지지 않은 단계가 있습니다 — ${stepList(remaining)}`);
+    const replaced = await repo.definitionFolderDeletes(baseSha, headSha);
     result.note = `「빌드·검사 정의」 Task — 새 검사 정의(${PIPELINE_PATH})로 실행했습니다. 이 정의는 팀장 승인을 받아야 병합됩니다.` +
+      (replaced.length ? ` main에서 폴더였던 ${PIPELINE_PATH}(안의 파일 ${String(replaced.length)}개 삭제)을 정의 파일로 바꿨습니다.` : '') +
       (!main ? ' main 정의를 읽지 못해 기준(main) 설치·시험 수집은 건너뜁니다.'
         : mainUndefined.length ? ' main 정의가 기본 틀이라 기준(main) 설치·시험 수집은 건너뜁니다.' : '');
   }

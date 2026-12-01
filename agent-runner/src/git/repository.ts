@@ -1140,7 +1140,10 @@ export class GitRepository {
     const mergeBase = await this.taskBase(base, head);
     // --no-renames면 이동도 삭제+추가가 되어 원래 경로와 새 경로를 모두 검사한다.
     const changed = (await this.git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', mergeBase, head, '--'])).toString().split('\0').filter(Boolean);
-    const rejected: RejectedPath[] = changed.filter((path) => !allowed.includes(path) && ['prototype', '.agentwbs'].some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
+    // 정의 파일을 허용받은 Task(「빌드·검사 정의」)만: main에서 정의 경로가 잘못 폴더였다면 그 폴더 안 파일의 「삭제」는 허용한다.
+    // head에 같은 경로의 일반 정의 파일이 있을 때만이다(폴더 → 정의 파일 교체). 폴더 안 수정·추가, 다른 .agentwbs/ 변경은 그대로 거부한다.
+    const replaced = allowed.includes(PIPELINE_PATH) ? await this.definitionFolderDeletes(base, head) : [];
+    const rejected: RejectedPath[] = changed.filter((path) => !allowed.includes(path) && !replaced.includes(path) && ['prototype', '.agentwbs'].some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
       .map((path) => ({ path, reason: 'protected' }));
     const tracked = (await this.git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AMT', '--name-only', '-z', mergeBase, head, '--'])).toString().split('\0').filter(Boolean);
     if (tracked.length === 0) return rejected;
@@ -1164,6 +1167,18 @@ export class GitRepository {
       } finally { await rm(scratch, { recursive: true, force: true }); }
     }
     return rejected;
+  }
+
+  /**
+   * main에서 `.agentwbs/pipeline.yaml`이 폴더였고 head가 그것을 일반 정의 파일로 바꿨을 때, 지운 폴더 안 파일 목록(아니면 빈 목록).
+   * 「빌드·검사 정의」 Task의 보호 경로 예외와 실행 기록 메모가 쓴다(Codex 재리뷰 1).
+   */
+  async definitionFolderDeletes(base: string, head: string): Promise<string[]> {
+    const entry = (await this.tree(sha(head))).find((value) => value.path === PIPELINE_PATH);
+    if (!entry || !['100644', '100755'].includes(entry.mode)) return [];
+    const mergeBase = await this.taskBase(base, head);
+    return (await this.git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=D', '--name-only', '-z', mergeBase, sha(head), '--', `${PIPELINE_PATH}/`]))
+      .toString().split('\0').filter(Boolean);
   }
 
   /**

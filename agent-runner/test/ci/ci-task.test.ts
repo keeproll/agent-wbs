@@ -635,3 +635,41 @@ test('사람이 읽는 실패 문장에는 단계 코드(task:·int:) 대신 화
   expect(result.note).toContain('① Task 검사: install');
   expect(result.note).not.toMatch(/\b(task|int|night|deploy):/);
 });
+
+/* ---- Codex 재리뷰(PR #51) 1번: 정의 경로가 폴더면, 정의 Task가 그 폴더를 정의 파일로 바꾸는 삭제만 좁게 허용한다 ---- */
+async function folderMain() {
+  git(source, 'rm', '-q', '.agentwbs/pipeline.yaml');
+  await file(join(source, '.agentwbs/pipeline.yaml/unexpected.txt'), '잘못 만든 폴더');
+  commit(source);
+  git(source, 'push', 'origin', 'main');
+  const main = await repo.fetch();
+  await repo.removeWorktree('task-1');
+  work = await repo.createWorktree('task-1', 'agent/TASK-1-h1', main);
+}
+
+test('main의 정의 경로가 폴더여도 「빌드·검사 정의」 Task는 그 폴더를 정의 파일로 바꿔 검사를 통과하고, 바꾼 사실을 남긴다', async () => {
+  await folderMain();
+  git(work, 'rm', '-q', '-r', '.agentwbs/pipeline.yaml');
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'pass', rejectedPaths: [] });
+  expect(result.note).toContain('폴더였던 .agentwbs/pipeline.yaml(안의 파일 1개 삭제)을 정의 파일로 바꿨습니다');
+});
+
+test('폴더 교체 예외는 좁다: 일반 Task, 폴더 안 파일 수정, 다른 .agentwbs/ 변경은 계속 거부한다', async () => {
+  await folderMain();
+  // 일반 Task가 폴더를 정의 파일로 바꾸면 거부
+  git(work, 'rm', '-q', '-r', '.agentwbs/pipeline.yaml');
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  commit(work);
+  expect((await run())).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths' });
+  // 정의 Task라도 폴더를 남긴 채 안의 파일을 고치거나 다른 파일을 더하면 거부
+  git(work, 'reset', '-q', '--hard', 'HEAD~1');
+  await file(join(work, '.agentwbs/pipeline.yaml/unexpected.txt'), '고침');
+  await file(join(work, '.agentwbs/other.yaml'), '다른 설정');
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths' });
+  expect(result.rejectedPaths.map((r) => r.path).sort()).toEqual(['.agentwbs/other.yaml', '.agentwbs/pipeline.yaml/unexpected.txt']);
+});

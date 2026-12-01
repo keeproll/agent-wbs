@@ -63,3 +63,10 @@ test('main 정의가 형식 오류면 일반 PR은 예외 없이 사람이 읽�
   expect(result).toMatchObject({ kind: 'baseline_failed', task: { failStep: 'runner:baseline-install', note: expect.stringContaining('형식이 올바르지 않습니다') } });
   expect(f.calls).toEqual([]); expect(puts()).toEqual([]);
 });
+
+test('main 정의 경로가 폴더여도 승인한 「빌드·검사 정의」 Task는 폴더를 정의 파일로 바꿔 ①·②를 하고 병합한다(Codex 재리뷰 1)', async () => {
+  f = await fixture('agent/task', { mainSource: 'version: 999\n', mainFolder: true });
+  const approved = git(f.remote, 'rev-parse', `${f.head}:.agentwbs/pipeline.yaml`);
+  const result = await (await open()).run({ ...f.request, pipelineSha: approved });
+  expect(result).toMatchObject({ kind: 'merged', pipelineSha: approved, task: { status: 'pass', rejectedPaths: [] }, integration: { status: 'pass' } });
+});
