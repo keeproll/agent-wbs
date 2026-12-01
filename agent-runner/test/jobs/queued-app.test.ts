@@ -8,6 +8,7 @@ import { buildDesignSnapshot } from '../../src/design/snapshot.ts';
 import type { ClaimedJob } from '../../src/api/generated/client.ts';
 import { GitPushUnknownError, type GitRepository } from '../../src/git/repository.ts';
 import { PaidCalls, type CallLimit } from '../../src/exec/paid-calls.ts';
+import { kst } from '../../src/cli/usage-limit.ts';
 import { QueuedJobs } from '../../src/jobs/queued.ts';
 import { Outbox } from '../../src/api/outbox.ts';
 import { State } from '../../src/state/state.ts';
@@ -269,6 +270,13 @@ describe('구독 사용량 소진(owner 2026-12-01): 실패가 아니라 갱신 
     expect(app.usage.waitUntil('Claude')?.toISOString()).toBe(new Date(future * 1000 + 5000).toISOString());
     // 다른 Agent(Codex)는 막지 않는다.
     expect(app.usage.waitUntil('Codex')).toBeNull();
+    // 준비 점검 paid_calls: 첫 줄은 그대로, 그 아래에 사람이 읽는 대기 줄(코드값 없음).
+    await app.reportPaidCalls();
+    const paid = server.calls.filter(call => call.operation === 'reportReadiness').flatMap(call => (call.body as { items: { key: string; detail: string }[] }).items).filter(item => item.key === 'paid_calls').at(-1);
+    const lines = paid?.detail.split('\n') ?? [];
+    expect(lines[0]).toMatch(/^AI 실행 예산 있음 · \d+\/30회 사용/);
+    expect(lines[1]).toBe(`사용량 소진 — Claude 갱신 대기(예상 ${kst(new Date(future * 1000))})`);
+    expect(paid?.detail).not.toMatch(/USAGE_EXHAUSTED|usage_limit/);
   });
 
   test('Codex 한도 오류(갱신 시각 모름): 0%를 갱신 시각 없이 보고하고 60분 동안 Codex를 부르지 않는다', { timeout: 30_000 }, async () => {

@@ -48,6 +48,7 @@ import { CHECK_KINDS, QueuedJobs } from './jobs/queued.ts';
 import { executeQueued } from './jobs/queued-work.ts';
 import { PLANNING_KINDS } from './planning/index.ts';
 import { PaidCalls, paidCallDetail, paidRoom, type CallLimit } from './exec/paid-calls.ts';
+import { usageLimitText } from './cli/usage-limit.ts';
 import { githubStatusBody, type GithubStatusReport } from './github/connector.ts';
 import { parseRepoUrl } from './github/client.ts';
 
@@ -567,7 +568,7 @@ export class RunnerApp {
 
   async #paidItem(): Promise<ReadinessReport['items'][number]> {
     let detail: string, status: 'ok' | 'warn' = 'warn';
-    try { const state = await this.paidCalls.snapshot(); detail = `${paidCallDetail(state)}\n${Object.values(SUBAGENT_BLOCK_REASON).join('\n')}\n개발·검증 하위 Agent 설정 예산은 기본 0, 현재 두 CLI의 유효 상한은 0이며 생성이 관측되면 실행 그룹을 중단합니다.`; if (paidRoom(state)) status = 'ok'; }
+    try { const state = await this.paidCalls.snapshot(); detail = `${withUsageWaits(paidCallDetail(state), this.usage)}\n${Object.values(SUBAGENT_BLOCK_REASON).join('\n')}\n개발·검증 하위 Agent 설정 예산은 기본 0, 현재 두 CLI의 유효 상한은 0이며 생성이 관측되면 실행 그룹을 중단합니다.`; if (paidRoom(state)) status = 'ok'; }
     catch { detail = '유료 호출 장부 확인 불가: AI 실행 꺼짐. 원본 장부를 보존하고 확인하세요.'; }
     if (detail !== this.#paidMessage) { this.#d.info?.(detail); this.#paidMessage = detail; }
     return { key: 'paid_calls', status, detail, fix: '유료 호출 한도는 owner가 Runner 설정에서 정합니다(누적 횟수 또는 한도 없음, 최대 Effort 포함). 하위 Agent 사용은 기본 꺼짐이며 owner가 켜도 CLI의 정의·모델·Effort 강제 경계를 검증하기 전에는 열리지 않습니다.' };
@@ -863,4 +864,20 @@ export function withRejectionWarnings(body: ReadinessReport, warnings: readonly 
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 준비 점검 paid_calls 장부 요약의 첫 줄 아래에 사용량 소진 대기 줄을 넣는다(owner 2026-12-01: 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」).
+ * 첫 줄 모양은 그대로 둔다(서버 진행 표시·명령서 점검이 첫 줄을 읽는다). 대기가 끝나면 다음 5초 보고에서 줄이 사라진다.
+ */
+export function withUsageWaits(detail: string, usage: UsageTracker): string {
+  const waits = (['Claude', 'Codex'] as const).flatMap(agent => {
+    const until = usage.waitUntil(agent);
+    if (!until) return [];
+    const resetAt = usage.resetAt(agent);
+    return [usageLimitText(resetAt ? { agent, resetAt } : { agent }, until)];
+  });
+  if (!waits.length) return detail;
+  const [head = '', ...rest] = detail.split('\n');
+  return [head, ...waits, ...rest].join('\n');
 }

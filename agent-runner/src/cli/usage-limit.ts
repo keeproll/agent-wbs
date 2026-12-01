@@ -53,9 +53,20 @@ export class UsageLimitWatch {
   }
 }
 
-/** 사람이 읽는 문장(진행 기록·Runner 로그용). 화면 문장은 서버 판정을 받아 화면이 따로 만든다. */
-export function usageLimitText(hit: UsageLimitHit): string {
-  return hit.resetAt ? `사용량 소진 — ${hit.agent} 갱신 대기(예상 ${hit.resetAt})` : `사용량 소진 — ${hit.agent} 갱신 시각 모름(60분 뒤 다시 확인)`;
+/** 화면과 같은 시각 모양: Asia/Seoul `YYYY-MM-DD HH:mm`(apps/web shared/format.ts formatDateTime). */
+const KST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function kst(value: string | Date): string {
+  const p = Object.fromEntries(KST.formatToParts(new Date(value)).map(part => [part.type, part.value]));
+  return `${p.year ?? ''}-${p.month ?? ''}-${p.day ?? ''} ${p.hour ?? ''}:${p.minute ?? ''}`;
+}
+
+/**
+ * 사람이 읽는 문장(job 종료 메시지·준비 점검 paid_calls 줄). 코드값을 쓰지 않는다.
+ * recheckAt: 갱신 시각을 모를 때 다시 실행해 볼 시각(없으면 「60분 뒤」).
+ */
+export function usageLimitText(hit: UsageLimitHit, recheckAt?: Date): string {
+  if (hit.resetAt) return `사용량 소진 — ${hit.agent} 갱신 대기(예상 ${kst(hit.resetAt)})`;
+  return `사용량 소진 — ${hit.agent} 갱신 시각 모름(${recheckAt ? `${kst(recheckAt)}에` : '60분 뒤'} 다시 확인)`;
 }
 
 /** 구독 사용량 소진으로 CLI 호출을 하지 못했거나 호출이 한도로 끝났다. 실패·형식 오류로 바꾸지 않고 job을 USAGE_EXHAUSTED로 끝낸다. */
