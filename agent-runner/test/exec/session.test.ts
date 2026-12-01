@@ -966,3 +966,19 @@ test('끝 관측: CLI를 띄운 뒤 오류로 빠져나와도 끊김(unconfirmed
   await t.outbox.flush();
   expect(finals(t).map(r => r.body)).toEqual([{ fence: 9, observed: 0, state: 'unconfirmed', at: expect.any(String) }]);
 });
+
+// Codex 리뷰 2(PR #49): 성공 표시를 대기함 저장보다 먼저 하면, 첫 저장 실패 뒤 오류 처리의 재시도가 바로 끝나 끝 관측이 0건이 된다.
+test('끝 관측: 대기함 첫 저장이 실패해도 오류 처리에서 다시 저장해 한 번 보낸다', async () => {
+  const t = await setup();
+  const enqueue = t.outbox.enqueue.bind(t.outbox);
+  let failed = 0;
+  vi.spyOn(t.outbox, 'enqueue').mockImplementation(async (operation, request) => {
+    if (operation === 'reportAttemptObservation' && failed++ === 0) throw new Error('상태 파일 쓰기 실패(일시)');
+    return enqueue(operation, request as never);
+  });
+  await expect(t.exec.run(job)).rejects.toThrow('상태 파일 쓰기 실패');
+  await t.outbox.flush();
+  expect(failed).toBe(2);
+  expect(finals(t)).toHaveLength(1);
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+});

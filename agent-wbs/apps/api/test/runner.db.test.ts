@@ -1526,6 +1526,27 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await observationRows(attemptId)).map(r => r.observed)).toEqual([1]);
   });
 
+  // Codex 리뷰 1(PR #49): Runner ID·fence만 보면 PC가 바뀐 뒤 새 호스트가 옛 호스트 시도의 끝 관측을 확정할 수 있었다.
+  test('M8-04 끝 관측: PC가 바뀌면 옛 호스트 시도의 끝 관측은 409이고 저장하지 않는다', async () => {
+    const { job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    const changed = await post('host', { hostId: 'host-b', bootId: 'boot-b', cpu: 'fake', cores: 12, memGB: 16, swapGB: 0, diskFreeGB: 100, os: 'fake' });
+    expect(changed.json()).toMatchObject({ hostChanged: true });
+    expect((await owner.query('select status from task_attempts where id=$1', [attemptId])).rows).toEqual([{ status: 'interrupted' }]);
+    expect((await final(attemptId, { fence: job.fence, observed: 123, state: 'ok', at: now() })).json()).toMatchObject({ error: { code: 'INVALID_TRANSITION' } });
+    expect(await observationRows(attemptId)).toEqual([]);
+  });
+
+  test('M8-04 끝 관측: 같은 PC가 재시작한 뒤 도착한 옛 시도의 끝 관측은 받는다(대기함이 재시작을 넘어 보냄)', async () => {
+    const { job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    expect((await post('host', { hostId: 'host-a', bootId: 'boot-restarted', cpu: 'fake', cores: 20, memGB: 32, swapGB: 0, diskFreeGB: 100, os: 'fake' })).json()).toMatchObject({ hostChanged: false });
+    expect((await owner.query('select status from task_attempts where id=$1', [attemptId])).rows).toEqual([{ status: 'interrupted' }]);
+    const r = await final(attemptId, { fence: job.fence, observed: 0, state: 'unconfirmed', at: now() });
+    expect(r.statusCode, r.body).toBe(204);
+    expect((await observationRows(attemptId)).map(o => [o.observed, o.state])).toEqual([[0, 'unconfirmed']]);
+  });
+
   test('M8-04 끝 관측: 앞 관측이 끊김이면 끝 관측도 끊김이고, 끝 관측 뒤 늦게 온 주기 보고는 저장하지 않는다', async () => {
     const { t, job } = await claimed();
     const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
