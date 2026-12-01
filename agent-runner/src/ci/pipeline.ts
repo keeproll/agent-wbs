@@ -1,6 +1,6 @@
 import { parseDocument } from 'yaml';
 
-const TASK_STEPS = ['install', 'typecheck', 'lint', 'unit', 'build', 'contract'] as const;
+export const TASK_STEPS = ['install', 'typecheck', 'lint', 'unit', 'build', 'contract'] as const;
 const STAGES = ['task', 'int', 'night', 'deploy'] as const;
 export interface PipelineStep {
   name: string; argv: [string, ...string[]];
@@ -127,7 +127,24 @@ export function undefinedSteps(pipeline: Pipeline, stages: readonly (typeof STAG
 }
 /** defined: 모든 명령이 정해짐. skeleton: 하나라도 표식이 남음(일부만 채운 경우 포함). */
 export const pipelineState = (pipeline: Pipeline): 'defined' | 'skeleton' => undefinedSteps(pipeline).length ? 'skeleton' : 'defined';
+/** 화면에 내는 단계 묶음 이름. 내부 코드(task·int…)를 문장에 넣지 않는다(Codex 리뷰 4). */
+export const STAGE_LABEL: Record<typeof STAGES[number], string> = { task: '① Task 검사', int: '② 통합 확인', night: '③ 야간 점검', deploy: '④ 배포 확인' };
+/** `task:install` 목록 → 「① Task 검사: install, typecheck · ② 통합 확인: build」. 단계 이름은 정의 파일에 적힌 그대로다. */
+export function stepList(steps: readonly string[]): string {
+  const groups = new Map<string, string[]>();
+  for (const step of steps) {
+    const at = step.indexOf(':');
+    const stage = step.slice(0, at) as typeof STAGES[number];
+    const label = STAGE_LABEL[stage] ?? '기타 단계';
+    groups.set(label, [...(groups.get(label) ?? []), step.slice(at + 1)]);
+  }
+  return [...groups].map(([label, names]) => `${label}: ${names.join(', ')}`).join(' · ');
+}
 /** 표식이 남은 단계를 실행하려 할 때 남기는 사람이 읽는 문장. */
 export function undefinedMessage(steps: readonly string[]): string {
-  return `${PIPELINE_UNDEFINED}. 아직 명령이 정해지지 않은 단계: ${steps.join(', ')} (${PIPELINE_PATH})`;
+  return `${PIPELINE_UNDEFINED}. 아직 명령이 정해지지 않은 단계 — ${stepList(steps)}`;
+}
+/** main 정의를 읽거나 해석하지 못했을 때(없음·일반 파일 아님·형식 오류) 남기는 사람이 읽는 문장. */
+export function unreadableMessage(source: string): string {
+  return `${source === '' ? `main에 검사 정의 파일(${PIPELINE_PATH})이 없거나 일반 파일이 아닙니다` : `main의 검사 정의(${PIPELINE_PATH}) 형식이 올바르지 않습니다`} — 「빌드·검사 정의」 Task로 정의를 고치세요`;
 }

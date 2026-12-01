@@ -1242,3 +1242,29 @@ test('「빌드·검사 정의」 Task의 실패한 실행을 다시 실행하�
     expect(payload?.payload.pipelineTask).toBe(expected);
   }
 });
+
+// Codex 리뷰(PR #51) 1번: 정의 A → B → A. 승인은 언제나 마지막 승인 하나에 묶이고, 화면·완료 기준이 같은 정의를 본다.
+test('정의를 A → B → A로 바꾸면 A는 다시 승인 대기이고, 다시 승인하면 화면과 완료 기준이 모두 A다', async () => {
+  const A = 'd'.repeat(40), B = 'e'.repeat(40), headB = '1'.repeat(40), headA2 = '2'.repeat(40);
+  const a = await pipelineGateTask(A);
+  expect((await report(a)).statusCode).toBe(201);
+  const approve = (sha: string) => app.inject({ method:'POST',url:`/api/tasks/${a.key}/pipeline-approval`,headers:lead(),payload:{ pipelineSha:sha } });
+  expect((await approve(A)).statusCode).toBe(200);
+  const passAt = async (head: string, def: string, key: string) => {
+    await owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence)
+      values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','pass',$7,$8)`, [project,key,def,head,a.id,a.attempt,a.job,a.fence]);
+    await owner.query('update tasks set execution_head_sha=$2 where id=$1',[a.id,head]);
+  };
+  await passAt(headB,B,'CI-B');
+  expect((await get(`tasks/${a.key}/pipeline-approval`)).json()).toMatchObject({ state:'waiting_approval',pipelineSha:B });
+  expect((await approve(B)).statusCode).toBe(200);
+  expect(await resolveBasePipelineSha(owner as never,otherSha,project,a.id)).toBe(B);
+  await passAt(headA2,A,'CI-A2');
+  // 마지막 승인은 B다. 지금 정의 A는 예전에 승인했어도 다시 승인 대기다.
+  expect((await get(`tasks/${a.key}/pipeline-approval`)).json()).toMatchObject({ state:'waiting_approval',pipelineSha:A });
+  const again = await approve(A);
+  expect(again.statusCode,again.body).toBe(200);
+  expect(again.json()).toMatchObject({ state:'approved',pipelineSha:A });
+  expect(await resolveBasePipelineSha(owner as never,otherSha,project,a.id)).toBe(A);
+  expect((await owner.query("select ref->>'pipelineSha' sha from task_history where task=$1 and kind='검사 정의 승인' order by record_no",[a.id])).rows.map(r => (r as { sha: string }).sha)).toEqual([A,B,A]);
+});

@@ -29,17 +29,17 @@ export const definition = { version: 1, stages: {
 } };
 
 /** skeleton: main 정의가 첫 커밋의 기본 틀이고, Task 브랜치(「빌드·검사 정의」 Task)가 명령을 채운다. */
-export async function fixture(taskBranch = 'agent/task', options: { skeleton?: boolean } = {}) {
+export async function fixture(taskBranch = 'agent/task', options: { skeleton?: boolean; mainSource?: string } = {}) {
   const root = await mkdtemp(join(process.env.AWBS_TEST_TMP ?? tmpdir(), 'ci-int-'));
   const source = join(root, 'source'); const remote = join(root, 'remote.git'); await mkdir(source);
   git(source, 'init', '-b', 'main');
-  await file(join(source, '.agentwbs/pipeline.yaml'), options.skeleton ? PIPELINE_SKELETON : JSON.stringify(definition));
+  await file(join(source, '.agentwbs/pipeline.yaml'), options.mainSource ?? (options.skeleton ? PIPELINE_SKELETON : JSON.stringify(definition)));
   await file(join(source, '.gitignore'), 'node_modules/\ndist/\n');
   await file(join(source, 'shared'), 'original');
   commit(source);
   git(source, 'checkout', '-b', taskBranch);
   await file(join(source, 'task'), 'task');
-  if (options.skeleton) await file(join(source, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  if (options.skeleton || options.mainSource !== undefined) await file(join(source, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
   const head = commit(source);
   git(source, 'checkout', 'main');
   await file(join(source, 'other'), 'main'); const base = commit(source);

@@ -149,7 +149,8 @@ export function bindTaskCheck(d: TaskCheckDeps) {
     const guard = serverWriteGuard(d.api, job, epoch, signal);
     const pullRequest = await openPullRequest({ github: d.github, repo }, job, head, guard, signal);
     signal.throwIfAborted();
-    const basis = await repo.mainPipeline();
+    // 정의가 없거나 깨졌어도 예외로 멈추지 않는다. ①이 사람이 읽는 실패로 끝내거나, 정의 Task가 새 정의로 고친다.
+    const basis = await repo.mainPipeline({ tolerant: true });
     await d.observeMainPipeline(basis);
     const execute: TaskCheckOptions['execute'] = (argv, cwd, signal) => d.execution.command({ id: job.id, fence: job.fence, epoch }, job.payload.agent,
       d.launch(argv, cwd), signal, { heavyHeld: true });

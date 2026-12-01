@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { fillPin } from './support/pin.ts';
 import { errorBody, fakeApi, json, SESSION, type FakeApi } from './support/fake-api.ts';
+import { undefinedMessage } from '../../../../agent-runner/src/ci/pipeline.ts';
 import { baselineQueueItem, baselineRun, ciData, guardRun, installCi, mismatchItem, type CiData } from './support/ci-data.ts';
 
 const P = '/api/projects/p1/ci';
@@ -227,6 +228,17 @@ test.describe('UAT-CI-05 배포 확인', () => {
     await open(page, '/ci?tab=deploy', (d) => { d.runs = d.runs.filter((r) => r.stage !== 'deploy'); });
     await expect(page.getByText('배포 확인을 실행한 적이 없습니다')).toBeVisible();
   });
+});
+
+// Codex 리뷰(PR #51) 4번: 기본 틀 때문에 멈춘 실행의 메모는 Runner가 실제로 만든 문장 그대로 보이되, 단계 코드(task:·int:)가 없어야 한다.
+test('기본 틀 때문에 실패한 실행 상세 메모는 단계 코드 대신 ① Task 검사 같은 화면 이름으로 보인다', async ({ page }) => {
+  const note = undefinedMessage(['task:install', 'task:typecheck', 'int:build']);
+  await open(page, '/ci/ci-0124', (d) => { d.runs = d.runs.map((r) => (r.id === 'ci-0124' ? { ...r, note } : r)); });
+  const detail = page.getByRole('region', { name: /실행 상세/ });
+  await expect(detail).toContainText('검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요');
+  await expect(detail).toContainText('① Task 검사: install, typecheck · ② 통합 확인: build');
+  await expect(detail).not.toContainText('task:install');
+  await expect(detail).not.toContainText('int:build');
 });
 
 test.describe('UAT-CI-06 파이프라인 정의 · 불안정 테스트', () => {

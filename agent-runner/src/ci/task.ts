@@ -3,7 +3,7 @@ import type { GitRepository, RejectedPath, TaskReviewChange } from '../git/repos
 import type { CommandResult } from '../readiness/command.ts';
 import type { HeavySemaphore } from '../resources/heavy.ts';
 import { createRedactor, type Redact } from '../security/redact.ts';
-import { parsePipeline, PIPELINE_PATH, undefinedMessage, undefinedSteps, type Pipeline } from './pipeline.ts';
+import { parsePipeline, PIPELINE_PATH, stepList, TASK_STEPS, undefinedMessage, undefinedSteps, unreadableMessage, type Pipeline } from './pipeline.ts';
 
 export interface TaskCheckStep {
   name: string;
@@ -59,18 +59,21 @@ const message = (error: unknown) => error instanceof Error ? error.message : '�
 
 /** M7-06이 부를 ① 경로다. pass는 기계 검사 결과이며 QA의 명시적 확인을 대신하지 않는다. */
 export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, collectTests, basis, pipelineTask = false, redact = createRedactor(), signal }: TaskCheckOptions): Promise<TaskCheckResult> {
-  const { baseSha, pipelineSha, source } = basis ?? await repo.mainPipeline();
-  const main = parsePipeline(source);
-  // 실행할 정의. 「빌드·검사 정의」 Task는 아래에서 head의 새 정의로 바꾼다. 단계 이름(task 단계)은 형식상 늘 같다.
-  let pipeline: Pipeline = main;
+  const { baseSha, pipelineSha, source } = basis ?? await repo.mainPipeline({ tolerant: true });
+  // main 정의를 읽지 못하면(없음·일반 파일 아님·형식 오류) 예외로 멈추지 않는다. 기본 틀과 같은 길로 보낸다(Codex 리뷰 2):
+  // 일반 Task는 사람이 읽는 기준 실패, 「빌드·검사 정의」 Task는 자기 새 정의로 실행해 정의를 고친다.
+  const main = ((): Pipeline | null => { try { return parsePipeline(source); } catch { return null; } })();
+  // 실행할 정의. 「빌드·검사 정의」 Task는 아래에서 head의 새 정의로 바꾼다. 단계 이름(task 단계)은 형식상 늘 같다(TASK_STEPS).
+  let pipeline: Pipeline | null = main;
   // main 정의의 task 단계가 모두 정해졌는가. 아니면 기준(main) 설치·시험 수집을 할 수 없다.
-  const mainUndefined = undefinedSteps(main, ['task']);
+  const mainUndefined = main ? undefinedSteps(main, ['task']) : [];
+  const mainUsable = main !== null && mainUndefined.length === 0;
   const headSha = await repo.importWorktree(worktreeId, branch);
   const baselineSha = await repo.taskBase(baseSha, headSha);
   const changes = await repo.taskReviewChanges(baseSha, headSha);
   // Runner가 붙이는 단계에는 `runner:` 접두어를 붙인다(M7-03 결정 9). 정의 단계 이름(영소문자·숫자·-)에는 `:`이 없어 겹치지 않는다.
   const stages = ['runner:worktree', 'runner:protected-paths', 'runner:baseline-install', 'runner:test-collection-before', 'install', 'runner:test-collection-after',
-    ...pipeline.stages.task.slice(1).map((command) => command.name)];
+    ...TASK_STEPS.slice(1)];
   const result: TaskCheckResult = {
     stage: 'task', status: 'fail', baseSha, headSha, pipelineSha,
     steps: stages.map((name) => ({ name, status: 'skip', durationMs: 0, attempts: [] })),
@@ -99,6 +102,10 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
   step('runner:protected-paths').status = result.rejectedPaths.length ? 'fail' : 'pass';
   if (result.rejectedPaths.length) { result.failStep = 'runner:protected-paths'; result.failScope = 'task'; return redact(result); }
 
+  if (!pipelineTask && !main) {
+    result.note = unreadableMessage(source);
+    return fail('runner:baseline-install', new Error(result.note));
+  }
   if (!pipelineTask && mainUndefined.length) {
     // main 정의가 기본 틀이다. 실행할 명령이 없으므로 「항상 성공」이 아니라 정해진 실패로 끝낸다.
     // 기준(main) 쪽 문제라 Task 탓이 아니다(baseline). WBS에서 「빌드·검사 정의」 Task가 다른 Task의 선행이라 보통 여기 오지 않는다.
@@ -119,10 +126,13 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
     try { pipeline = parsePipeline(next.source); }
     catch { return problem(`새 검사 정의(${PIPELINE_PATH})의 형식이 올바르지 않습니다. 기본 틀의 단계 이름·순서와 [명령, 인자…] 배열 형식을 지키세요.`); }
     const remaining = undefinedSteps(pipeline);
-    if (remaining.length) return problem(`새 검사 정의에 아직 명령이 정해지지 않은 단계가 있습니다: ${remaining.join(', ')} (${PIPELINE_PATH})`);
+    if (remaining.length) return problem(`새 검사 정의에 아직 명령이 정해지지 않은 단계가 있습니다 — ${stepList(remaining)}`);
     result.note = `「빌드·검사 정의」 Task — 새 검사 정의(${PIPELINE_PATH})로 실행했습니다. 이 정의는 팀장 승인을 받아야 병합됩니다.` +
-      (mainUndefined.length ? ' main 정의가 기본 틀이라 기준(main) 설치·시험 수집은 건너뜁니다.' : '');
+      (!main ? ' main 정의를 읽지 못해 기준(main) 설치·시험 수집은 건너뜁니다.'
+        : mainUndefined.length ? ' main 정의가 기본 틀이라 기준(main) 설치·시험 수집은 건너뜁니다.' : '');
   }
+  if (!pipeline) throw new Error('실행할 검사 정의가 없습니다.');
+  const active: Pipeline = pipeline;
 
   const release = await heavy.acquire(`ci-task:${worktreeId}`, signal);
   const checkouts: string[] = [];
@@ -162,7 +172,7 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
     }
     return current.status === 'pass';
   };
-  const collect = async (phase: 'before' | 'after', snapshot: Snapshot, definition: Pipeline = pipeline): Promise<boolean> => {
+  const collect = async (phase: 'before' | 'after', snapshot: Snapshot, definition: Pipeline = active): Promise<boolean> => {
     const current = step(`runner:test-collection-${phase}`);
     const started = performance.now();
     const identifiers: string[] = [];
@@ -186,19 +196,19 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
   };
   let preparing = 'runner:baseline-install';
   try {
-    const install = pipeline.stages.task[0];
+    const install = active.stages.task[0];
     if (!install) throw new Error('설치 단계가 없습니다.');
     // 기준(main) 설치·시험 수집은 main 정의로 한다. 왜: 「빌드·검사 정의」 Task가 정의를 바꿔도 기존 시험의 삭제·약화는 옛 정의 기준으로 잡는다.
     // main이 기본 틀이면 기준에서 실행할 명령도, 그 전에 있던 시험도 없다. 두 단계를 건너뛰고(skip) 수집 전 목록은 비운다.
     let baseline: Snapshot | undefined;
-    if (!mainUndefined.length) {
+    if (mainUsable && main) {
       const mainInstall = main.stages.task[0];
       if (!mainInstall) throw new Error('설치 단계가 없습니다.');
       baseline = await checkout(baselineSha);
       if (!await command('runner:baseline-install', mainInstall.argv, baseline) || !await collect('before', baseline, main)) return redact(result);
     }
     preparing = 'install';
-    const target = baseline && baselineSha === headSha && pipeline === main ? baseline : await checkout(headSha);
+    const target = baseline && baselineSha === headSha && active === main ? baseline : await checkout(headSha);
     if (target !== baseline && !await command('install', install.argv, target)) return redact(result);
     if (!await collect('after', target)) return redact(result);
     const collection = result.testReview.collection;
@@ -207,7 +217,7 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
     collection.removed = collection.before.filter((value) => !after.has(value));
     collection.added = collection.after.filter((value) => !before.has(value));
     result.testReview.required ||= collection.removed.length > 0;
-    for (const next of pipeline.stages.task.slice(1)) {
+    for (const next of active.stages.task.slice(1)) {
       if (!await command(next.name, next.argv, target)) return redact(result);
     }
     result.status = 'pass';

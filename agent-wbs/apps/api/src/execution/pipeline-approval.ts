@@ -45,13 +45,16 @@ export async function pipelineApproval(client: Pick<PoolClient, 'query'>, task: 
   const run = head ? (await client.query<{ id: string; run_key: string; pipeline_sha: string; status: string; pr: number | null }>(
     'select id,run_key,pipeline_sha,status,pr from ci_runs where task=$1 and stage=1 and head_sha=$2 order by run_no desc limit 1', [task.id, head])).rows[0] : undefined;
   if (!run || run.status !== 'pass') return { taskKey: task.task_key, state: 'waiting_check', ...none, headSha: head };
-  const approval = (await client.query<{ at: string }>(`select to_char(at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') at from task_history
-    where task=$1 and kind=$2 and ref->>'pipelineSha'=$3 order by record_no desc limit 1`, [task.id, APPROVAL_KIND, run.pipeline_sha])).rows[0];
-  return { taskKey: task.task_key, state: approval ? 'approved' : 'waiting_approval', pipelineSha: run.pipeline_sha, headSha: head,
-    ciRunId: run.id, ciRunKey: run.run_key, pr: run.pr, approvedAt: approval?.at ?? null };
+  // 승인은 언제나 「마지막 승인 하나」에 묶인다. 완료 기준(approvedPipelineSha)도 같은 기록을 읽는다.
+  // 왜: 정의를 A → B → A로 바꿨을 때 예전 A 승인을 다시 쓰면, 화면은 「승인됨」인데 완료 기준은 B라 병합이 멈춘다(Codex 리뷰 1).
+  const latest = (await client.query<{ sha: string; at: string }>(`select ref->>'pipelineSha' sha,to_char(at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') at
+    from task_history where task=$1 and kind=$2 order by record_no desc limit 1`, [task.id, APPROVAL_KIND])).rows[0];
+  const approved = latest?.sha === run.pipeline_sha;
+  return { taskKey: task.task_key, state: approved ? 'approved' : 'waiting_approval', pipelineSha: run.pipeline_sha, headSha: head,
+    ciRunId: run.id, ciRunKey: run.run_key, pr: run.pr, approvedAt: approved ? latest.at : null };
 }
 
-/** 팀장 승인. 지금 승인을 기다리는 바로 그 정의(pipelineSha)만 받는다. 이미 승인했으면 그대로 돌려준다(멱등). */
+/** 팀장 승인. 지금 승인을 기다리는 바로 그 정의(pipelineSha)만 받는다. 마지막 승인이 이미 그 정의면 그대로 돌려준다(멱등). */
 export async function approvePipeline(client: PoolClient, task: TaskRow, pipelineSha: string): Promise<PipelineApprovalView> {
   const current = await pipelineApproval(client, task);
   if (current.state === 'not_required') throw new PlatformError('INVALID_TRANSITION', { reason: '검사 정의(.agentwbs/pipeline.yaml)를 맡은 「빌드·검사 정의」 Task가 아닙니다.' });

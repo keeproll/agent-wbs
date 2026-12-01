@@ -12,6 +12,9 @@ import { assertRunnerGroup } from '../security/permissions.ts';
 import { parseCommits, parseRawNumstat, type InputDiff, type InputObservation } from './inputs.ts';
 import { PIPELINE_PATH, PIPELINE_SKELETON } from '../ci/pipeline.ts';
 
+/** Git의 빈 파일 blob SHA. 정의 파일이 없거나 일반 파일이 아닐 때 「빈 정의」의 지문으로 쓴다(실제 Git 객체 번호). */
+export const EMPTY_BLOB = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+
 export class GitSafetyError extends Error {
   override name = 'GitSafetyError';
 }
@@ -1163,19 +1166,24 @@ export class GitRepository {
     return rejected;
   }
 
-  /** 등록한 원격 main을 가져와 한 커밋으로 고정한다. Agent 작업 폴더에서 정의를 읽지 않는다. */
-  async mainPipeline(): Promise<{ baseSha: string; pipelineSha: string; source: string }> {
+  /**
+   * 등록한 원격 main을 가져와 한 커밋으로 고정한다. Agent 작업 폴더에서 정의를 읽지 않는다.
+   * tolerant: 정의 파일이 없거나 일반 파일이 아니면 예외 대신 「빈 정의」(빈 내용, Git의 빈 blob SHA)를 돌려준다.
+   *   ①·②·다시 실행이 쓴다. 빈 정의는 해석되지 않으므로 일반 Task는 사람이 읽는 기준 실패로 끝나고,
+   *   「빌드·검사 정의」 Task는 자기 새 정의로 고칠 수 있다(Codex 리뷰 2). 야간·배포 확인은 지금처럼 엄격하게 읽는다.
+   */
+  async mainPipeline(options: { tolerant?: boolean } = {}): Promise<{ baseSha: string; pipelineSha: string; source: string }> {
     const { source } = await this.trusted();
     await this.git(['fetch', '--no-tags', '--no-recurse-submodules', '--upload-pack=git-upload-pack', '--', source,
       'refs/heads/main:refs/remotes/origin/main']);
     const baseSha = await this.remoteMain();
-    return this.pipelineAt(baseSha);
+    return this.pipelineAt(baseSha, options);
   }
 
   /** 재실행도 원래 main 커밋의 정의를 읽어 SHA를 대조한다(M7-06). */
-  async pipelineAt(baseSha: string): Promise<{ baseSha: string; pipelineSha: string; source: string }> {
+  async pipelineAt(baseSha: string, options: { tolerant?: boolean } = {}): Promise<{ baseSha: string; pipelineSha: string; source: string }> {
     await this.trusted(); sha(baseSha);
-    return { baseSha, ...await this.pipelineOf(baseSha) };
+    return { baseSha, ...await this.pipelineOf(baseSha, options.tolerant) };
   }
 
   /**
@@ -1210,8 +1218,9 @@ export class GitRepository {
     return this.pipelineOf(sha(commit));
   }
 
-  private async pipelineOf(commit: string): Promise<{ pipelineSha: string; source: string }> {
+  private async pipelineOf(commit: string, tolerant = false): Promise<{ pipelineSha: string; source: string }> {
     const entry = (await this.tree(commit)).find((value) => value.path === '.agentwbs/pipeline.yaml');
+    if ((!entry || !['100644', '100755'].includes(entry.mode)) && tolerant) return { pipelineSha: EMPTY_BLOB, source: '' };
     if (!entry || !['100644', '100755'].includes(entry.mode)) throw new GitSafetyError('main의 pipeline.yaml은 일반 파일이어야 합니다.');
     return { pipelineSha: sha(entry.oid), source: (await this.blob(entry)).toString('utf8') };
   }

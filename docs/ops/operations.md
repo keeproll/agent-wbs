@@ -389,7 +389,7 @@ sudo /opt/agent-wbs/bin/uninstall.sh
   - 초안·변경 제안의 작성·각 Agent 추정·판단 성공 결과는 `AWBS_HOME/state/planning`에 호출별로 저장한다. 같은 분석 회차·입력 지문일 때만 재사용하고 지시·결정·정의·WBS가 바뀌면 다시 묻는다. Planning stdout·stderr도 비밀을 가린 뒤 `AWBS_HOME/transcripts/`의 0600 JSONL 파일에 남긴다(작업·Agent·모델·Effort·질문·launch ID 포함).
   - `AWBS_ATTEMPT_AUTO=1`이어도 한도 0이면 시도·AI 분석·하위 Agent 실행은 꺼지며, 무료 확인·CI는 해당 플래그 조건대로 계속한다. 이전 이름 `AWBS_AGENT_CALL_LIMIT`은 호환용이고 새 이름과 값이 충돌하면 시작 오류다.
   - 시작 로그와 설정 → Runner · 실행 환경의 「유료 AI 호출 한도」에서 **「유료 호출 한도 0: AI 실행 꺼짐」** 또는 **「유료 호출 한도 도달: AI 실행 꺼짐」**, 사용/전체·남은 횟수·최대 Effort를 확인한다.
-  - 최초 분석이 작업 구역을 추가해야 하면 시스템 배포 키가 필요하다. 기존 쓰기 권한·fence·lease 관문을 통과해야 push하며, `pipeline.yaml`을 임의로 만들지는 않는다. job별 전체 연결 표와 재현 시험은 [Runner README](../../agent-runner/README.md)를 따른다.
+  - 최초 분석이 작업 구역을 추가해야 하면 시스템 배포 키가 필요하다. 기존 쓰기 권한·fence·lease 관문을 통과해야 push하며, `.agentwbs/pipeline.yaml`이 없을 때만 명령이 비어 있는 「기본 틀」을 만든다(명령을 추측하지 않음, 있는 정의는 건드리지 않음). 명령은 「빌드·검사 정의」 Task가 채우고 팀장이 승인한다. job별 전체 연결 표와 재현 시험은 [Runner README](../../agent-runner/README.md)를 따른다.
   - 재부팅으로 bootId가 바뀌면 저장된 start 본문을 새 부팅 정보로 덮어쓰지 않는다. 옛 실행 종료 증거만 보고하고 임대 갱신을 멈춘다. 외부 효과가 가능한 job은 서버 만료 뒤 기존 reconcile 절차로 원격 결과를 확인한다.
 
 ### 5.3 Runner 토큰

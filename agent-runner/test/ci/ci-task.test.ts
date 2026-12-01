@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { GitRepository } from '../../src/git/repository.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import type { CommandResult } from '../../src/readiness/command.ts';
-import { parsePipeline, pipelineState, PIPELINE_SKELETON, UNDEFINED_COMMAND, undefinedSteps } from '../../src/ci/pipeline.ts';
+import { parsePipeline, pipelineState, PIPELINE_SKELETON, UNDEFINED_COMMAND, undefinedMessage, undefinedSteps } from '../../src/ci/pipeline.ts';
 import { runTaskCheck } from '../../src/ci/task.ts';
 import { RunnerApp } from '../../src/app.ts';
 import type { ApiClient } from '../../src/api/client.ts';
@@ -266,7 +266,10 @@ test('pipeline symlink는 git 객체에서 일반 파일이 아닌 것으로 거
   commit(source);
   git(source, 'push', 'origin', 'main');
   await repo.fetch();
-  await expect(run()).rejects.toThrow();
+  // 링크를 따라가 다른 파일을 정의로 읽지 않는다. 예외 대신 사람이 읽는 기준 실패로 끝난다(Codex 리뷰 2: 정의 Task가 고칠 수 있게).
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:baseline-install', failScope: 'baseline' });
+  expect(result.note).toContain('일반 파일이 아닙니다');
   expect(execute).not.toHaveBeenCalled();
 });
 
@@ -589,4 +592,46 @@ test('main 정의가 이미 있으면 「빌드·검사 정의」 Task도 기준
   expect(result.status).toBe('pass');
   expect(execute.mock.calls.map(([argv]) => argv)).toEqual([definition.stages.task[0]?.argv, ...changed.stages.task.map((s) => s.argv)]);
   expect(collectTests.mock.calls.map(([argv]) => argv)).toEqual([['pnpm', 'unit'], ['pnpm', 'contract'], ['npm', 'run', 'unit'], ['npm', 'run', 'contract']]);
+});
+
+/* ---- Codex 리뷰(PR #51) 2번: main 정의가 형식 오류·없음이어도 「빌드·검사 정의」 Task가 고칠 수 있다 ---- */
+async function brokenMain(kind: 'invalid' | 'missing') {
+  if (kind === 'invalid') await file(join(source, '.agentwbs/pipeline.yaml'), 'version: 999\n');
+  else git(source, 'rm', '-q', '.agentwbs/pipeline.yaml');
+  commit(source);
+  git(source, 'push', 'origin', 'main');
+  const main = await repo.fetch();
+  await repo.removeWorktree('task-1');
+  work = await repo.createWorktree('task-1', 'agent/TASK-1-h1', main);
+}
+
+test.each(['invalid', 'missing'] as const)('main 정의가 %s이어도 「빌드·검사 정의」 Task는 자기 새 정의로 검사를 통과한다', async (kind) => {
+  await brokenMain(kind);
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  const head = commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'pass', headSha: head, pipelineSha: git(work, 'rev-parse', 'HEAD:.agentwbs/pipeline.yaml') });
+  expect(result.steps.filter((s) => s.status === 'skip').map((s) => s.name)).toEqual(['runner:baseline-install', 'runner:test-collection-before']);
+  expect(execute.mock.calls.map(([argv]) => argv)).toEqual(definition.stages.task.map((step) => step.argv));
+});
+
+test.each(['invalid', 'missing'] as const)('main 정의가 %s이면 일반 Task 검사는 예외 대신 사람이 읽는 기준 실패로 끝난다', async (kind) => {
+  await brokenMain(kind);
+  await file(join(work, 'src/new.ts'), 'export const value = 2;');
+  commit(work);
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:baseline-install', failScope: 'baseline' });
+  expect(result.note).toContain('「빌드·검사 정의」 Task');
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test('사람이 읽는 실패 문장에는 단계 코드(task:·int:) 대신 화면 이름을 쓴다(Codex 리뷰 4)', async () => {
+  expect(undefinedMessage(['task:install', 'task:typecheck', 'int:build'])).toBe(
+    '검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요. 아직 명령이 정해지지 않은 단계 — ① Task 검사: install, typecheck · ② 통합 확인: build');
+  await skeletonMain();
+  await file(join(work, 'src/new.ts'), 'export const value = 2;');
+  commit(work);
+  const result = await run();
+  expect(result.note).toContain('① Task 검사: install');
+  expect(result.note).not.toMatch(/\b(task|int|night|deploy):/);
 });

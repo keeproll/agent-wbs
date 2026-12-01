@@ -152,8 +152,8 @@ export class CiJobs {
       if (!context.runnable || !context.source) throw new Error('재실행 임대 또는 원본 근거가 없습니다.');
       saved.round++; await this.#save();
       await this.#start(saved,context.source.headSha);
-      await d.repo.mainPipeline();
-      const basis = await d.repo.pipelineAt(context.source.baseSha ?? context.source.headSha);
+      await d.repo.mainPipeline({ tolerant:true });
+      const basis = await d.repo.pipelineAt(context.source.baseSha ?? context.source.headSha,{ tolerant:true });
       // 「빌드·검사 정의」 Task의 실행은 검사한 커밋 자신의 새 정의로 했다. 재실행도 그 커밋의 같은 정의(SHA)로만 한다.
       const pipelineTask = job.payload.pipelineTask === true && ['task','int'].includes(context.source.stage);
       const definition = pipelineTask ? { baseSha:basis.baseSha,...await d.repo.definitionAt(context.source.headSha) } : basis;

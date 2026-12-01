@@ -115,7 +115,7 @@ export class IntegrationQueue {
     const pull = await github.getPullRequest(request.pr);
     if (pull.state !== 'open' || pull.merged || pull.branch !== request.branch || pull.headSha !== expectedHead ||
       await repo.fetchBranch(request.branch) !== expectedHead) return { kind: 'recheck', reason: 'head_changed' };
-    if (await github.mainSha() !== baseSha || (await repo.mainPipeline()).baseSha !== baseSha) return { kind: 'recheck', reason: 'main_changed' };
+    if (await github.mainSha() !== baseSha || (await repo.mainPipeline({ tolerant: true })).baseSha !== baseSha) return { kind: 'recheck', reason: 'main_changed' };
     return null;
   }
 
@@ -129,7 +129,8 @@ export class IntegrationQueue {
       if (this.journal) return { kind: 'blocked' };
       this.validateRequest(request);
       const { repo, github, signal } = this.deps; signal?.throwIfAborted();
-      const basis = await repo.mainPipeline();
+      // main 정의가 없거나 깨졌어도 「빌드·검사 정의」 Task는 승인한 새 정의로 진행한다. 일반 Task는 ①이 기준 실패로 끝낸다.
+      const basis = await repo.mainPipeline({ tolerant: true });
       await this.deps.observeMainPipeline(basis);
       const head = await repo.fetchBranch(request.branch);
       const previousProof = await repo.integrationChainProof(basis.baseSha, request.qaHeadSha, head);

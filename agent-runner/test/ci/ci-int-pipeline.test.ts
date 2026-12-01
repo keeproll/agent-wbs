@@ -46,3 +46,20 @@ test('② 정의에 명령 미정 단계가 남아 있으면 아무것도 실행
   expect(f.calls).toEqual([]);
   expect(f.deps.heavy.snapshot().running).toBe(0);
 });
+
+test('main 정의가 형식 오류여도 승인한 「빌드·검사 정의」 Task는 새 정의로 ①·②를 하고 병합한다(Codex 리뷰 2)', async () => {
+  f = await fixture('agent/task', { mainSource: 'version: 999\n' });
+  const approved = git(f.remote, 'rev-parse', `${f.head}:.agentwbs/pipeline.yaml`);
+  const result = await (await open()).run({ ...f.request, pipelineSha: approved });
+  expect(result).toMatchObject({ kind: 'merged', pipelineSha: approved, task: { status: 'pass', pipelineSha: approved }, integration: { status: 'pass' } });
+  expect(f.calls[0]?.argv[1]).toBe('install');
+});
+
+test('main 정의가 형식 오류면 일반 PR은 예외 없이 사람이 읽는 기준 실패로 끝나고 병합하지 않는다', async () => {
+  f = await fixture('agent/task', { mainSource: 'version: 999\n' });
+  git(f.remote, 'update-ref', 'refs/heads/agent/task', git(f.remote, 'rev-parse', `${f.head}^`));
+  f.qa({ passed: true, headSha: git(f.remote, 'rev-parse', 'refs/heads/agent/task'), specRevision: 1 });
+  const result = await (await open()).run({ ...f.request, qaHeadSha: git(f.remote, 'rev-parse', 'refs/heads/agent/task') });
+  expect(result).toMatchObject({ kind: 'baseline_failed', task: { failStep: 'runner:baseline-install', note: expect.stringContaining('형식이 올바르지 않습니다') } });
+  expect(f.calls).toEqual([]); expect(puts()).toEqual([]);
+});

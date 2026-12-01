@@ -63,6 +63,8 @@ function prototypeRoutes(): string[] {
 /** contracts.md의 ★ 보강 경로(표기가 자유 형식이라 옮겨 적었다. 아래 테스트가 원문에 있는지 확인한다). */
 const SUPPLEMENTS = `
 PATCH /api/tasks/:k/spec
+GET /api/tasks/:k/pipeline-approval
+POST /api/tasks/:k/pipeline-approval
 PATCH /api/tasks/:k/design/:kind
 PATCH /api/tasks/:k/checklist/:itemKey
 PATCH /api/tasks/:k/outputs
@@ -237,9 +239,7 @@ test('원본·계획에 없는 경로를 만들지 않았다', () => {
     // 재리뷰(Codex 2026-11-29) P1: job 임대가 없는 초기화 정리의 원격 쓰기마다 부르는 서버 관문(명령 세대 대 지금 권한). contracts §3.2에 반영.
     'GET /api/runner/commands/:id/external-write',
     // M6 통합: M6-07 남은 연결 「브랜치 목록 API 없음」(coordinator 지시). 계획 문서(contracts §2.3 설계)에 아직 없어 보고서에 반영 문구를 적었다.
-    'GET /api/projects/:projectId/design/refs',
-    // owner 결정(2026-12-01): G L228 「.agentwbs/ 변경 시 팀장 승인」·4.13의 승인 경로. 계획 문서(contracts §2)에 아직 없어 보고서(pipeline-REPORT)에 반영 문구를 적었다.
-    'GET /api/tasks/:taskKey/pipeline-approval', 'POST /api/tasks/:taskKey/pipeline-approval'];
+    'GET /api/projects/:projectId/design/refs'];
   const known = new Set([
     'GET /health',
     'GET /health/db',
