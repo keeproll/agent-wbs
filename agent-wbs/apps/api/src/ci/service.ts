@@ -11,6 +11,7 @@ import { assertExternal, checkedJob, handover } from '../runner/service.ts';
 import { completeMergedTask, enqueueIntegration, gateInput, invalidateTaskGate } from '../execution/gate.ts';
 import { resolveBaselineFailure } from './decisions.ts';
 import { observedBases, resolveBasePipelineSha } from './pipeline.ts';
+import { requestPipelineApproval } from '../execution/pipeline-approval.ts';
 export { resolveBasePipelineSha } from './pipeline.ts';
 import { assertCiTransition, checkMergeCommits, preservedHead, type HeadProof } from './proof.ts';
 
@@ -115,6 +116,8 @@ export async function updateRun(client: PoolClient, id: string, principal: strin
   if (run.stage === 4) await serviceAvailability(client,{ ...run,status:status as Run['status'] },body.deployRestore);
   if (status !== run.status) await notifyResult(client,{ ...run,base_sha:run.base_sha ?? body.baseSha ?? null,status:status as Run['status'],fail_step:failStep,fail_scope:body.failScope ?? run.fail_scope });
   if (run.stage === 2 && status === 'pass' && run.task && run.job) await enqueueIntegration(client,run.task,required(await repo.job(run.job)).epoch);
+  // 「빌드·검사 정의」 Task의 ①이 새 정의로 통과하면 팀장 승인을 요청한다(대시보드 경고). 승인 전에는 병합하지 않는다.
+  if (run.stage === 1 && status === 'pass' && run.task) await requestPipelineApproval(client,run.task);
   deferChange(client,run.project_id,'ci',{ id });
 }
 
@@ -251,7 +254,7 @@ export async function reportQueue(client: PoolClient, principal: string, body: Q
       if (!ci || ci.project_id !== task.project_id || ci.task !== task.id || ci.job !== job.id || ci.fence !== job.fence || ci.stage !== 2 ||
         ci.head_sha !== head || ci.base_sha !== base || ci.tree_sha !== tree) bad();
       integrationPassed = required(ci).status === 'pass';
-      const pipeline = await resolveBasePipelineSha(client,required(base),task.project_id);
+      const pipeline = await resolveBasePipelineSha(client,required(base),task.project_id,task.id);
       const check = (await client.query<{ pipeline_sha: string }>('select pipeline_sha from ci_runs where task=$1 and stage=1 and head_sha=$2 order by run_no desc limit 1',[task.id,head])).rows[0];
       if (!pipeline || check?.pipeline_sha !== pipeline || pipeline !== ci?.pipeline_sha || body.status === 'checking' && !completionGate(await gateInput(client,task.id,sync)).every(c => c.result === 'PASS')) bad();
     }
@@ -271,7 +274,7 @@ export async function reportQueue(client: PoolClient, principal: string, body: Q
         if (hold?.slot_state === 'none' && !hold.closed_at && hold.release_proof) await repo.release(hold,hold.release_proof,true);
         if (job.state !== 'done') await repo.state(job.id,'done');
       }
-      try { await completeMergedTask(client,task.task_key,await resolveBasePipelineSha(client,required(base),task.project_id),sync); }
+      try { await completeMergedTask(client,task.task_key,await resolveBasePipelineSha(client,required(base),task.project_id,task.id),sync); }
       catch (error) {
         if (!(error instanceof DomainError || error instanceof PlatformError) || error.code !== 'GATE_NOT_PASSED') throw error;
         const key = `ci:gateUnmetAfterMerge|#${body.pr}`;

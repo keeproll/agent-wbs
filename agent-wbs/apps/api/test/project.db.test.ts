@@ -771,6 +771,23 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
     expect(stored?.subjectHash).toBe(correct.tasks[0]?.judgedRules?.items[0]?.sourceRef.slice(7));
   });
 
+  test('검사 정의가 기본 틀(skeleton)이면 맨 앞 「빌드·검사 정의」 Task가 없는 초안을 사람이 읽는 이유로 받지 않는다', async () => {
+    const { job } = await confirmed();
+    const missing = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft(undefined, undefined, 'skeleton') });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json<{ error: { errors: { path: string; rule: string; message: string }[] } }>().error.errors).toEqual([
+      { path: 'tasks', rule: 'pipelineTask', message: expect.stringContaining('WBS 맨 앞(첫 Task)에 「빌드·검사 정의」 Task를 두고') }]);
+    expect(await count('select count(*) n from wbs_drafts')).toBe(0);
+    const definition = { name: '.agentwbs/pipeline.yaml', kind: '설정', required: true, verify: '새 정의로 Task 검사 통과 · 팀장 승인', delivered: false };
+    const unlinked = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence,
+      ...draft([task('t1', { title: '빌드·검사 정의', outputs: [definition] }), task('t2')], [], 'skeleton') });
+    expect(unlinked.statusCode).toBe(400);
+    expect(unlinked.body).toContain('이 Task를 기다리지 않는 Task: t2');
+    const accepted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence,
+      ...draft([task('t1', { title: '빌드·검사 정의', outputs: [definition] }), task('t2')], undefined, 'skeleton') });
+    expect(accepted.statusCode, accepted.body).toBe(201);
+  });
+
   test('저장한 초안도 결정이 바뀌면 승인할 수 없고 재분석은 새 결정 스냅샷을 받는다', async () => {
     const { job, decisions } = await confirmed();
     const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft() });

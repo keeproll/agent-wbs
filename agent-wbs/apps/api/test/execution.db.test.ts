@@ -733,3 +733,19 @@ test('M8 선행: 이력이 없어 순서를 복원할 수 없는 메시지는 �
     expect(warns[0]?.text).toContain('MSG-907, MSG-909');
   } finally { client.release(); }
 });
+
+// owner 결정(2026-12-01): 산출물이 .agentwbs/pipeline.yaml인 「빌드·검사 정의」 Task의 실행 job만 그 파일 변경을 허용받는다(Runner ①).
+test('「빌드·검사 정의」 Task의 실행 job에는 pipelineTask 표시가 붙고, 일반 Task에는 붙지 않는다', async () => {
+  const a = await running('qa'); await check(a);
+  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'.agentwbs/pipeline.yaml','설정',true,'승인',false)",[project,a.id]);
+  const plain = await running('qa'); await check(plain);
+  for (const t of [a,plain]) {
+    expect((await report(t,'BLOCKED')).statusCode).toBe(201);
+    const request = await app.inject({ method:'POST',url:`/api/tasks/${t.key}/runs`,headers:lead(),payload:{ updatedAt:await version(t.key),kind:'qa' } });
+    expect(request.statusCode,request.body).toBe(202);
+  }
+  const payloads = (await owner.query<{ payload: { taskKey: string; pipelineTask?: boolean } }>(
+    "select payload from runner_jobs where kind='attempt' and state='queued' order by record_no")).rows.map(r => r.payload);
+  expect(payloads.find(p => p.taskKey === a.key)?.pipelineTask).toBe(true);
+  expect(payloads.find(p => p.taskKey === plain.key)).not.toHaveProperty('pipelineTask');
+});

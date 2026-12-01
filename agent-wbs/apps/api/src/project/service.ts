@@ -5,7 +5,7 @@ import { invalidateTaskGate } from '../execution/gate.ts';
 import { recordDesignVersion } from '../design/version.ts';
 import { snapshotHash, techSnapshot, wbsSnapshot } from '../planning/job-snapshot.ts';
 import { lockGraph } from '../tasks/write.ts';
-import type { Dependency } from '@awbs/shared';
+import { pipelineTaskProblem, type Dependency } from '@awbs/shared';
 import { createBaseline, type BaselineTask } from './baseline.ts';
 import {
   assertCleanupDone, changeEvent, enqueueJob, isUuid, LEAD, leasedJob, lockProject, nextNumber, requireProject, sameTime, systemState, touchProject, type Db,
@@ -280,7 +280,7 @@ export async function confirmTech(db: Db, projectId: string, body: { decisions: 
 
 /* ---------------- 초기 WBS 초안·승인 ---------------- */
 
-export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fence: number }, principal: string): Promise<{ revision: number }> {
+export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fence: number; pipeline?: 'skeleton' | 'defined' }, principal: string): Promise<{ revision: number }> {
   const job = await reportedJob(db, jobId, body.fence, principal, ['bootstrap']);
   const state = await steps(db, job.id);
   if (state.get('tech') !== 'done' || state.get('draft') === 'done') {
@@ -293,6 +293,10 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   }
   const draft: DraftInput = { phases: body.phases, wps: body.wps, tasks: body.tasks, deps: body.deps };
   const errors = draftErrors(draft);
+  // 검사 정의가 기본 틀(명령 미정)이면 맨 앞 「빌드·검사 정의」 Task가 있어야 한다(owner 결정 2026-12-01, G L228·4.13).
+  // 없으면 초안을 받지 않는다(보류). 이 상태로 승인하면 어떤 Task도 검사를 통과할 수 없다.
+  const pipelineProblem = body.pipeline === 'skeleton' ? pipelineTaskProblem(draft) : null;
+  if (pipelineProblem) errors.push({ path: 'tasks', rule: 'pipelineTask', message: pipelineProblem });
   const subagentIds = [...new Set(draft.tasks.flatMap((task) => [...task.subagents.dev, ...task.subagents.qa]))];
   const known = new Set(subagentIds.length ? (await db.query<{ id: string }>('select id::text from subagent_defs where id::text=any($1::text[])', [subagentIds])).rows.map((row) => row.id) : []);
   draft.tasks.forEach((task, i) => {

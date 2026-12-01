@@ -101,9 +101,10 @@ test('팀장 수정은 §1.3 표대로 expected version을 요구한다', () => 
   const lead = OPERATIONS.filter((item) => item.principal === 'lead' && item.method !== 'GET');
   const none = lead.filter((item) => item.version === 'none').map((item) => item.id).sort();
   // 생성·확인·테스트 발송·job 생성, 수동 발송·재발송, 로그아웃, 읽음 표시
+  // 검사 정의 승인(approvePipelineDefinition)은 버전 대신 승인할 정의의 내용 SHA(pipelineSha)로 대상을 고정한다(멱등).
   expect(none).toEqual(
     [
-      'ackAlert', 'addRecipient', 'addVerificationEvidence', 'checkGithub', 'checkReadiness', 'checkSmtp', 'checkTelegramBot', 'createMessage',
+      'ackAlert', 'addRecipient', 'addVerificationEvidence', 'approvePipelineDefinition', 'checkGithub', 'checkReadiness', 'checkSmtp', 'checkTelegramBot', 'createMessage',
       'createPlanning', 'createPlanningProposal', 'createProject', 'createProposal', 'createRepoCheck',
       'createReport', 'createTask', 'findTelegramChats', 'logout', 'readMessage', 'requestDeployCheck',
       'resendFailedMail', 'resendMail', 'retryCiRun', 'runReplan', 'sendReportMail', 'testRecipient', 'testTelegram',

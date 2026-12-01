@@ -12,6 +12,7 @@ import { RunnerRepository, required, type Job, type Task, type Attempt } from '.
 import { effortCap } from '../policy/effort-cap.ts';
 import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 import { resourcePressure, type PressureResources } from './swap.ts';
+import { isPipelineTask } from '../execution/pipeline-approval.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
@@ -261,7 +262,9 @@ async function attemptPayload(repo: RunnerRepository, task: Task, kind: AttemptK
   // 왜: 결과 보고의 checklist.itemKey는 서버가 만든 키여야 한다. Runner가 키를 추측하면 다른 항목을 체크할 수 있다.
   const checklist = roleOf(kind) === 'qa' ? (await repo.client.query<{ itemKey: string; content: string }>(
     'select item_key "itemKey",content from checklist_items where task=$1 order by sort_order,item_key', [task.id])).rows : undefined;
-  return { taskKey: task.task_key, kind, agent, branch: taskBranch(task.task_key, authority?.generation ?? 1),
+  // 「빌드·검사 정의」 Task(산출물 .agentwbs/pipeline.yaml)만 그 파일 변경을 허용하고 새 정의로 ①을 한다(병합 전 팀장 승인).
+  const pipelineTask = await isPipelineTask(repo.client, task.id);
+  return { taskKey: task.task_key, kind, agent, branch: taskBranch(task.task_key, authority?.generation ?? 1), ...(pipelineTask && { pipelineTask }),
     baseCommit: input?.commit_sha ?? prev?.head_sha, inputVersion: input?.v ?? 1, instructions: { ...spec, ...(checklist && { checklist }) },
     evidenceInvalidated:task.status === 'verifying' && prev?.verification_disposition === 'stale',...extra };
 }

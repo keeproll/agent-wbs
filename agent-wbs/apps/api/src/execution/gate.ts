@@ -8,6 +8,7 @@ import { deferChange } from '../changes/events.ts';
 import { inputHead } from '../project/service.ts';
 import { observedBases, resolveBasePipelineSha } from '../ci/pipeline.ts';
 import { preservedHead, type HeadProof } from '../ci/proof.ts';
+import { pipelineApproval } from './pipeline-approval.ts';
 
 export async function gateInputs(client: PoolClient, taskIds: string[], headSync: HeadSync | null = null): Promise<Map<string, GateInput>> {
   const rows = (await client.query<{ id: string; planning_approved_at: Date | null; revision: number; input_v: number; head_sha: string; open_qa: boolean;
@@ -119,7 +120,7 @@ export interface IntegrationOptions { retry?:boolean; baseSha?:string; baselineO
 export type IntegrationDecision =
   | { allowed:false; state:'none'|'pending'|'blocked'; reason:string }
   | { allowed:true; state:'pending'; reason:string|null; existingJobId:string }
-  | { allowed:true; state:'pending'; reason:string|null; projectId:string; taskKey:string; payload:{ taskKey:string;qaHeadSha:string;branch:string|null|undefined;pr:number;commit:string;baseSha:string }; dedupKey:string; generation:number|null };
+  | { allowed:true; state:'pending'; reason:string|null; projectId:string; taskKey:string; payload:{ taskKey:string;qaHeadSha:string;branch:string|null|undefined;pr:number;commit:string;baseSha:string;pipelineTask?:boolean;pipelineSha?:string }; dedupKey:string; generation:number|null };
 
 /** 조회와 생성이 같은 조건을 쓴다. 잠금과 기록은 생성 경로에서만 수행한다. */
 export async function integrationDecision(client: PoolClient, taskId: string, options: IntegrationOptions = {}): Promise<IntegrationDecision> {
@@ -138,6 +139,10 @@ export async function integrationDecision(client: PoolClient, taskId: string, op
   if (!completionGate(input).every(c => c.result === 'PASS')) return deny('blocked','Task의 완료 조건을 다시 확인해야 합니다.');
   const verification = (await client.query<{ id:string;head_sha:string }>('select v.id,v.head_sha from verifications v join task_attempts a on a.id=v.attempt where a.task=$1 order by a.attempt_no desc limit 1',[task.id])).rows[0];
   if (!verification) return deny('blocked','현재 검증 기록이 필요합니다.');
+  // 「빌드·검사 정의」 Task는 새 검사 정의를 팀장이 승인해야 병합 대기열에 들어간다(G 4.13 「.agentwbs/ 변경은 팀장 승인」).
+  const pipeline = await pipelineApproval(client,task);
+  if (pipeline.state !== 'not_required' && pipeline.state !== 'approved') return deny('blocked',pipeline.state === 'waiting_check'
+    ? '새 검사 정의로 실행한 Task 검사 통과가 필요합니다.' : '검사 정의(.agentwbs/pipeline.yaml) 변경의 팀장 승인이 필요합니다. Task 상세에서 새 정의를 확인하고 승인하세요.');
   if (options.baselineOnly) {
     const previous = (await client.query<{ verification:string;ci_run:string;baseline:boolean }>(`select q.verification,q.ci_run,
       q.status='failed' and c.stage=1 and c.status='fail' and c.fail_scope='baseline' and c.task=q.task and c.project_id=q.project_id
@@ -161,7 +166,8 @@ export async function integrationDecision(client: PoolClient, taskId: string, op
   if (!pr) return deny('blocked','PR 정보가 필요합니다.');
   const authority = (await client.query<{ generation:number }>('select generation from external_write_authority where singleton')).rows[0];
   return { allowed:true,state:'pending',reason:'재통합 대상으로 확인했습니다.',projectId:task.project_id,taskKey:task.task_key,
-    payload:{ taskKey:task.task_key,qaHeadSha:verification.head_sha,branch:a?.branch,pr,commit:verification.head_sha,baseSha:base },
+    payload:{ taskKey:task.task_key,qaHeadSha:verification.head_sha,branch:a?.branch,pr,commit:verification.head_sha,baseSha:base,
+      ...(pipeline.state === 'approved' && pipeline.pipelineSha && { pipelineTask:true,pipelineSha:pipeline.pipelineSha }) },
     dedupKey:`${prefix}${base}:${rounds.length+1}`,generation:authority?.generation ?? null };
 }
 
@@ -170,7 +176,7 @@ export async function enqueueIntegration(client: PoolClient, taskId: string, epo
   const task = await repo.taskById(taskId);
   const merged = task?.status === 'gate' && (await client.query<{ base_sha:string }>("select base_sha from merge_queue where task=$1 and status='merged' order by queue_no desc limit 1",[taskId])).rows[0];
   if (merged && task) {
-    try { await completeMergedTask(client,task.task_key,await resolveBasePipelineSha(client,merged.base_sha,task.project_id)); }
+    try { await completeMergedTask(client,task.task_key,await resolveBasePipelineSha(client,merged.base_sha,task.project_id,task.id)); }
     catch (error) { if (!(error instanceof PlatformError || error instanceof DomainError) || !['GATE_NOT_PASSED','MERGE_MISMATCH'].includes(error.code)) throw error; }
     return;
   }
