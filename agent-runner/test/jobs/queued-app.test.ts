@@ -7,7 +7,7 @@ import { ApiTransportError, type OperationId } from '../../src/api/client.ts';
 import { buildDesignSnapshot } from '../../src/design/snapshot.ts';
 import type { ClaimedJob } from '../../src/api/generated/client.ts';
 import { GitPushUnknownError, type GitRepository } from '../../src/git/repository.ts';
-import { PaidCalls } from '../../src/exec/paid-calls.ts';
+import { PaidCalls, type CallLimit } from '../../src/exec/paid-calls.ts';
 import { QueuedJobs } from '../../src/jobs/queued.ts';
 import { Outbox } from '../../src/api/outbox.ts';
 import { State } from '../../src/state/state.ts';
@@ -30,8 +30,9 @@ const cases: [string, () => ClaimedJob, string][] = [
   ['split', () => ({ ...lease(), kind: 'split', payload: { tasks: [task()], policy: {}, wbs: wbsSnapshot() } }), 'submitPlanningProposal'],
 ];
 
-async function setup(job: ClaimedJob, auto = true, limit = 30, overrides: Partial<RunnerAppDeps> = {}, extra?: (operation: OperationId) => unknown) {
+async function setup(job: ClaimedJob, auto = true, limit: CallLimit = 30, overrides: Partial<RunnerAppDeps> = {}, extra?: (operation: OperationId) => unknown, prepare?: (home: string) => Promise<void>) {
   const home = await mkdtemp(join(tmpdir(), 'queued-app-')); cleanup.push(() => rm(home, { recursive: true, force: true }));
+  await prepare?.(home);
   const state = await State.open(home); cleanup.push(() => state.close());
   await installPlanningCli(home);
   const jobs = [job];
@@ -191,7 +192,8 @@ test('예산 상한은 재시작·동시 요청에도 유지되고 high 초과�
   await writeFile(join(home, 'paid-calls.json'), 'broken');
   expect(await new PaidCalls(home, 30).available()).toBe(false);
   await expect(new PaidCalls(home, 30).take(input('high'))).rejects.toThrow();
-  expect(() => new PaidCalls(home, 31)).toThrow();
+  expect(() => new PaidCalls(home, -1)).toThrow();
+  expect(() => new PaidCalls(home, 1.5)).toThrow();
 });
 
 test('앱의 초기 분석은 예산 2회에서 세 번째 교차 검토 CLI를 띄우지 않고 실패를 보고한다', { timeout: 10_000 }, async () => {
@@ -205,6 +207,22 @@ test('앱의 초기 분석은 예산 2회에서 세 번째 교차 검토 CLI를 
   expect(server.calls.filter(call => call.operation === 'reportReadiness').some(call => JSON.stringify(call.body).includes('유료 호출 한도 도달: AI 실행 꺼짐'))).toBe(true);
   expect(server.calls.some(call => call.operation === 'submitTechProposals')).toBe(false);
   expect(await app.paidCalls.used()).toBe(2);
+});
+
+test('한도 없음(unlimited): 장부가 30회를 넘어도 초기 분석을 실행하고 모든 호출을 이어 번호 매김하며 준비 점검은 정상이다', { timeout: 15_000 }, async () => {
+  const job = { ...bootstrapJob(), ...lease() };
+  // 앱 시작 전 옛 장부(used만, M8 시험 한도 30을 넘긴 수)도 이어 센다.
+  const { app, server } = await setup(job, true, 'unlimited', {}, undefined, home => writeFile(join(home, 'paid-calls.json'), JSON.stringify({ used: 45 })));
+  await expect.poll(() => server.finished.get(job.id), { timeout: 12_000 }).toMatchObject({ status: 'done' });
+  const ledger = await app.paidCalls.snapshot();
+  expect(ledger.used).toBe(48);
+  expect(ledger.calls.map(call => call.number)).toEqual([46, 47, 48]);
+  await app.reportPaidCalls();
+  const paid = server.calls.filter(call => call.operation === 'reportReadiness').flatMap(call => (call.body as { items: { key: string; status: string; detail: string; fix: string }[] }).items).filter(item => item.key === 'paid_calls').at(-1);
+  expect(paid).toMatchObject({ status: 'ok' });
+  expect(paid?.detail.split('\n')[0]).toBe('AI 실행 예산 있음 · 한도 없음 · 48회 사용 · 최대 high · 하위 Agent 꺼짐(안전 경계 미검증, 유효 상한 0)');
+  expect(paid?.detail).not.toContain('unlimited');
+  expect(server.schemaErrors).toEqual([]);
 });
 
 test('5초 여유가 없는 임대는 start·실행·성공 보고를 하지 않는다', async () => {

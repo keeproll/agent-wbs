@@ -46421,7 +46421,8 @@
                             "required": [
                               "used",
                               "limit",
-                              "reached"
+                              "reached",
+                              "unlimited"
                             ],
                             "properties": {
                               "used": {
@@ -46449,6 +46450,9 @@
                                 ]
                               },
                               "reached": {
+                                "type": "boolean"
+                              },
+                              "unlimited": {
                                 "type": "boolean"
                               }
                             }

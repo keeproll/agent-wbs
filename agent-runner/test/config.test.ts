@@ -7,13 +7,16 @@ const developmentConfig = (env: NodeJS.ProcessEnv) => loadConfig(env, true);
 
 const AWBS_RUNNER_TOKEN = 'x'.repeat(43);
 
-test('Planning은 별도 opt-in과 모델 설정이 필요하고, 유료 호출은 기본 0·최대 30회와 high 이하다', () => {
+test('Planning은 별도 opt-in과 모델 설정이 필요하고, 유료 호출은 기본 0·0 이상 정수 또는 한도 없음과 high 이하다', () => {
   const base = { AWBS_RUNNER_TOKEN };
   expect(developmentConfig(base)).toMatchObject({ planningAuto: false, agentCallLimit: 0, agentMaxEffort: 'high' });
   expect(() => developmentConfig({ ...base, AWBS_PLANNING_AUTO: '1' })).toThrow('Planning');
   expect(developmentConfig({ ...base, AWBS_PLANNING_AUTO: '1', AWBS_GITHUB_REPO: 'https://github.com/o/r', AWBS_PLANNING_CODEX_MODEL: 'fake', AWBS_PLANNING_CLAUDE_MODEL: 'fake', AWBS_AGENT_CALL_LIMIT: '30' })).toMatchObject({ planningAuto: true, agentCallLimit: 30 });
-  for (const limit of ['31', '-1', '1.5', '', 'NaN']) expect(() => developmentConfig({ ...base, AWBS_AGENT_CALL_LIMIT: limit })).toThrow('AWBS_CALL_LIMIT');
+  for (const limit of ['-1', '1.5', '', 'NaN', 'Unlimited']) expect(() => developmentConfig({ ...base, AWBS_AGENT_CALL_LIMIT: limit })).toThrow('AWBS_CALL_LIMIT');
   expect(developmentConfig({ ...base, AWBS_CALL_LIMIT: '30' }).agentCallLimit).toBe(30);
+  expect(developmentConfig({ ...base, AWBS_CALL_LIMIT: '31' }).agentCallLimit).toBe(31);
+  expect(developmentConfig({ ...base, AWBS_AGENT_CALL_LIMIT: 'unlimited' }).agentCallLimit).toBe('unlimited');
+  expect(() => developmentConfig({ ...base, AWBS_CALL_LIMIT: 'unlimited', AWBS_AGENT_CALL_LIMIT: '30' })).toThrow('AWBS_CALL_LIMIT');
   expect(() => developmentConfig({ ...base, AWBS_CALL_LIMIT: '30', AWBS_AGENT_CALL_LIMIT: '0' })).toThrow('AWBS_CALL_LIMIT');
   expect(() => developmentConfig({ ...base, AWBS_AGENT_MAX_EFFORT: 'xhigh' })).toThrow('AWBS_AGENT_MAX_EFFORT');
 });

@@ -413,6 +413,8 @@
 - **외부 쓰기 관문** — Runner가 Git push·PR·병합 같은 원격 변경을 하기 전에 반드시 지나는 확인 단계(M4 관문: 권한·host·세대·deploy key 확인). job에서 나온 쓰기는 그 앞에 소유 확인(임대·중단)이 더 붙는다. 초기화 정리는 job이 없어 M4 관문만 지난다. → architecture §4
 - **원인 후보** — 야간 점검이 실패했을 때 원인일 수 있는 커밋 목록. → contracts §3.6-2
 - **원자적** — 전부 되거나 전부 안 되거나 둘 중 하나만 일어나는 성질. 중간 상태가 남지 않는다.
+- **유료 호출 장부** — Runner가 유료 AI(Claude·Codex) 실행을 허가할 때마다 번호를 매겨 적는 파일(`AWBS_HOME/paid-calls.json`). 한도가 숫자든 「한도 없음」이든 모든 호출을 기록하고, 재시작·초기화로 지우지 않는다. → agent-runner README 「유료 호출 상한」
+- **유료 호출 한도(`AWBS_CALL_LIMIT`)** — Runner가 장부 기준으로 허락하는 유료 호출 누적 횟수. 없음·0은 AI 실행 꺼짐, 숫자는 그 횟수까지, `unlimited`는 「한도 없음」(횟수로 멈추지 않음, owner 2026-12-01)이다. → docs/ops/operations.md
 - **이력 재작성(입력)** — 서버가 마지막으로 받은 입력 커밋이 새 main의 조상이 아니게 된 상태(강제 push 등). 서버는 입력 변경을 받지 않고 경고 `input_history_rewritten`을 연다. owner가 정상 merge·복원 커밋으로 연결을 되돌리고 팀장이 「복구 확인·입력 확인 다시 시도」를 누르면 Runner가 다시 관측하고, 서버가 유효 보고를 받으며 경고를 닫는다. → contracts §2.2 `inputs/recheck`
 - **인계(handover)** — 논리 잠금을 다음 job(예: dev→QA)에 끊김 없이 넘기는 것. → data-model §2.5-1
 - **인수** — owner가 받아들일 수 있는 상태인지 실제 환경에서 확인하는 단계(M8). → milestones §3 M8

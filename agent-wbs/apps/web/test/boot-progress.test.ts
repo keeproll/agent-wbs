@@ -62,6 +62,14 @@ describe('실행 중 문장·경과 기준', () => {
       .toBe('Runner가 Codex를 실행 중입니다 (이번 분석의 3번째 유료 호출)');
     expect(runningLine(progress({}))).toBe('Runner가 이 단계를 처리하고 있습니다');
   });
+  test('한도 없음이면 장부 전체 사용 수를 사람이 읽는 문장으로 덧붙이고, 코드값(unlimited)은 보이지 않는다', () => {
+    const current = { n: 3, agent: 'Codex' as const, at: '2026-11-30T08:58:00.000Z' };
+    const line = runningLine(progress({ calls: { count: 3, current }, paid: { used: 48, limit: null, reached: false, unlimited: true } }));
+    expect(line).toBe('Runner가 Codex를 실행 중입니다 (이번 분석의 3번째 유료 호출 · 유료 호출 한도 없음, 지금까지 48회 사용)');
+    expect(line).not.toMatch(/unlimited/i);
+    expect(runningLine(progress({ calls: { count: 3, current }, paid: { used: 3, limit: 30, reached: false, unlimited: false } })))
+      .toBe('Runner가 Codex를 실행 중입니다 (이번 분석의 3번째 유료 호출)');
+  });
   test('실행 중이면 단계 시작 시각, 아니면 job 상태 시각', () => {
     expect(sinceOf(progress({ step: { key: 'draft', startedAt: '2026-11-30T08:55:00.000Z' } }))).toBe('2026-11-30T08:55:00.000Z');
     expect(sinceOf(progress({ state: 'waiting', step: { key: 'draft', startedAt: '2026-11-30T08:55:00.000Z' } }))).toBe('2026-11-30T08:50:00.000Z');

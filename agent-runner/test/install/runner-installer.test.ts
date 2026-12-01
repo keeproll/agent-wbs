@@ -220,6 +220,9 @@ describe('설치·두 번 실행·preflight·제거', () => {
     expect(runnerEnv).toContain(`AWBS_HOME=${c.home}/.agentwbs`);
     expect(runnerEnv).not.toContain('AWBS_RUNNER_TOKEN');
     expect(runnerEnv).not.toContain('5173');
+    // 유료 호출 한도 설명(0·정수·unlimited). 옮긴 값 0은 그대로다.
+    expect(runnerEnv).toContain('# 유료 AI 호출 한도 AWBS_CALL_LIMIT: 줄이 없거나 0이면 AI 실행 꺼짐, 0 이상 정수면 그 누적 횟수까지, unlimited(소문자 그대로)면 한도 없음.');
+    expect(runnerEnv).toMatch(/^AWBS_CALL_LIMIT=0$/m);
     expect(first.out).not.toContain('SECRET-OLD-TOKEN');
     expect(first.out).toMatch(/옮기지 않은 키: AWBS_URL AWBS_RUNNER_TOKEN AWBS_AGENT_USER/);
   });
@@ -252,6 +255,14 @@ describe('설치·두 번 실행·preflight·제거', () => {
     const good = await preflight(c);
     expect(good.code, good.out).toBe(0);
     expect(good.out).toContain('preflight 통과');
+    // 유료 호출 한도: unlimited(한도 없음)·30 초과 정수는 엄격 판정을 통과하고, 대소문자가 다른 글은 거부한다.
+    for (const limit of ['unlimited', '200']) {
+      const r = await preflight(c, { AWBS_CALL_LIMIT: limit });
+      expect(r.code, `${limit}: ${r.out}`).toBe(0);
+    }
+    const badLimit = await preflight(c, { AWBS_CALL_LIMIT: 'Unlimited' });
+    expect(badLimit.code, badLimit.out).toBe(3);
+    expect(badLimit.out).toContain('AWBS_CALL_LIMIT는 0 이상 정수 또는 unlimited(한도 없음)여야 합니다.');
     for (const [k, v] of [['NODE_EXTRA_CA_CERTS', '/tmp/extra.pem'], ['NODE_TLS_REJECT_UNAUTHORIZED', '0'], ['NODE_OPTIONS', '--use-openssl-ca']]) {
       const r = await preflight(c, { [k as string]: v as string });
       expect(r.code, `${k}: ${r.out}`).toBe(3);

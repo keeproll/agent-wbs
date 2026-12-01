@@ -828,6 +828,7 @@ const jobView = <const T extends readonly string[]>(...keys: T) => ({
  * - calls: 이번 분석(같은 Planning 작업)의 유료 AI 호출 수와 지금 실행 중인 호출(Runner 준비 점검 paid_calls 장부 기준).
  * - failure: 이 분석의 가장 최근 실패. current=false면 지금 job보다 앞선 실행의 실패다(다시 시도 뒤 대기 중일 때 이유를 보인다).
  * - paid: Runner 유료 호출 장부 요약(준비 점검 paid_calls). reached면 Runner가 분석 job을 가져가지 않는다 — 실패 상태에서 「다시 시도」 전에 알린다.
+ *   unlimited면 owner가 한도를 「한도 없음」으로 두었다(limit=null, used=장부 전체 사용 수, 2026-12-01 owner 결정).
  * 코드값은 보내지 않고 종류(kind)만 보낸다. 문장은 화면이 shared RUN_FAILURE_COPY로 만든다.
  */
 const BootProgress = obj({
@@ -855,7 +856,7 @@ const BootProgress = obj({
     leaseUntil: Nullable(c.Timestamp),
   })),
   failure: Nullable(obj({ kind: AnyOf(...RUN_FAILURE_KINDS), at: c.Timestamp, current: Type.Boolean() })),
-  paid: Nullable(obj({ used: Nullable(c.Count), limit: Nullable(c.Count), reached: Type.Boolean() })),
+  paid: Nullable(obj({ used: Nullable(c.Count), limit: Nullable(c.Count), reached: Type.Boolean(), unlimited: Type.Boolean() })),
 });
 const projectBase = {
   epoch: c.Epoch,

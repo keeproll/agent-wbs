@@ -117,10 +117,16 @@ function githubCopy(github: BootWait['github']): { what: string; next: string; s
   }
 }
 
-/** 실행 중 단계 카드 문장: 「Runner가 Codex를 실행 중입니다(이번 분석의 3번째 유료 호출)」 */
+/**
+ * 실행 중 단계 카드 문장: 「Runner가 Codex를 실행 중입니다 (이번 분석의 3번째 유료 호출)」.
+ * owner가 한도를 「한도 없음」으로 두었으면(2026-12-01) 남은 횟수 대신 장부 전체 사용 수를 덧붙인다:
+ * 「… (이번 분석의 3번째 유료 호출 · 유료 호출 한도 없음, 지금까지 48회 사용)」. 숫자 한도일 때 문장은 그대로다.
+ */
 export function runningLine(progress: BootProgress): string {
   const call = progress.calls.current;
-  if (call) return `Runner가 ${call.agent}를 실행 중입니다 (이번 분석의 ${String(call.n)}번째 유료 호출)`;
+  const paid = progress.paid;
+  const open = paid?.unlimited && paid.used !== null ? ` · 유료 호출 한도 없음, 지금까지 ${String(paid.used)}회 사용` : '';
+  if (call) return `Runner가 ${call.agent}를 실행 중입니다 (이번 분석의 ${String(call.n)}번째 유료 호출${open})`;
   return 'Runner가 이 단계를 처리하고 있습니다';
 }
 

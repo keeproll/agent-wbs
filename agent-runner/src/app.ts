@@ -47,7 +47,7 @@ import { attemptWiring } from './jobs/wiring.ts';
 import { CHECK_KINDS, QueuedJobs } from './jobs/queued.ts';
 import { executeQueued } from './jobs/queued-work.ts';
 import { PLANNING_KINDS } from './planning/index.ts';
-import { PaidCalls, paidCallDetail } from './exec/paid-calls.ts';
+import { PaidCalls, paidCallDetail, paidRoom, type CallLimit } from './exec/paid-calls.ts';
 import { githubStatusBody, type GithubStatusReport } from './github/connector.ts';
 import { parseRepoUrl } from './github/client.ts';
 
@@ -114,7 +114,7 @@ export interface RunnerAppDeps {
   inputPrIntervalMs?: number;
   attemptAuto?: boolean;
   planningAuto?: boolean;
-  agentCallLimit?: number;
+  agentCallLimit?: CallLimit;
   agentMaxEffort?: string;
   /** 시험용 저장소 공급원. 실제 앱은 인증된 GitHub clone을 쓴다. */
   repository?: () => Promise<GitRepository>;
@@ -561,10 +561,10 @@ export class RunnerApp {
 
   async #paidItem(): Promise<ReadinessReport['items'][number]> {
     let detail: string, status: 'ok' | 'warn' = 'warn';
-    try { const state = await this.paidCalls.snapshot(); detail = `${paidCallDetail(state)}\n${Object.values(SUBAGENT_BLOCK_REASON).join('\n')}\n개발·검증 하위 Agent 설정 예산은 기본 0, 현재 두 CLI의 유효 상한은 0이며 생성이 관측되면 실행 그룹을 중단합니다.`; if (state.used < state.limit) status = 'ok'; }
+    try { const state = await this.paidCalls.snapshot(); detail = `${paidCallDetail(state)}\n${Object.values(SUBAGENT_BLOCK_REASON).join('\n')}\n개발·검증 하위 Agent 설정 예산은 기본 0, 현재 두 CLI의 유효 상한은 0이며 생성이 관측되면 실행 그룹을 중단합니다.`; if (paidRoom(state)) status = 'ok'; }
     catch { detail = '유료 호출 장부 확인 불가: AI 실행 꺼짐. 원본 장부를 보존하고 확인하세요.'; }
     if (detail !== this.#paidMessage) { this.#d.info?.(detail); this.#paidMessage = detail; }
-    return { key: 'paid_calls', status, detail, fix: 'M8 검증은 owner가 AWBS_CALL_LIMIT=30·최대 high를 정합니다. 하위 Agent 사용은 기본 꺼짐이며 owner가 켜도 CLI의 정의·모델·Effort 강제 경계를 검증하기 전에는 열리지 않습니다.' };
+    return { key: 'paid_calls', status, detail, fix: '유료 호출 한도는 owner가 Runner 설정에서 정합니다(누적 횟수 또는 한도 없음, 최대 Effort 포함). 하위 Agent 사용은 기본 꺼짐이며 owner가 켜도 CLI의 정의·모델·Effort 강제 경계를 검증하기 전에는 열리지 않습니다.' };
   }
 
   async reportPaidCalls(): Promise<void> {

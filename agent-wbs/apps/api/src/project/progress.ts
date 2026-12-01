@@ -24,29 +24,32 @@ export interface Step { key: string; status: StepStatus; at: string | null }
 export type WaitReason = 'paid_limit' | 'runner_offline' | 'lease_expired' | 'resources' | 'busy' | 'github' | 'cleanup' | 'reconcile' | 'pending';
 
 export interface PaidLedger {
-  used: number | null; limit: number | null; reached: boolean;
+  /** unlimited: owner가 Runner 한도를 「한도 없음」으로 둠(limit은 null, used는 장부의 전체 사용 수) */
+  used: number | null; limit: number | null; reached: boolean; unlimited: boolean;
   calls: { number: number; at: string; job: string; agent: 'Codex' | 'Claude'; result: string }[];
 }
 
 const PAID_HEAD = /(\d+)\/(\d+)회 사용/;
+const PAID_UNLIMITED = /한도 없음 · (\d+)회 사용/;
 const PAID_LINE = /^#(\d+) (\S+) job=(\S+) (Codex|Claude) .*결과=(\w+)/;
 
 /**
  * Runner 준비 점검 paid_calls 항목(사람이 읽는 장부 요약, agent-runner paidCallDetail)을 읽는다.
- * 첫 줄: 「유료 호출 한도 도달: AI 실행 꺼짐 · 19/19회 사용 · …」, 다음 줄부터 호출마다 「#n 시각 job=<id> Agent 모델 Effort 결과=…」.
+ * 첫 줄: 「유료 호출 한도 도달: AI 실행 꺼짐 · 19/19회 사용 · …」(한도 없음이면 「AI 실행 예산 있음 · 한도 없음 · 12회 사용 · …」), 다음 줄부터 호출마다 「#n 시각 job=<id> Agent 모델 Effort 결과=…」.
  * 왜 글을 읽나: Runner가 장부를 구조화된 값으로 보내지 않는다. 형식이 바뀌면 호출 수를 모를 뿐 화면은 「대기」 이유를 다른 근거로 보인다.
  */
 export function parsePaidCalls(status: string, detail: string): PaidLedger {
   const lines = detail.split('\n');
-  const head = PAID_HEAD.exec(lines[0] ?? '');
-  const used = head ? Number(head[1]) : null, limit = head ? Number(head[2]) : null;
   const first = lines[0] ?? '';
+  const head = PAID_HEAD.exec(first), open = head ? null : PAID_UNLIMITED.exec(first);
+  const used = head ? Number(head[1]) : open ? Number(open[1]) : null, limit = head ? Number(head[2]) : null;
+  const unlimited = open !== null;
   const reached = status !== 'ok' && (first.startsWith('유료 호출 한도') || first.includes('장부 확인 불가') || (used !== null && limit !== null && used >= limit));
   const calls = lines.slice(1).flatMap((line) => {
     const m = PAID_LINE.exec(line);
     return m ? [{ number: Number(m[1]), at: String(m[2]), job: String(m[3]), agent: m[4] as 'Codex' | 'Claude', result: String(m[5]) }] : [];
   });
-  return { used, limit, reached, calls };
+  return { used, limit, reached, unlimited, calls };
 }
 
 interface RunnerJobRow { id: string; state: string; created_at: string; resource_retry_at: string | null; retry_pending: boolean; lease_until: string | null; lease_expired: boolean }
@@ -98,7 +101,7 @@ export async function bootProgress(db: Db, job: PlanningJob & { fail?: { code?: 
     : current.created_at;
   const runnerJob = current && since ? { state: current.state, since } : null;
 
-  const base = { at, runnerJob, step, calls, failure, paid: paid ? { used: paid.used, limit: paid.limit, reached: paid.reached } : null };
+  const base = { at, runnerJob, step, calls, failure, paid: paid ? { used: paid.used, limit: paid.limit, reached: paid.reached, unlimited: paid.unlimited } : null };
   const progress = (states: State, wait: Wait | null = null) => ({ ...base, state: states, wait });
   if (job.status === 'done') return progress('done');
   if (job.status === 'failed') return progress('failed');
