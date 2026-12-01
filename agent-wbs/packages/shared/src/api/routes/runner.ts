@@ -223,11 +223,14 @@ export const ClaimedJob = Type.Union(
       baseCommit: commit,
       inputVersion: c.PositiveInt4,
       instructions: c.Json,
+      /** 「빌드·검사 정의」 Task(산출물 .agentwbs/pipeline.yaml)다. ①이 그 파일 변경을 허용하고 head의 새 정의로 검사한다. */
+      pipelineTask: Opt(Type.Boolean()),
     }),
     Job('stop_attempt', { attemptId: c.Id, reason: Type.String() }),
-    Job('integrate', { pr: c.PositiveInt4, commit }),
+    // 「빌드·검사 정의」 Task면 팀장이 승인한 정의의 blob SHA를 준다. Runner는 병합본의 정의가 이 SHA일 때만 그 정의로 ①·②를 한다.
+    Job('integrate', { pr: c.PositiveInt4, commit, pipelineTask: Opt(Type.Boolean()), pipelineSha: Opt(c.Sha) }),
     Job('deploy_check', { commit }),
-    Job('ci_retry', { runId: c.Id, pr: Nullable(c.PositiveInt4), commit }),
+    Job('ci_retry', { runId: c.Id, pr: Nullable(c.PositiveInt4), commit, pipelineTask: Opt(Type.Boolean()) }),
     Job('design_apply', { itemKey: Text, driftId: c.Id }),
     Job('merge_followup', { pr: c.PositiveInt4 }),
   ],

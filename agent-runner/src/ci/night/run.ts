@@ -5,7 +5,7 @@ import type { GitRepository } from '../../git/repository.ts';
 import type { HeavySemaphore } from '../../resources/heavy.ts';
 import { createRedactor, type Redact } from '../../security/redact.ts';
 import { atomicWrite } from '../../state/files.ts';
-import { parsePipeline, type PipelineStep } from '../pipeline.ts';
+import { parsePipeline, undefinedMessage, undefinedStep, type PipelineStep } from '../pipeline.ts';
 import { flakyRate, parseHistory, recordHistory, type FlakyHistory } from './history.ts';
 import { judgeTimingAttempts, type Timing, type TimingJudgement } from './perf.ts';
 import type { CiReport, CiStartBody } from './report.ts';
@@ -162,6 +162,9 @@ export async function runNightCheck(options: NightOptions, date: string): Promis
   const id = `night-${randomUUID()}`;
   let created = false;
   try {
+    // main 정의가 기본 틀(명령 미정)이면 실행하지 않고 사람이 읽는 문장으로 실패한다(아래 catch가 첫 단계 실패로 남긴다).
+    const pending = commands.filter(c => undefinedStep(c.step)).map(c => c.step === install ? `task:${install.name}` : `night:${c.name}`);
+    if (pending.length) throw new Error(undefinedMessage(pending));
     const path = await repo.createTaskCheckWorktree(id, basis.baseSha); created = true;
     for (const [index, { name, step: command }] of commands.entries()) {
       const step = result.steps[index];

@@ -82,9 +82,11 @@ export class FakeAgent implements PlanningAgent {
       tech: { decisions: [{ area: '데이터', title: '저장소', choice: 'PostgreSQL 16', reason: '문서 확정', alternatives: 'MySQL' }], conditionJudgements: [] },
     });
   }
+  /** 초안 답을 바꿀 때 쓴다(없으면 draftContent()). */
+  draftValue: DraftContent | undefined;
   draft(request: DraftRequest): Promise<DraftContent> {
     this.record('draft', request);
-    return Promise.resolve(draftContent());
+    return Promise.resolve(this.draftValue ?? draftContent());
   }
   proposeChanges(request: ProposalRequest): Promise<ProposalContent> {
     this.record('proposeChanges', request);
@@ -153,6 +155,7 @@ export function draftContent(): DraftContent {
 export function fakeWorkspace() {
   const calls: { method: string; args: unknown[] }[] = [];
   const fail: Partial<Record<keyof PlanningWorkspace, Error>> = {};
+  const state: { pipeline: 'skeleton' | 'defined' } = { pipeline: 'defined' };
   const record = (method: keyof PlanningWorkspace, ...args: unknown[]) => {
     calls.push({ method, args });
     if (fail[method]) throw fail[method];
@@ -161,12 +164,14 @@ export function fakeWorkspace() {
     fixCommit: (commit) => { record('fixCommit', commit); return Promise.resolve({ note: `커밋 ${commit.slice(0, 7)} 고정` }); },
     checkoutInput: (name, commit) => { record('checkoutInput', name, commit); return Promise.resolve({ path: `/inputs/${name}`, note: 'prototype/ 읽기 전용' }); },
     prepareWork: (commit) => { record('prepareWork', commit); return Promise.resolve({ note: '작업 준비 완료' }); },
+    // 읽기 전용 조회라 호출 순서 기록(calls)에 넣지 않는다. 기본은 정의가 정해진 저장소다.
+    pipelineState: () => Promise.resolve(state.pipeline),
     diff: (from, to) => {
       record('diff', from, to);
       return Promise.resolve([{ status: 'M' as const, path: 'prototype/docs/a.md', oldBlob: 'd'.repeat(40), newBlob: 'e'.repeat(40), oldMode: '100644', newMode: '100644', added: 3, deleted: 1 }]);
     },
   };
-  return { workspace, calls, fail, count: (m: string) => calls.filter((c) => c.method === m).length };
+  return { workspace, calls, fail, state, count: (m: string) => calls.filter((c) => c.method === m).length };
 }
 
 export async function tempHome(): Promise<{ home: string; cleanup: () => Promise<void> }> {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createRedactor } from '../../security/redact.ts';
 import type { TaskCheckOptions, TaskCheckStep } from '../task.ts';
-import { parsePipeline } from '../pipeline.ts';
+import { parsePipeline, undefinedMessage, undefinedStep } from '../pipeline.ts';
 
 export type MainBasis = NonNullable<TaskCheckOptions['basis']>;
 export type CheckDeps = Pick<TaskCheckOptions, 'repo' | 'heavy' | 'execute' | 'redact' | 'signal'>;
@@ -27,6 +27,9 @@ export async function runIntegrationCheck(deps: CheckDeps, basis: MainBasis, hea
   let created = false;
   let current = result.steps[0];
   try {
+    // 명령 미정 표식(기본 틀)이 남은 단계는 실행하지 않는다. 「항상 성공」도, 알아보기 힘든 「명령 없음」도 아닌 정해진 실패다.
+    const pending = commands.filter(undefinedStep).map(c => c === install ? `task:${c.name}` : `${stage}:${c.name}`);
+    if (pending.length) throw new Error(undefinedMessage(pending));
     const path = await repo.createTaskCheckWorktree(id, headSha); created = true;
     for (const [index, command] of commands.entries()) {
       current = result.steps[index];

@@ -12,6 +12,7 @@ import { fingerprint } from './binding.ts';
  * - fixCommit: GitHub 접근을 확인하고 payload의 커밋이 원격에 있는지 확인한다(check).
  * - checkoutInput: 그 커밋의 `prototype/`만 읽기 전용 사본으로 꺼낸다. 안의 스크립트·설치 명령은 실행하지 않는다(unzip).
  * - prepareWork: 로컬 clone, 없는 `src/`·`contracts/`·`.agentwbs/` 생성 커밋, 기준 커밋 기록(repo). 원격 쓰기가 있는 단계다.
+ * - pipelineState: main 검사 정의가 기본 틀인지(초안 단계).
  * - diff: 이전 입력 커밋과 새 커밋의 `prototype/` 차이(diff).
  * 같은 인자로 다시 불러도 결과가 같아야 한다(다시 시도·다른 job에서 반복 호출된다).
  */
@@ -19,6 +20,11 @@ export interface PlanningWorkspace {
   fixCommit(commit: string): Promise<{ note: string }>;
   checkoutInput(name: string, commit: string): Promise<{ path: string; note: string }>;
   prepareWork(commit: string): Promise<{ note: string }>;
+  /**
+   * 지금 main의 검사 정의(.agentwbs/pipeline.yaml) 상태(읽기만). 초안 단계가 부른다.
+   * 명령 미정 표식이 남았거나 정의를 읽지·해석하지 못하면 skeleton이다(검사를 실행할 수 없으므로 정의 Task가 필요).
+   */
+  pipelineState(): Promise<'skeleton' | 'defined'>;
   diff(previousCommit: string, commit: string): Promise<InputDiff[]>;
 }
 

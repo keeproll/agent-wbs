@@ -10,6 +10,7 @@ import { atomicWrite } from '../state/files.ts';
 import { inputPermissions } from './input-permissions.ts';
 import { assertRunnerGroup } from '../security/permissions.ts';
 import { parseCommits, parseRawNumstat, type InputDiff, type InputObservation } from './inputs.ts';
+import { PIPELINE_PATH, PIPELINE_SKELETON } from '../ci/pipeline.ts';
 
 export class GitSafetyError extends Error {
   override name = 'GitSafetyError';
@@ -1127,11 +1128,16 @@ export class GitRepository {
     return { baseIsAncestor, treeHash, changes: parseRawNumstat(diff), commits: parseCommits(log) };
   }
 
-  async checkTask(base: string, head: string): Promise<RejectedPath[]> {
+  /**
+   * 보호 경로(`prototype/`·`.agentwbs/`)와 무시 대상 커밋을 거부한다.
+   * allowed: 보호 경로 중 이 Task에만 허용한 정확한 경로. 「빌드·검사 정의」 Task의 `.agentwbs/pipeline.yaml` 하나뿐이다.
+   *   허용해도 병합 전에 팀장 승인을 거친다(서버 Gate). 다른 `.agentwbs/` 파일과 `prototype/`은 계속 거부한다.
+   */
+  async checkTask(base: string, head: string, allowed: readonly string[] = []): Promise<RejectedPath[]> {
     const mergeBase = await this.taskBase(base, head);
     // --no-renames면 이동도 삭제+추가가 되어 원래 경로와 새 경로를 모두 검사한다.
     const changed = (await this.git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', mergeBase, head, '--'])).toString().split('\0').filter(Boolean);
-    const rejected: RejectedPath[] = changed.filter((path) => ['prototype', '.agentwbs'].some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
+    const rejected: RejectedPath[] = changed.filter((path) => !allowed.includes(path) && ['prototype', '.agentwbs'].some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
       .map((path) => ({ path, reason: 'protected' }));
     const tracked = (await this.git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AMT', '--name-only', '-z', mergeBase, head, '--'])).toString().split('\0').filter(Boolean);
     if (tracked.length === 0) return rejected;
@@ -1193,6 +1199,15 @@ export class GitRepository {
     const entry = (await this.tree(sha(commit))).find((value) => value.path === path);
     if (!entry || !['100644', '100755'].includes(entry.mode)) throw new GitSafetyError(`고정 커밋에 일반 파일 ${path}이 없습니다.`);
     return this.blob(entry);
+  }
+
+  /**
+   * 「빌드·검사 정의」 Task의 새 정의: 고정한 커밋(Task head·병합본)의 pipeline.yaml을 Git 객체에서 읽는다. 작업 폴더는 보지 않는다.
+   * 이 정의로 실행한 결과는 팀장이 그 정의(pipelineSha)를 승인해야 병합 근거가 된다(서버 Gate).
+   */
+  async definitionAt(commit: string): Promise<{ pipelineSha: string; source: string }> {
+    await this.trusted();
+    return this.pipelineOf(sha(commit));
   }
 
   private async pipelineOf(commit: string): Promise<{ pipelineSha: string; source: string }> {
@@ -1441,24 +1456,33 @@ export class GitRepository {
     return (await this.git(['rev-parse', '--verify', '--quiet', `${sha(commit)}^{commit}`], undefined, undefined, [0, 1])).toString().trim() !== '';
   }
 
-  /** Runner 전용 bare 저장소에서만 만든다. 이미 있는 파일은 건드리지 않고 빈 작업 구역만 추가한다. */
-  async prepareProject(): Promise<{ commit: string; parent: string }> {
+  /**
+   * Runner 전용 bare 저장소에서만 만든다. 이미 있는 파일은 건드리지 않고 없는 것만 추가한다.
+   * - `src/`·`contracts/`가 없으면 빈 폴더 표시(`.gitkeep`)를 둔다.
+   * - `.agentwbs/pipeline.yaml`이 없으면 기본 틀(PIPELINE_SKELETON)을 만든다(G L228 「없으면 첫 커밋에서 생성」).
+   *   이미 있으면(일반 파일이 아니어도) 건드리지 않는다. 왜: 팀이 쓴 정의를 Runner가 덮어쓰면 안 된다. 형식 문제는 검사가 알린다.
+   * pipeline: 이번 준비가 기본 틀을 만들었으면 'created', 원래 있던 정의를 두었으면 'kept'.
+   */
+  async prepareProject(): Promise<{ commit: string; parent: string; pipeline: 'created' | 'kept' }> {
     const parent = await this.fetch();
     const entries = await this.tree(parent);
-    const missing = ['src', 'contracts', '.agentwbs'].filter(root => !entries.some(entry => entry.path === root || entry.path.startsWith(`${root}/`)));
-    if (!missing.length) return { commit: parent, parent };
+    const missing = ['src', 'contracts'].filter(root => !entries.some(entry => entry.path === root || entry.path.startsWith(`${root}/`)));
+    const pipeline = entries.some(entry => entry.path === PIPELINE_PATH) ? 'kept' : 'created';
+    if (!missing.length && pipeline === 'kept') return { commit: parent, parent, pipeline };
     const index = await safePath(join(this.path, `agentwbs-index-${randomUUID()}`));
     const env = { GIT_INDEX_FILE: index };
     try {
       await this.git(['read-tree', parent], undefined, env);
       const empty = (await this.git(['hash-object', '-w', '--stdin'], '')).toString().trim();
-      await this.git(['update-index', '-z', '--index-info'], missing.map(root => `100644 ${empty}\t${root}/.gitkeep\0`).join(''), env);
+      const added = missing.map(root => `100644 ${empty}\t${root}/.gitkeep\0`);
+      if (pipeline === 'created') added.push(`100644 ${(await this.git(['hash-object', '-w', '--stdin'], PIPELINE_SKELETON)).toString().trim()}\t${PIPELINE_PATH}\0`);
+      await this.git(['update-index', '-z', '--index-info'], added.join(''), env);
       const tree = (await this.git(['write-tree'], undefined, env)).toString().trim();
       const local = await this.head();
-      if (await this.commitTree(local) === tree && (await this.commitParents(local)).join(' ') === parent) return { commit: local, parent };
+      if (await this.commitTree(local) === tree && (await this.commitParents(local)).join(' ') === parent) return { commit: local, parent, pipeline };
       const commit = sha((await this.git(['commit-tree', tree, '-p', parent, '-m', 'Agent WBS 작업 구역 준비'])).toString().trim());
       await this.git(['update-ref', 'refs/heads/main', commit, local]);
-      return { commit, parent };
+      return { commit, parent, pipeline };
     } finally { await rm(index, { force: true }); }
   }
 

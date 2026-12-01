@@ -155,6 +155,7 @@ export function bindTaskCheck(d: TaskCheckDeps) {
       d.launch(argv, cwd), signal, { heavyHeld: true });
     const result = await runTaskCheck({ repo, worktreeId: work.id, branch: work.branch,
       heavy: d.execution.heavy, collectTests: d.collectTests ?? createTestCollector(execute), basis, signal, execute,
+      pipelineTask: job.payload.pipelineTask === true,
     });
     signal.throwIfAborted();
     if (result.headSha !== head) throw new Error('PR에 올린 커밋과 ①이 검사한 커밋이 다릅니다.');
@@ -165,7 +166,7 @@ export function bindTaskCheck(d: TaskCheckDeps) {
     await reportEvent(d, 'updateCiRun', { epoch, params: { id: run.body.id }, body: { fence: job.fence, status: 'run' } }, signal);
     await reportEvent(d, 'updateCiRun', { epoch, params: { id: run.body.id }, body: { fence: job.fence, status: result.status,
       steps: result.steps.map(({ name, status, durationMs }) => ({ name, status, durationMs })),
-      ...(result.failScope && { failScope: result.failScope }) } }, signal);
+      ...(result.failScope && { failScope: result.failScope }), ...(result.note && { note: result.note }) } }, signal);
     // GitHub가 연결되지 않았으면 push하지 않는다. 관문(원격·배포 키 확인)을 거칠 수 없는 외부 쓰기는 하지 않는다.
     // PR도 없으므로 서버는 'PR 정보가 필요합니다'로 통합을 보류한다.
     return { ...result, ...(pullRequest && { pullRequest }) };

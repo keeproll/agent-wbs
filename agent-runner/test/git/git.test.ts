@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { GitCleanupError, GitRepository } from '../../src/git/repository.ts';
+import { parsePipeline, pipelineState } from '../../src/ci/pipeline.ts';
 
 const archive = tmpdir();
 let root: string;
@@ -78,10 +79,31 @@ test('초기 작업 구역 준비는 기존 파일을 보존하고, 없는 구�
   const prepared = await repo.prepareProject();
   expect(prepared.parent).toBe(parent);
   expect(prepared.commit).not.toBe(parent);
-  expect(await repo.changedPaths(parent, prepared.commit)).toEqual(['.agentwbs/.gitkeep', 'contracts/.gitkeep', 'src/.gitkeep']);
+  // 가이드 G L228: .agentwbs/는 「없으면 첫 커밋에서 생성」 — 빈 폴더 표시(.gitkeep)가 아니라 pipeline.yaml 기본 틀을 만든다.
+  expect(await repo.changedPaths(parent, prepared.commit)).toEqual(['.agentwbs/pipeline.yaml', 'contracts/.gitkeep', 'src/.gitkeep']);
+  expect(prepared.pipeline).toBe('created');
+  const skeleton = parsePipeline((await repo.fileAt(prepared.commit, '.agentwbs/pipeline.yaml')).toString('utf8'));
+  expect(pipelineState(skeleton)).toBe('skeleton');
   expect(await repo.fileAt(prepared.commit, 'prototype/docs/guide.md')).toEqual(Buffer.from('원본 입력'));
   expect(await repo.prepareProject()).toEqual(prepared);
   expect(git(remote, 'rev-parse', 'main')).toBe(parent);
+});
+
+test('pipeline.yaml이 이미 있으면 건드리지 않고, .agentwbs/만 있고 정의가 없으면 기본 틀만 더한다', async () => {
+  repo = await clone();
+  // 등록 전 저장소에 .agentwbs/policy만 있다(정의 없음) → 정의 기본 틀만 더하고 기존 파일은 그대로 둔다.
+  const prepared = await repo.prepareProject();
+  expect(await repo.changedPaths(baseline, prepared.commit)).toEqual(['.agentwbs/pipeline.yaml']);
+  expect(await repo.fileAt(prepared.commit, '.agentwbs/policy')).toEqual(Buffer.from('등록 전 정책'));
+
+  const own = 'version: 1\nstages:\n  task:\n' + ['install', 'typecheck', 'lint', 'unit', 'build', 'contract'].map(n => `    - name: ${n}\n      argv: [pnpm, ${n}]\n`).join('') +
+    ['int', 'night', 'deploy'].map(n => `  ${n}:\n    - name: all\n      argv: [pnpm, ${n}]\n`).join('');
+  await file(join(source, '.agentwbs/pipeline.yaml'), own);
+  const defined = await commit('팀이 쓴 정의');
+  git(source, 'push', 'origin', 'main');
+  const again = await repo.prepareProject();
+  expect(again).toEqual({ commit: defined, parent: defined, pipeline: 'kept' });
+  expect((await repo.fileAt(defined, '.agentwbs/pipeline.yaml')).toString('utf8')).toBe(own);
 });
 
 test('로컬 bare clone과 분리된 Agent worktree를 만들고 재시작 후 다시 연다', async () => {

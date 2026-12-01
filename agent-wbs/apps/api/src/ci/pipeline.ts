@@ -6,6 +6,8 @@ export interface PipelineDefinition {
   serviceConfig?: { path:string;commit:string;status:'ok'|'missing'|'error';raw:string|null;error:string|null };
   path: '.agentwbs/pipeline.yaml'; commit: string | null; status: 'ok' | 'error' | 'missing'; error: string | null; raw: string | null;
   stages: { stage: 'task' | 'int' | 'night' | 'deploy'; when: string; gate: string; steps: string[] }[] | null;
+  /** 명령이 아직 정해지지 않은 단계(`단계:이름`). 비어 있지 않으면 기본 틀 상태다. */
+  pending?: string[];
 }
 export interface PipelineObservation { baseSha: string; pipelineSha: string | null; definition: PipelineDefinition }
 

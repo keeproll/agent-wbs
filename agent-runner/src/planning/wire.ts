@@ -30,6 +30,7 @@ const REPORTS: Record<string, { params: readonly string[]; body: (b: Rec) => str
   submitDraft: { params: ['jobId'], body: (b) => {
     for (const name of ['phases', 'wps', 'tasks'] as const) if (!nonEmpty(b[name])) return `${name} 목록이 없습니다`;
     if (!Array.isArray(b.deps)) return 'deps 목록이 없습니다';
+    if (b.pipeline !== 'skeleton' && b.pipeline !== 'defined') return '검사 정의 상태(pipeline)가 없습니다';
     for (const [i, task] of (b.tasks as unknown[]).entries()) {
       if (!isRecord(task) || !isText(task.ref)) return `tasks[${String(i)}].ref가 없습니다`;
       const problem = agreedEstimateProblem({ ...(isRecord(task.estimate) ? task.estimate : {}), ref: task.ref });

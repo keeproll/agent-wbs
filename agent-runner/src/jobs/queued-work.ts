@@ -4,9 +4,10 @@ import type { ClaimedJob } from '../api/generated/client.ts';
 import type { RunnerApp, RunnerAppDeps } from '../app.ts';
 import { ciLaunch } from '../ci/launch.ts';
 import { runDeployCheck } from '../ci/deploy/run.ts';
+import { parsePipeline, pipelineState } from '../ci/pipeline.ts';
 import { buildDesignSnapshot } from '../design/snapshot.ts';
 import { DESIGN_LIMITS, compareShapes, validShape } from '../design/shape.ts';
-import type { GitRepository } from '../git/repository.ts';
+import { GitSafetyError, type GitRepository } from '../git/repository.ts';
 import { normalizeRepoUrl } from '../git/identity.ts';
 import { pushGate, serverWriteGuard } from '../github/write-gate.ts';
 import { PLANNING_KINDS, PlanningCheckpoints, runPlanningJob, type PlanningJob, type PlanningOutcome } from '../planning/index.ts';
@@ -81,7 +82,21 @@ export async function executeQueued(app: RunnerApp, d: RunnerAppDeps, job: Claim
             return { note: `입력 커밋 ${commit.slice(0, 7)} 확인` };
           },
           checkoutInput: async (name, commit) => ({ path: await repo.inputPath(name) ?? await repo.checkoutInput(name, commit), note: '고정 커밋 prototype/ 읽기 전용 사본' }),
-          prepareWork: async () => { const prepared = await repo.prepareProject(); await systemPush(prepared.commit, prepared.parent); return { note: '작업 저장소와 src/·contracts/·.agentwbs/ 준비 확인' }; },
+          prepareWork: async () => {
+            const prepared = await repo.prepareProject(); await systemPush(prepared.commit, prepared.parent);
+            return { note: prepared.pipeline === 'created'
+              ? '작업 저장소와 src/·contracts/ 준비 확인 · 검사 정의 기본 틀(.agentwbs/pipeline.yaml, 명령 미정) 생성'
+              : '작업 저장소와 src/·contracts/ 준비 확인 · 기존 검사 정의(.agentwbs/pipeline.yaml) 유지' };
+          },
+          pipelineState: async () => {
+            // 읽기만 한다. 정의가 없거나 해석하지 못해도 검사를 실행할 수 없으니 정의 Task가 필요한 상태(skeleton)로 본다.
+            // 원격을 읽지 못한 오류(통신·Git 실패)는 그대로 던진다. 상태를 추측하지 않는다.
+            let basis;
+            try { basis = await repo.mainPipeline(); }
+            catch (error) { if (error instanceof GitSafetyError) return 'skeleton'; throw error; }
+            try { return pipelineState(parsePipeline(basis.source)); }
+            catch { return 'skeleton'; }
+          },
           diff: async (previous, commit) => (await repo.inputObservation(previous, commit)).changes,
         } });
     } finally { if (cwd) await repo.removeWorktree(workId); }

@@ -42,7 +42,11 @@ async function setup(job: ClaimedJob, auto = true, limit = 30, overrides: Partia
   model.install(github);
   const repo = { fetch: async () => SHA, hasCommit: async () => true, worktreeState: async () => ({ kind: 'none' }),
     createWorktree: async () => home, removeWorktree: async () => undefined, inputPath: async () => null, checkoutInput: async () => home,
-    prepareProject: async () => ({ commit: SHA, parent: SHA }), inputObservation: async () => ({ changes: [] }),
+    prepareProject: async () => ({ commit: SHA, parent: SHA, pipeline: 'kept' }), inputObservation: async () => ({ changes: [] }),
+    // 초안 단계가 읽는 main 검사 정의. 명령이 모두 정해진 정의라 「빌드·검사 정의」 Task 규칙을 요구하지 않는다.
+    mainPipeline: async () => ({ baseSha: SHA, pipelineSha: SHA, source: JSON.stringify({ version: 1, stages: {
+      task: ['install', 'typecheck', 'lint', 'unit', 'build', 'contract'].map(name => ({ name, argv: ['pnpm', name] })),
+      int: [{ name: 'build', argv: ['pnpm', 'build'] }], night: [{ name: 'e2e', argv: ['pnpm', 'e2e'] }], deploy: [{ name: 'up', argv: ['docker', 'compose', 'up'] }] } }) }),
   } as unknown as GitRepository;
   const warnings: string[] = [];
   const app = new RunnerApp({ state, api: server.api, home, version: 'fake', env: { ...process.env, AWBS_PLANNING_CODEX_MODEL: 'fake-codex', AWBS_PLANNING_CLAUDE_MODEL: 'fake-claude' },

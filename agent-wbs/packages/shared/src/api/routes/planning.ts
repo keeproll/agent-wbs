@@ -49,6 +49,11 @@ export const planningOperations = [
     body: Body({
       fence: c.Fence,
       ...m.WbsDraft,
+      /**
+       * 초안을 쓸 때 Runner가 main에서 읽은 검사 정의(.agentwbs/pipeline.yaml) 상태. skeleton이면 명령이 아직 정해지지 않은 기본 틀이다.
+       * skeleton이면 서버는 WBS 맨 앞 「빌드·검사 정의」 Task(산출물 .agentwbs/pipeline.yaml, 다른 Task 모두의 선행)를 요구한다.
+       */
+      pipeline: c.AnyOf('skeleton', 'defined'),
     }),
     responses: { 201: Type.Object({ revision: Type.Integer({ minimum: 1 }) }) },
     errors: ['INVALID_TRANSITION', 'EXTERNAL_WRITE_BLOCKED', 'VERSION_CONFLICT'],

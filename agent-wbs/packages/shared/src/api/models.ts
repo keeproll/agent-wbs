@@ -439,6 +439,27 @@ export const Verification = Type.Object(
 );
 /** G§5.5 5조건 */
 export const GateKey = AnyOf('checklist', 'outputs', 'verification', 'defects', 'approval');
+/**
+ * 「빌드·검사 정의」 Task(산출물 .agentwbs/pipeline.yaml)의 검사 정의 변경 승인(G L228·4.13).
+ * - not_required: 검사 정의 Task가 아니다.
+ * - waiting_check: 새 정의로 실행한 Task 검사 통과가 아직 없다(승인할 정의가 없음).
+ * - waiting_approval: 새 정의로 통과했다. 팀장이 그 정의(pipelineSha)를 승인해야 병합한다.
+ * - approved: 지금 정의(pipelineSha)를 팀장이 승인했다.
+ */
+export const PipelineApproval = Type.Object(
+  {
+    taskKey: c.TaskKey,
+    state: AnyOf('not_required', 'waiting_check', 'waiting_approval', 'approved'),
+    pipelineSha: Nullable(c.Sha),
+    headSha: Nullable(c.Sha),
+    ciRunId: Nullable(c.Id),
+    ciRunKey: Nullable(Type.String()),
+    pr: Nullable(c.PositiveInt4),
+    approvedAt: Nullable(c.Timestamp),
+  },
+  { title: 'PipelineApproval' },
+);
+
 export const Gate = Type.Object(
   {
     taskKey: c.TaskKey,
@@ -1269,6 +1290,11 @@ export const Pipeline = Type.Object(
     error: MaybeStr,
     raw: MaybeStr,
     stages: Nullable(List(obj({ stage: c.CiStage, when: Str, gate: Str, steps: List(Str) }))),
+    /**
+     * 명령이 아직 정해지지 않은 단계(`단계:이름`, 예: task:install). 비어 있지 않으면 첫 커밋이 만든 기본 틀(또는 일부만 채운 정의)이다.
+     * 이 단계들은 실행하지 않고 「검사 정의가 아직 없음」으로 실패한다. 예전 관측에는 없다.
+     */
+    pending: Opt(List(Str)),
   },
   { title: 'Pipeline' },
 );

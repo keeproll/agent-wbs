@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { GitRepository } from '../../src/git/repository.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import type { CommandResult } from '../../src/readiness/command.ts';
-import { parsePipeline } from '../../src/ci/pipeline.ts';
+import { parsePipeline, pipelineState, PIPELINE_SKELETON, UNDEFINED_COMMAND, undefinedSteps } from '../../src/ci/pipeline.ts';
 import { runTaskCheck } from '../../src/ci/task.ts';
 import { RunnerApp } from '../../src/app.ts';
 import type { ApiClient } from '../../src/api/client.ts';
@@ -498,4 +498,95 @@ test('P3 재리뷰: Runner 시작에서 기록된 ci 사본만 정리하고 이�
     expect(await lstat(activePath)).toBeDefined();
     expect(await lstat(manual)).toBeDefined();
   } finally { await state.close(); }
+});
+
+/* ---- 검사 정의 기본 틀(skeleton)과 「빌드·검사 정의」 Task (owner 결정 2026-12-01) ---- */
+
+async function skeletonMain() {
+  await file(join(source, '.agentwbs/pipeline.yaml'), PIPELINE_SKELETON);
+  git(source, 'rm', '-q', '--cached', '-r', 'test', 'src');
+  commit(source);
+  git(source, 'push', 'origin', 'main');
+  const main = await repo.fetch();
+  await repo.removeWorktree('task-1');
+  work = await repo.createWorktree('task-1', 'agent/TASK-1-h1', main);
+  return main;
+}
+
+test('기본 틀은 parsePipeline이 받고, 모든 단계가 「명령 미정」이다', () => {
+  const skeleton = parsePipeline(PIPELINE_SKELETON);
+  expect(skeleton.stages.task.map((step) => step.name)).toEqual(names);
+  expect(pipelineState(skeleton)).toBe('skeleton');
+  expect(undefinedSteps(skeleton)).toContain('task:install');
+  expect(pipelineState(parsePipeline(JSON.stringify(definition)))).toBe('defined');
+  // 일부만 채운 정의도 아직 틀 상태다(남은 단계가 있으면 실행할 수 없음).
+  const partial = { ...definition, stages: { ...definition.stages, night: [{ name: 'e2e', argv: [UNDEFINED_COMMAND] }] } };
+  expect(undefinedSteps(parsePipeline(JSON.stringify(partial)))).toEqual(['night:e2e']);
+});
+
+test('main 정의가 기본 틀이면 일반 Task 검사는 아무 명령도 실행하지 않고 사람이 읽는 문장으로 실패한다(항상 성공 아님)', async () => {
+  await skeletonMain();
+  await file(join(work, 'src/new.ts'), 'export const value = 2;');
+  commit(work);
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:baseline-install', failScope: 'baseline' });
+  expect(result.note).toContain('검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요');
+  expect(result.steps.find((s) => s.name === 'runner:baseline-install')?.attempts[0]?.stderr).toContain('「빌드·검사 정의」 Task를 먼저 완료하세요');
+  expect(execute).not.toHaveBeenCalled();
+  expect(collectTests).not.toHaveBeenCalled();
+});
+
+test('일반 Task가 .agentwbs/pipeline.yaml을 바꾸면 지금처럼 보호 경로로 거부한다', async () => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  commit(work);
+  const result = await run();
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths', rejectedPaths: [{ path: '.agentwbs/pipeline.yaml', reason: 'protected' }] });
+});
+
+test('「빌드·검사 정의」 Task는 head의 새 정의로 실행하고, 그 정의의 SHA를 근거로 보고한다', async () => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  await file(join(work, 'src/main.ts'), 'export const value = 1;');
+  const head = commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'pass', headSha: head, pipelineSha: git(work, 'rev-parse', 'HEAD:.agentwbs/pipeline.yaml'), rejectedPaths: [] });
+  expect(result.note).toContain('팀장 승인');
+  // main이 기본 틀이라 기준 설치·수집은 건너뛰고, 새 정의의 6개 명령만 실행한다.
+  expect(execute.mock.calls.map(([argv]) => argv)).toEqual(definition.stages.task.map((step) => step.argv));
+  expect(result.steps.filter((s) => s.status === 'skip').map((s) => s.name)).toEqual(['runner:baseline-install', 'runner:test-collection-before']);
+  expect(result.testReview.collection.before).toEqual([]);
+});
+
+test.each([
+  ['명령을 채우지 않음', PIPELINE_SKELETON, '아직 명령이 정해지지 않은 단계'],
+  ['형식 오류', 'version: 2\n', '형식이 올바르지 않습니다'],
+])('「빌드·검사 정의」 Task의 새 정의가 %s이면 Task 탓 실패(definitionProblem)로 끝나고 명령을 실행하지 않는다', async (_, text, message) => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), text);
+  await file(join(work, 'src/main.ts'), 'export const value = 3;');
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'fail', failStep: 'install', failScope: 'task' });
+  expect(result.definitionProblem).toContain(message);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test('「빌드·검사 정의」 Task도 .agentwbs/의 다른 파일과 prototype/은 거부한다', async () => {
+  await skeletonMain();
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+  await file(join(work, '.agentwbs/other.yaml'), '다른 설정');
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ status: 'fail', failStep: 'runner:protected-paths', rejectedPaths: [{ path: '.agentwbs/other.yaml', reason: 'protected' }] });
+});
+
+test('main 정의가 이미 있으면 「빌드·검사 정의」 Task도 기준(main) 설치·시험 수집은 옛 정의로 한다', async () => {
+  const changed = { ...definition, stages: { ...definition.stages, task: definition.stages.task.map((s) => ({ ...s, argv: ['npm', 'run', s.name] })) } };
+  await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(changed));
+  commit(work);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result.status).toBe('pass');
+  expect(execute.mock.calls.map(([argv]) => argv)).toEqual([definition.stages.task[0]?.argv, ...changed.stages.task.map((s) => s.argv)]);
+  expect(collectTests.mock.calls.map(([argv]) => argv)).toEqual([['pnpm', 'unit'], ['pnpm', 'contract'], ['npm', 'run', 'unit'], ['npm', 'run', 'contract']]);
 });
