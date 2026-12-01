@@ -18,10 +18,18 @@ export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_a
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
 const NO_SLOT_JOBS = ['repo_check', 'github_check', 'merge_followup', 'stop_attempt'];
 /**
- * Codex·Claude를 함께 쓰는 유료 Planning 계열 job. 어느 한 Agent라도 사용량 소진이면 배정하지 않고 갱신을 기다린다(runner/usage.ts).
+ * 유료 Planning 계열 job. 그 job이 실제로 부르는 Agent 중 하나라도 사용량 소진이면 배정하지 않고 갱신을 기다린다(runner/usage.ts).
  * 시도(attempt)는 담당 Agent 하나만 쓰므로 실행 등급 판정(USAGE_EXHAUSTED)이 그 Agent만 본다 — 다른 Agent의 시도는 계속한다.
  */
 export const PAID_PLANNING_JOBS = ['bootstrap', 'input_diff', 'planning', 'estimate', 'split', 'design_apply'];
+/**
+ * job 종류별로 Runner가 실제로 부르는 Agent(Codex 리뷰 PR #50 P2: 다른 Agent의 소진으로 막지 않는다).
+ * - design_apply: Claude 하나만 부른다(agent-runner jobs/queued-work.ts, AWBS_PLANNING_CLAUDE_MODEL).
+ * - 나머지: 두 Agent가 각자 판단한다. 초기 분석·입력 분석·추정·분할, Planning의 세 방식(CP 판단·세션·Task 재판단의 규칙 5·7·9 판단) 모두다.
+ */
+export function jobAgents(kind: string): Agent[] {
+  return kind === 'design_apply' ? ['Claude'] : ['Codex', 'Claude'];
+}
 function rejection(reasons: string[]): never { throw new PlatformError('CLAIM_REJECTED', { reasons }); }
 const kindOf = (job: Job) => job.payload.kind as AttemptKind;
 const previous = (history: Attempt[]) => history.at(-1);
@@ -194,7 +202,7 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
         const reasons = await capacityReasons(repo, candidate, agent, slots, true, capacity);
         if (capacity === 0 || reasons.length) continue;
         // 사용량 소진 대기는 실패가 아니다. job은 대기열에 그대로 두고, 갱신 시각(또는 다시 확인 시각)이 지나면 배정한다.
-        if (PAID_PLANNING_JOBS.includes(candidate.kind) && (await usageWaits(repo.client)).length) continue;
+        if (PAID_PLANNING_JOBS.includes(candidate.kind) && (await usageWaits(repo.client)).some(w => jobAgents(candidate.kind).includes(w.agent))) continue;
       }
       const authority = await repo.authority();
       if (EXTERNAL_JOBS.includes(candidate.kind) && (authority?.state !== 'granted' || githubWriteBlocked(await repo.githubSettings(), await repo.now()))) continue;

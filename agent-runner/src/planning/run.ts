@@ -62,6 +62,8 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
   readonly job: J;
   readonly ctx: PlanningContext;
   readonly checkpoint: PlanningCheckpoint;
+  /** 입력 인자 없는 호출의 순번(Agent·질문별). call()의 저장 키에 쓴다. */
+  readonly #asked = new Map<string, number>();
 
   constructor(job: J, ctx: PlanningContext, checkpoint: PlanningCheckpoint) {
     this.job = job;
@@ -96,9 +98,17 @@ export class JobRun<J extends ClaimedJob = ClaimedJob> {
 
   async call<T>(agent: PlanningAgent, question: string, call: (agent: PlanningAgent) => Promise<T>, input?: unknown): Promise<T> {
     this.ctx.signal?.throwIfAborted();
-    // 재시도의 job ID·resumeStep만 달라진 경우에도 같은 입력의 성공한 호출은 다시 사지 않는다.
-    const payload = { ...this.job.payload, resumeStep: undefined };
-    const key = input === undefined ? undefined : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
+    // 재시도의 job ID·resumeStep·usageResumeOf만 달라진 경우에도 같은 입력의 성공한 호출은 다시 사지 않는다.
+    const payload = { ...this.job.payload, resumeStep: undefined, usageResumeOf: undefined };
+    // 입력 인자가 없는 호출(추정·Planning·분할 경로)도 성공한 답을 Agent별로 곧바로 저장한다(Codex 리뷰 PR #50 P1).
+    // 왜: 두 번째 Agent가 사용량 소진으로 멈추면, 묶음 저장 전이라 첫 Agent의 성공한 답이 남지 않아 이어 할 때 다시 샀다.
+    // 키는 job 내용(payload) + Agent + 질문 + 이 job에서 그 질문을 몇 번째로 했는지다. 앞 답은 저장된 값을 다시 쓰므로 이어 할 때도 순서가 같다.
+    // 진행 기록 파일은 job 단위(사용량 재개는 처음 job)라 다른 job의 답과 섞이지 않는다.
+    const ordinal = this.#asked.get(`${agent.name}:${question}`) ?? 0;
+    this.#asked.set(`${agent.name}:${question}`, ordinal + 1);
+    const key = input === undefined
+      ? `call:${agent.name}:${question}:#${String(ordinal)}:${fingerprint({ payload })}`
+      : `call:${agent.name}:${question}:${fingerprint({ payload, input })}`;
     const guard = (v: unknown): v is { value: T; hash: string } => {
       if (!v || typeof v !== 'object' || !('value' in v) || !('hash' in v)) return false;
       try { return v.hash === fingerprint(v.value); } catch { return false; }

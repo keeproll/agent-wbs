@@ -119,6 +119,42 @@ async function usage(agent: 'Codex' | 'Claude', remain: number, resetAt: string 
 const claim = async () => runner('/api/runner/jobs/claim', { kinds: ['bootstrap'], capacity: 4 });
 
 describe('구독 사용량 소진 대기(2026-12-01 owner)', () => {
+  // Codex 리뷰 PR #50 P2: 소진 대기는 그 job이 실제로 부르는 Agent 기준이다. 설계 반영은 Claude만 부른다.
+  test('Claude만 부르는 설계 반영은 Codex 소진과 관계없이 배정하고, Claude 소진이면 기다린다', async () => {
+    await heartbeat(5);
+    await paidCalls(3, 'unlimited');
+    await usage('Claude', 80, null);
+    await usage('Codex', 0, null);
+    const project = (await ownerPool.query<{ id: string }>('select id from projects limit 1')).rows[0]?.id;
+    const id = crypto.randomUUID();
+    await ownerPool.query(`insert into runner_jobs(id,project_id,epoch,kind,payload,dedup_key,generation,state,fence)
+      values($1,$2,(select epoch from system_state where id=1),'design_apply',$3,$4,1,'queued',0)`, [id, project, { driftId: crypto.randomUUID(), itemKey: 'test' }, `p2:${id}`]);
+    const design = () => runner('/api/runner/jobs/claim', { kinds: ['design_apply'], capacity: 4 });
+    // Claude 80%·Codex 0%: Codex 소진은 설계 반영을 막지 않는다. Claude가 소진이면 기다린다.
+    const first = await design();
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json<{ job: { id: string } }>().job.id).toBe(id);
+    // 첫 job은 실제 경로로 끝내고 보유를 돌려준다(뒤 시험의 무거운 작업 상한을 막지 않게). 새 설계 반영 job으로 Claude 소진을 본다.
+    const done = async (job: { id: string; fence: number }) => {
+      expect((await runner(`/api/runner/jobs/${job.id}/finish`, { fence: job.fence, status: 'cancelled' })).statusCode).toBe(204);
+      const released = await runner(`/api/runner/jobs/${job.id}/release`, { fence: job.fence, hostId: 'host-1', proof: { kind: 'no_process', bootId: 'boot-1' }, at: new Date().toISOString() });
+      expect(released.statusCode, released.body).toBe(204);
+    };
+    await done(first.json<{ job: { id: string; fence: number } }>().job);
+    const second = crypto.randomUUID();
+    await ownerPool.query(`insert into runner_jobs(id,project_id,epoch,kind,payload,dedup_key,generation,state,fence)
+      values($1,$2,(select epoch from system_state where id=1),'design_apply',$3,$4,1,'queued',0)`, [second, project, { driftId: crypto.randomUUID(), itemKey: 'test2' }, `p2:${second}`]);
+    await usage('Codex', 80, null);
+    await usage('Claude', 0, new Date(Date.now() + 3600_000).toISOString());
+    expect((await design()).statusCode).toBe(204);
+    await usage('Claude', 80, null);
+    const claimed = await design();
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    expect(claimed.json<{ job: { id: string } }>().job.id).toBe(second);
+    await done(claimed.json<{ job: { id: string; fence: number } }>().job);
+    // 뒤 시험이 깨끗한 사용량에서 시작하게 둔다.
+    await usage('Codex', 80, null);
+  });
   test('Claude 0%(갱신 시각 앎): 분석 배정을 막고 진행 표시는 「사용량」 대기, 갱신 시각 + 5초 전까지 계속 막는다', async () => {
     await heartbeat(5);
     await paidCalls(3, 30);
@@ -207,5 +243,6 @@ describe('구독 사용량 소진 대기(2026-12-01 owner)', () => {
     expect((await runner(`/api/runner/jobs/${other}/finish`, { fence: 1, status: 'failed', error: { code: 'PLANNING_AGENT_FAILED', message: '형식' } })).statusCode).toBe(204);
     expect((await ownerPool.query("select 1 from runner_jobs where dedup_key like $1", [`usage:${other}%`])).rowCount).toBe(0);
   });
+
 });
 
