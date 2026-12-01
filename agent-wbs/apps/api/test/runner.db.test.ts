@@ -1487,6 +1487,79 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await usage(attemptId, { fence: job.fence, confirm: 'partial', items: [{ id: 'Explore', version: null, hash: null }] })).statusCode).toBe(204);
     expect((await attemptsOf(t.key))[0]?.subagents).toEqual({ designated: [], used: { confirm: 'partial', items: [{ id: 'Explore', version: null, count: 1 }] }, observed: null });
   });
+  /* ---- M8-04 끝 관측(2026-11-30 운영 버그): 보고 주기보다 짧은 시도에도 시도마다 관측 1건 ---- */
+  const final = (attemptId: string, body: object, auth = bearer) =>
+    app.inject({ method: 'POST', url: `/api/runner/attempts/${attemptId}/observation`, headers: { ...headers(), authorization: `Bearer ${auth}` }, payload: body });
+  const observationRows = async (attemptId: string) => (await owner.query('select observed,reserved,state,process_state,grade,cli from attempt_observations where attempt=$1 order by record_no', [attemptId])).rows;
+
+  test('M8-04 끝 관측: 주기 보고 없이 끝난 시도도 끝 관측을 받아 1행을 남기고, 시도 응답에 나온다', async () => {
+    const { t, job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    const a = (await owner.query('select model_id,effort from task_attempts where id=$1', [attemptId])).rows[0] as { model_id: string; effort: string };
+    // 실행 실패로 시도가 먼저 닫혀도(주기 보고 0회) 끝 관측은 받는다. 그 job의 마지막 fence면 된다.
+    expect((await post(`attempts/${attemptId}/status`, { fence: job.fence, status: 'failed', model: a.model_id, effort: a.effort, at: now() })).statusCode).toBe(204);
+    await owner.query("update runner_jobs set state='failed',lease_until=now()-interval '1 hour' where id=$1", [job.id]);
+    const slotsBefore = (await hold(job.id))?.slots;
+    expect(await observationRows(attemptId)).toEqual([]);
+    const r = await final(attemptId, { fence: job.fence, observed: 0, state: 'ok', at: now() });
+    expect(r.statusCode, r.body).toBe(204);
+    expect(await observationRows(attemptId)).toEqual([{ observed: 0, reserved: 0, state: 'ok', process_state: { ended: true }, grade: 'unver', cli: 'Codex' }]);
+    expect((await attemptsOf(t.key))[0]?.subagents).toMatchObject({ observed: { count: 0, state: 'ok' } });
+    // 실행 보유는 바꾸지 않는다(슬롯 반환은 프로세스 그룹 종료 증거로만).
+    expect((await hold(job.id))?.slots).toBe(slotsBefore);
+  });
+
+  test('M8-04 끝 관측: 시도마다 1건이다(같은 값 재전송은 그대로, 다른 값은 409), 낡은 fence·다른 Runner·없는 시도는 거부', async () => {
+    const { job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    const other = await issueRunnerToken(pool, 'runner-final-other', 'fake');
+    expect((await final(attemptId, { fence: job.fence + 1, observed: 0, state: 'ok', at: now() })).json()).toMatchObject({ error: { code: 'LEASE_LOST' } });
+    expect((await final(attemptId, { fence: job.fence, observed: 0, state: 'ok', at: now() }, other)).json()).toMatchObject({ error: { code: 'LEASE_LOST' } });
+    expect((await final(randomUUID(), { fence: job.fence, observed: 0, state: 'ok', at: now() })).statusCode).toBe(404);
+    expect((await final(attemptId, { fence: job.fence, observed: -1, state: 'ok', at: now() })).statusCode).toBe(400);
+    expect((await final(attemptId, { fence: job.fence, observed: 0, state: 'gone', at: now() })).statusCode).toBe(400);
+    expect(await observationRows(attemptId)).toEqual([]);
+    expect((await final(attemptId, { fence: job.fence, observed: 1, state: 'ok', at: now() })).statusCode).toBe(204);
+    expect((await final(attemptId, { fence: job.fence, observed: 1, state: 'ok', at: now() })).statusCode).toBe(204);
+    expect((await final(attemptId, { fence: job.fence, observed: 2, state: 'ok', at: now() })).json()).toMatchObject({ error: { code: 'INVALID_TRANSITION' } });
+    expect((await final(attemptId, { fence: job.fence, observed: 1, state: 'unconfirmed', at: now() })).json()).toMatchObject({ error: { code: 'INVALID_TRANSITION' } });
+    expect((await observationRows(attemptId)).map(r => r.observed)).toEqual([1]);
+  });
+
+  // Codex 리뷰 1(PR #49): Runner ID·fence만 보면 PC가 바뀐 뒤 새 호스트가 옛 호스트 시도의 끝 관측을 확정할 수 있었다.
+  test('M8-04 끝 관측: PC가 바뀌면 옛 호스트 시도의 끝 관측은 409이고 저장하지 않는다', async () => {
+    const { job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    const changed = await post('host', { hostId: 'host-b', bootId: 'boot-b', cpu: 'fake', cores: 12, memGB: 16, swapGB: 0, diskFreeGB: 100, os: 'fake' });
+    expect(changed.json()).toMatchObject({ hostChanged: true });
+    expect((await owner.query('select status from task_attempts where id=$1', [attemptId])).rows).toEqual([{ status: 'interrupted' }]);
+    expect((await final(attemptId, { fence: job.fence, observed: 123, state: 'ok', at: now() })).json()).toMatchObject({ error: { code: 'INVALID_TRANSITION' } });
+    expect(await observationRows(attemptId)).toEqual([]);
+  });
+
+  test('M8-04 끝 관측: 같은 PC가 재시작한 뒤 도착한 옛 시도의 끝 관측은 받는다(대기함이 재시작을 넘어 보냄)', async () => {
+    const { job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    expect((await post('host', { hostId: 'host-a', bootId: 'boot-restarted', cpu: 'fake', cores: 20, memGB: 32, swapGB: 0, diskFreeGB: 100, os: 'fake' })).json()).toMatchObject({ hostChanged: false });
+    expect((await owner.query('select status from task_attempts where id=$1', [attemptId])).rows).toEqual([{ status: 'interrupted' }]);
+    const r = await final(attemptId, { fence: job.fence, observed: 0, state: 'unconfirmed', at: now() });
+    expect(r.statusCode, r.body).toBe(204);
+    expect((await observationRows(attemptId)).map(o => [o.observed, o.state])).toEqual([[0, 'unconfirmed']]);
+  });
+
+  test('M8-04 끝 관측: 앞 관측이 끊김이면 끝 관측도 끊김이고, 끝 관측 뒤 늦게 온 주기 보고는 저장하지 않는다', async () => {
+    const { t, job } = await claimed();
+    const attemptId = (await start(job)).json<{ attemptId: string }>().attemptId;
+    const report = { at: now(), limit: 4, running: { Claude: 0, Codex: 1 }, subagents: 0, heavyJobs: 0, resources: { cpuPct: 10, memFreeGB: 20, swapGB: 0 }, sessions: [{ attemptId, observed: 0, reserved: 1, state: 'unconfirmed' }] };
+    expect((await post('concurrency', report)).statusCode).toBe(200);
+    expect((await final(attemptId, { fence: job.fence, observed: 0, state: 'ok', at: now() })).statusCode).toBe(204);
+    // 시도는 아직 running이다. 끝 관측보다 먼저 만든 주기 보고가 늦게 와도 「마지막 관측」을 덮지 않는다(200, 행 없음).
+    const late = await post('concurrency', { ...report, at: now(), sessions: [{ attemptId, observed: 3, reserved: 3, state: 'ok' }] });
+    expect(late.statusCode, late.body).toBe(200);
+    expect((await observationRows(attemptId)).map(r => [r.observed, r.state, r.process_state])).toEqual([[0, 'unconfirmed', {}], [0, 'unconfirmed', { ended: true }]]);
+    expect((await attemptsOf(t.key))[0]?.subagents).toMatchObject({ observed: { count: 0, state: 'unconfirmed' } });
+  });
+
   /* ---- 리뷰 Codex(review-codex.md) 재현: 확인 수준·화면 갱신·입력 경계 ---- */
   test('리뷰 Codex 1: 일부 관측 사용은 하위 Agent 재작업률 통계에 넣지 않고, 확인된 사용만 센다', async () => {
     const { t, job, defs, attemptId } = await designatedStart([{ key: 'tag-stat', version: 1 }]);

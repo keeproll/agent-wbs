@@ -548,6 +548,23 @@ Runner만 부르는 API다. Runner 토큰과 epoch 헤더가 필요하다(§1).
   - multipart 1파일, sha256·크기 검증. 결과 보고 전 업로드하고 id로 참조
 - POST `/runner/attempts/:id/subagent-usage`★
   - 세션 종료 후 사후 확정(`confirmed/partial`)
+- POST `/runner/attempts/:id/observation`★ — 끝 관측(`reportAttemptObservation`, 2026-12-01 추가)
+  - 본문 `{fence, observed, state:"ok"|"unconfirmed", at}`, 204. CLI 출력이 끝난 뒤 Runner가 시도마다 한 번 보낸다(완료·실패·중단 모두).
+  - 왜: concurrency의 세션 관측은 실행 중(`running`) 시도만 저장한다. 그래서 Runner 보고 주기(60초)보다 짧은 시도에는 관측이 0행이었다(2026-11-30 운영 TASK-0001 시도 3개, M8-04 9-2칸 멈춤).
+    - 근거: G L870 「실제 사용된 하위 Agent(6.7 — 사후 확정 …)를 시도마다 기록」, G §6.7-7 「세션 종료 후 … 확정」.
+  - `observed`는 시도 동안 동시에 관측한 하위 Agent 수의 최댓값(peak)이다. `state`는 끊김 여부다. 앞 관측이 `unconfirmed`면 서버가 `unconfirmed`로 둔다(§6.7-3).
+  - 서버는 `attempt_observations`에 `process_state={"ended":true}`인 행 1개를 넣는다. 등급·`reserved`는 concurrency 세션 관측과 같은 규칙으로 계산한다. 실행 보유(`execution_holds`)는 바꾸지 않는다(슬롯 반환은 프로세스 그룹 종료 증거로만, §6.7-4).
+  - 시도마다 1건이다. 같은 값의 재전송은 그대로 204, 다른 값은 409 `INVALID_TRANSITION`이다.
+  - 끝 관측이 있는 시도는 concurrency 세션 목록에 다시 와도 저장하지 않고 건너뛴다. 왜: 끝 관측보다 먼저 만든 주기 보고가 늦게 도착해 「마지막 관측」(record_no 최댓값)을 덮지 않게 하려는 것이다.
+  - 시작 직후 관측은 보내지 않는다. 왜: 아직 본 것이 없고, 최초 보유는 관측 전 예약값 `1 + 예산`으로 센다(G §6.7 「등급 등록과 적용」).
+  - 서버가 직접 닫은 시도(재부팅·PC 변경 보고, 임대 만료)는 Runner가 출력 끝을 보지 못했으므로 끝 관측이 없을 수 있다.
+  - 이미 끝난 시도의 관측은 소급해서 만들지 않는다. 이 판 이후의 시도부터 남는다.
+  - **배포 순서: 서버를 먼저 올리고, 새 계약이 적용된 뒤 Runner를 시작한다.** 되돌릴 때는 Runner를 먼저 멈추거나 되돌린 뒤 서버를 되돌린다.
+    - 왜: 옛 서버에는 이 경로가 없어 404로 거절한다. outbox는 4xx를 영구 거절로 옮기므로(준비 점검 `reports` 경고), 서버를 나중에 올려도 그 끝 관측은 다시 가지 않는다.
+    - **거절은 그 한 건으로 끝나지 않는다.** outbox는 거절된 보고의 묶음(`attempt:<시도 id>`)을 막는다. 그래서 같은 시도의 뒤 보고(하위 Agent 사용 보고, 결과 보고 등)도 대기함에서 보내지 않는다. 서버를 나중에 올리고 다시 보내도 이 막힘은 풀리지 않는다(Codex 리뷰 3, `agent-runner/src/state/rejections.ts` `blocked`).
+    - 그래서 「유료 CLI 실행을 시작할 수 있다」와 「그 시도의 뒤 보고까지 마무리된다」는 다르다. 순서를 어기면 그 사이에 끝난 시도들은 결과가 서버에 닿지 않는다.
+  - 서버는 시도 보유(`execution_holds`)의 호스트가 지금 Runner의 호스트(마지막 host 보고)와 같을 때만 끝 관측을 받는다. 다르면 409 `INVALID_TRANSITION`이고 저장하지 않는다. 같은 PC의 재시작(boot만 다름)은 받는다.
+    - 왜: Runner ID와 fence는 PC가 바뀌어도 같을 수 있다. 새 PC가 옛 PC 시도의 끝 관측을 확정하면 안 된다. 주기 보고(concurrency)의 소유 검증과 같은 기준이다(Codex 리뷰 1).
 - POST `/runner/input-changes`, `/runner/repo-checks/:id/result`, `/runner/bootstrap/:jobId/progress`
   - §8.4
 - **입력 변경 보고 `POST /runner/input-changes`의 모양** (M2-03 새 계약, 입력 원장)
@@ -821,7 +838,7 @@ Runner 앱의 수신 담당·기본값·유료 호출 한도는 [Runner README](
    - CI run 갱신은 시작 때 저장한 run→job과 fence를 대조한다.
    - **job 없이 시작한 야간 점검만** jobId 없이 시작하고 갱신 fence는 null(다른 run의 null은 거부).
    - job 밖 telemetry(heartbeat·sessions·host·readiness·models·usage·concurrency·input-changes·github/status)와 메시지 ack·응답은 fence가 없다.
-   - `subagent-usage`는 세션 종료 뒤 사후 확정(§6.7-7)이므로 job이 끝났어도 **그 job의 마지막 fence**면 받는다.
+   - `subagent-usage`와 끝 관측(`observation`)은 세션 종료 뒤 사후 보고(§6.7-7)이므로 job이 끝났어도 **그 job의 마지막 fence**면 받는다.
    - 예외: `release`는 **원래 job·host·boot·process group이 일치**할 때 낡은 fence도 받되 보유 해제 외 상태는 바꾸지 않는다.
      - 왜: 옛 Runner라도 「내 프로세스가 다 끝났다」는 정리 보고는 받아야 자원이 풀린다.
 5. 야간 점검과 입력 변경 확인은 Runner가 `policy` 시각으로 시작한다. 중복은 멱등 키 `night:<date>`로 막는다.

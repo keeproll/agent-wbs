@@ -422,6 +422,20 @@ export class Execution {
     const reservation: SessionState = { attemptId: `job:${job.id}`, agent: job.payload.agent, reserved: slots, observed: 0, state: 'ok' };
     let grade: ApiResponse<'getRunGrade'>['body'] | undefined;
     let paidCall: number | undefined, paidFinished = false;
+    // 끝 관측(M8-04, 2026-11-30 운영 버그): 주기 보고(60초)보다 짧은 시도도 관측이 남게, 출력이 끝난 뒤 시도마다 한 번 보낸다.
+    // 시작 직후에는 보내지 않는다. 그때는 본 것이 없고, 보유는 예약값(1 + 예산)으로 이미 센다(G §6.7 「최초 claim은 관측 전」).
+    const observer = new SubagentObserver();
+    let launched = false, streamEnded = false, finalReported = false;
+    const reportFinal = async () => {
+      if (!attemptId || finalReported) return;
+      // CLI를 띄웠는데 출력 끝을 못 봤으면(오류로 빠져나옴) 끊긴 것으로 친다. 띄우기 전이면 본 하위 Agent가 있을 수 없다(0·ok).
+      if (launched && !streamEnded) { streamEnded = true; observer.finish(); }
+      const seen = observer.snapshot();
+      // observed는 시도 동안의 최댓값(peak)이다. 끝 순간의 수만 보내면 짧게 떴다 끝난 하위 Agent가 묻힌다.
+      await d.outbox.enqueue('reportAttemptObservation', { epoch, params: { attemptId }, body: { fence: job.fence, observed: seen.peak, state: seen.state, at: new Date().toISOString() } });
+      // 대기함에 적은 뒤에만 「보냄」으로 표시한다. 저장이 실패하면 오류 처리에서 한 번 더 적는다(Codex 리뷰 2).
+      finalReported = true;
+    };
     try {
       this.#assertStart(job.payload.agent, slots);
       this.#reservations.add(reservation);
@@ -450,7 +464,7 @@ export class Execution {
       this.#running.set(attemptId, controller);
       await this.#report('reportAttemptStatus', { epoch, params: { attemptId }, body: { fence: job.fence, status: 'running', model: grade.model, effort: grade.effort, at: new Date().toISOString(), ...(grade.adjust && { adjust: grade.adjust }) } }, signal);
       await options.started?.(attemptId);
-      const observer = new SubagentObserver(), usage = new SubagentUsage(), decoder = new JsonlDecoder(), parse = createParser(job.payload.agent);
+      const usage = new SubagentUsage(), decoder = new JsonlDecoder(), parse = createParser(job.payload.agent);
       let reserved = 1 + budget, ok = false, text = '', sessionId: string | undefined;
       let resultEvent: Extract<CliEvent, { type: 'result' }> | undefined;
       const tokens = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -474,7 +488,6 @@ export class Execution {
         reserved = sessionSlots(observer, { budget, verified, previousHeld: reserved - 1 });
         Object.assign(active, { observed: snapshot.observed, reserved, state: snapshot.state, children: 1 + snapshot.observed });
       };
-      let streamEnded = false;
       const endStream = () => {
         if (streamEnded) return;
         streamEnded = true;
@@ -485,6 +498,7 @@ export class Execution {
       let result, delivered = false;
       try {
         result = await runProcess({ launches: this.launches, job: jobRef, launch, signal, register: async record => {
+          launched = true;
           await this.#report('reportJobProcess', { epoch, params: { id: job.id }, body: { fence: job.fence, processGroup: record.pgid ?? 0, cgroup: record.cgroup } }, signal);
           this.#assertStart(job.payload.agent, active.reserved, active);
           signal.throwIfAborted();
@@ -507,6 +521,8 @@ export class Execution {
       await this.launches.complete(preparation.launchId, { kind: 'no_process', bootId: d.identity.bootId });
       d.sessions.splice(d.sessions.indexOf(session), 1);
       session = undefined;
+      // 세션을 주기 보고 목록에서 뺀 뒤에 보낸다. 서버도 끝 관측 뒤의 주기 보고는 건너뛴다(순서 보장).
+      await reportFinal();
       if (definitions.enabled) {
         try { await installSubagents(work.cwd, job.payload.agent, { enabled: false, items: [] }, grade, this.agentFiles); }
         catch (error) { throw new Error('실행을 마친 하위 Agent 정의의 소유 hash를 확인할 수 없습니다.', { cause: error }); }
@@ -532,6 +548,8 @@ export class Execution {
           await this.#completeJob(jobRef);
         }
       } else if (attemptId) {
+        // 원래 오류를 가리지 않는다. outbox 기록 실패는 Runner 상태 파일 문제라 다른 보고에서도 드러난다.
+        await reportFinal().catch(() => undefined);
         const cause = interruptCause(error);
         await this.#report('interruptAttempt', { epoch, params: { attemptId }, body: { fence: job.fence, reason: 'error', ...(cause && { cause }), at: new Date().toISOString() } });
         const holds = (await this.#call('getExecutionHolds', { epoch })).body.holds;

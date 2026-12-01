@@ -157,7 +157,8 @@ test('시나리오 6 전체: 실제 ①→Codex QA FAIL→등급 상향 재작�
   expect(await doneEvents()).toEqual([]);
   const rework = await h.develop();
   expect(rework.a.job.payload.kind).toBe('rework');
-  expect(rework.a.grade).toMatchObject({ model:'claude-sonnet-5-5',effort:'xhigh' });
+  // 재작업 상향(G§7.3)은 운영 Effort 상한 high(AWBS_AGENT_MAX_EFFORT 기본값, policy/effort-cap.ts)에 막혀 high다. 상한 없는 상향은 runner.db.test.ts가 상한을 명시해 시험한다.
+  expect(rework.a.grade).toMatchObject({ model:'claude-sonnet-5-5',effort:'high' });
   expect(rework.head).not.toBe(dev.head);
   await h.verify(rework.head,'PASS');
   expect((await task()).lifecycleStatus).toBe('gate');

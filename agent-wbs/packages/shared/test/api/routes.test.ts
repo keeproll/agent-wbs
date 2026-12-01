@@ -152,6 +152,7 @@ PATCH /api/projects/:p/ci/settings
 POST /api/runner/messages/:id/response
 POST /api/runner/attempts/:id/evidence
 POST /api/runner/attempts/:id/subagent-usage
+POST /api/runner/attempts/:id/observation
 POST /api/runner/ci/queue
 POST /api/runner/github/status
 POST /api/runner/github/key

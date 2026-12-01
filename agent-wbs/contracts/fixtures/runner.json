@@ -394,6 +394,19 @@
   "status": 204
  },
  {
+  "id": "reportAttemptObservation",
+  "params": {
+   "attemptId": "ATT-0005-1"
+  },
+  "body": {
+   "fence": 3,
+   "observed": 0,
+   "state": "ok",
+   "at": "2026-11-30T01:02:03.123456Z"
+  },
+  "status": 204
+ },
+ {
   "id": "reportInputChanges",
   "body": {
    "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

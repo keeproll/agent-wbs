@@ -664,10 +664,50 @@ test('시나리오 6: 실제 세션 결합으로 개발→QA FAIL→상향 재�
   expect((await h.lead('GET', '/api/tasks/TASK-0001')).body).toMatchObject({ lifecycleStatus: 'gate' });
   expect(checks).toEqual(['dev', 'rework']);
   expect(await h.rows('select kind,status,effort from task_attempts order by attempt_no')).toMatchObject([
+    // 재작업 상향(G§7.3)은 운영 Effort 상한 high(AWBS_AGENT_MAX_EFFORT 기본값, policy/effort-cap.ts)에 막혀 high다. 상한 없는 상향은 runner.db.test.ts가 상한을 명시해 시험한다.
     { kind: 'dev', status: 'completed', effort: 'high' }, { kind: 'qa', status: 'completed' },
-    { kind: 'rework', status: 'completed', effort: 'xhigh' }, { kind: 'reverify', status: 'completed' },
+    { kind: 'rework', status: 'completed', effort: 'high' }, { kind: 'reverify', status: 'completed' },
   ]);
   expect(await flow.runNext(20)).toBeNull();
   expect(await h.rows("select count(*)::int n from ci_runs where stage=2")).toEqual([{ n: 0 }]);
   expect(await h.rows("select count(*)::int n from execution_holds where closed_at is null")).toEqual([{ n: 0 }]);
 }, 60_000);
+
+/*
+ * M8-04 운영 재현(2026-11-30): TASK-0001 시도 3개(dev 중단 · dev 완료 · qa 완료)가 각 11~16초로 끝나
+ * Runner의 동시 실행 주기 보고(60초)를 한 번도 받지 못해 attempt_observations가 0행이었다.
+ * 이 흐름은 주기 보고를 보내지 않는다. 그래도 끝난 시도마다 「끝 관측」 1행이 남아야 한다(G L870 · §6.7-7).
+ */
+const observations = () => h.rows(`select a.kind,a.status,o.observed,o.state,o.process_state
+  from task_attempts a left join attempt_observations o on o.attempt=a.id order by a.attempt_no,o.record_no`);
+
+test('M8-04 관측 재현: 보고 주기보다 짧은 시도(중단 → 완료 → QA 완료)도 시도마다 끝 관측 1행을 남긴다', async () => {
+  const fake = installFakeCli(join(home, 'fake'), 'claude', cli('PASS', true));
+  expect((await h.run('TASK-0001')).status).toBe(202);
+  await flow.poll(20);
+  await expect.poll(() => fake.calls().length, { timeout: 10_000 }).toBe(1);
+  const task = (await h.lead('GET', '/api/tasks/TASK-0001')).body;
+  const first = (await h.lead('GET', '/api/tasks/TASK-0001/attempts')).body.items[0] as { id: string; updatedAt: string };
+  expect((await h.lead('POST', `/api/attempts/${first.id}/stop`, { updatedAt: task.updatedAt, attemptUpdatedAt: first.updatedAt })).status).toBe(202);
+  expect((await flow.runNext(20))?.kind).toBe('stop_attempt');
+  installFakeCli(join(home, 'fake'), 'claude', cli());
+  expect((await h.resume(first.id)).status).toBe(202);
+  await flow.runNext(20);
+  await flow.runNext(20);
+  await runner.outbox.flush();
+  expect(await observations()).toEqual([
+    // 이 가짜 CLI는 결과 줄을 낸 뒤 멈춘다. 결과를 봤으므로 중단돼도 끊김이 아니다(결과 없는 단절은 Runner 단위 시험이 unconfirmed로 본다).
+    { kind: 'dev', status: 'interrupted', observed: 0, state: 'ok', process_state: { ended: true } },
+    { kind: 'dev', status: 'completed', observed: 0, state: 'ok', process_state: { ended: true } },
+    { kind: 'qa', status: 'completed', observed: 0, state: 'ok', process_state: { ended: true } },
+  ]);
+  expect(await h.rows('select count(*)::int n from runner_concurrency_log')).toEqual([{ n: 0 }]);
+}, 30_000);
+
+test('M8-04 관측 재현: 실행 실패로 끝난 짧은 시도도 끝 관측을 남긴다', async () => {
+  installFakeCli(join(home, 'fake'), 'claude', { ...cli(), exitCode: 1 });
+  expect((await h.run('TASK-0001')).status).toBe(202);
+  await flow.runNext(20);
+  await runner.outbox.flush();
+  expect(await observations()).toEqual([{ kind: 'dev', status: 'failed', observed: 0, state: 'ok', process_state: { ended: true } }]);
+});

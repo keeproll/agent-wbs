@@ -890,3 +890,95 @@ test.each(['five_hour 먼저', 'seven_day 먼저'])('Codex 재리뷰: 두 창이
     { agent: 'Claude', remainPct: 0, resetAt: new Date(1796558400 * 1000).toISOString() },
   ]);
 });
+
+/*
+ * M8-04 끝 관측(2026-11-30 운영 버그): 주기 보고(60초)보다 짧은 시도도 관측이 남게, 출력이 끝나면 시도마다 한 번 보낸다.
+ * observed는 시도 중 최댓값(peak), state는 끊김 여부다. 세션을 주기 보고 목록에서 뺀 뒤 outbox로 보낸다.
+ */
+const finals = (t: Awaited<ReturnType<typeof setup>>) => t.requests.filter(r => r.path.endsWith('/observation'));
+
+test('끝 관측: 짧은 정상 시도도 슬롯 반환 뒤 끝 관측을 정확히 한 번 보낸다(0·ok)', async () => {
+  const t = await setup();
+  let listed: number | undefined;
+  const enqueue = t.outbox.enqueue.bind(t.outbox);
+  vi.spyOn(t.outbox, 'enqueue').mockImplementation(async (operation, request) => {
+    if (operation === 'reportAttemptObservation') listed = t.sessions.length;
+    return enqueue(operation, request as never);
+  });
+  const result = await t.exec.run(job);
+  expect(result.ok).toBe(true);
+  await t.outbox.flush();
+  expect(finals(t)).toHaveLength(1);
+  expect(finals(t)[0]).toMatchObject({ path: '/api/runner/attempts/attempt-1/observation', body: { fence: 9, observed: 0, state: 'ok', at: expect.any(String) } });
+  expect(finals(t)[0]?.key).toEqual(expect.any(String));
+  // 보낼 때 이미 주기 보고 목록에서 빠져 있다(늦은 주기 보고가 끝 관측 뒤에 같은 시도를 싣지 않게).
+  expect(listed).toBe(0);
+  expect(t.requests.findIndex(r => r.path.endsWith('/slots/release'))).toBeLessThan(t.requests.findIndex(r => r.path.endsWith('/observation')));
+});
+
+test('끝 관측: 결과 없이 출력이 끊기면 unconfirmed로 보낸다', async () => {
+  const t = await setup({ lines: [{ type: 'thread.started', thread_id: 'thread-1' }] });
+  await t.exec.run(job);
+  await t.outbox.flush();
+  expect(finals(t).map(r => r.body)).toEqual([{ fence: 9, observed: 0, state: 'unconfirmed', at: expect.any(String) }]);
+});
+
+test('끝 관측: observed는 끝 순간의 수가 아니라 시도 중 최댓값(peak)이다', async () => {
+  const t = await setup({ cliAgent: 'Claude', lines: [
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool-A', input: {} }] } },
+    { type: 'system', subtype: 'task_started', task_id: 'task-A', task_type: 'local_agent', tool_use_id: 'tool-A', run_id: '001', is_backgrounded: true },
+    { type: 'system', subtype: 'task_notification', task_id: 'task-A', tool_use_id: 'tool-A', run_id: '001', status: 'completed' },
+    { type: 'result', subtype: 'success', is_error: false },
+  ] });
+  const result = await t.exec.run({ ...job, payload: { ...job.payload, agent: 'Claude' } });
+  await t.outbox.flush();
+  expect(result.observation).toMatchObject({ observed: 0, peak: 1 });
+  expect(finals(t).map(r => r.body)).toEqual([{ fence: 9, observed: 1, state: result.observation.state, at: expect.any(String) }]);
+});
+
+test('끝 관측: 중단(stop)·결과 처리 실패에서도 한 번만 보낸다', async () => {
+  const t = await setup({ hang: true });
+  const running = t.exec.run(job);
+  for (let i = 0; i < 100 && !t.fake.calls().length; i++) await sleep(10);
+  expect(t.exec.stop('attempt-1')).toBe(true);
+  await running;
+  await t.outbox.flush();
+  expect(finals(t)).toHaveLength(1);
+  expect(finals(t)[0]?.path).toBe('/api/runner/attempts/attempt-1/observation');
+  const u = await setup();
+  const failure = new Error('결과 처리 실패');
+  await expect(u.exec.run(job, { complete: async () => { throw failure; } })).rejects.toBe(failure);
+  await u.outbox.flush();
+  expect(finals(u)).toHaveLength(1);
+  expect(u.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+});
+
+test('끝 관측: CLI를 띄운 뒤 오류로 빠져나와도 끊김(unconfirmed)으로 보낸다', async () => {
+  const t = await setup({ hang: true });
+  const api = t.options.api;
+  t.options.api = (async (operation: string, request: never) => {
+    if (operation === 'reportJobProcess') { await api(operation as never, request); throw new Error('process 보고 뒤 오류'); }
+    return api(operation as never, request);
+  }) as typeof api;
+  const exec = new Execution(t.options);
+  await exec.recover();
+  await expect(exec.run(job)).rejects.toThrow('process 보고 뒤 오류');
+  await t.outbox.flush();
+  expect(finals(t).map(r => r.body)).toEqual([{ fence: 9, observed: 0, state: 'unconfirmed', at: expect.any(String) }]);
+});
+
+// Codex 리뷰 2(PR #49): 성공 표시를 대기함 저장보다 먼저 하면, 첫 저장 실패 뒤 오류 처리의 재시도가 바로 끝나 끝 관측이 0건이 된다.
+test('끝 관측: 대기함 첫 저장이 실패해도 오류 처리에서 다시 저장해 한 번 보낸다', async () => {
+  const t = await setup();
+  const enqueue = t.outbox.enqueue.bind(t.outbox);
+  let failed = 0;
+  vi.spyOn(t.outbox, 'enqueue').mockImplementation(async (operation, request) => {
+    if (operation === 'reportAttemptObservation' && failed++ === 0) throw new Error('상태 파일 쓰기 실패(일시)');
+    return enqueue(operation, request as never);
+  });
+  await expect(t.exec.run(job)).rejects.toThrow('상태 파일 쓰기 실패');
+  await t.outbox.flush();
+  expect(failed).toBe(2);
+  expect(finals(t)).toHaveLength(1);
+  expect(t.requests.some(r => r.path.endsWith('/interrupt'))).toBe(true);
+});
