@@ -435,6 +435,7 @@ CP(변경 제안)로 새 Task를 추가할 때 넣을 수 있는 선택 필드�
   - 근거: §6.7-7
 - `attempt_observations`
   - cli, version, grade, observed, reserved, state(`ok/unconfirmed`), pgid/cgroup 상태, at
+  - 끝 관측(Runner `POST /runner/attempts/:id/observation`)은 `process_state={"ended":true}`로 구분한다. 시도마다 최대 1행이다. 이 행의 `observed`는 시도 중 최댓값(peak)이다. 그 밖의 행(실행 중 주기 관측)은 `process_state={}`다.
   - grade(관측 등급)의 저장 값은 `ok/partial/unver`, API 값은 `verified/partial/unverified`이며 경계에서 바꾼다(`OBSERVATION_GRADE`).
   - 근거: §6.7
 - `verifications`
