@@ -5,6 +5,7 @@ import type { RunnerApp, RunnerAppDeps } from '../app.ts';
 import { ciLaunch } from '../ci/launch.ts';
 import { runDeployCheck } from '../ci/deploy/run.ts';
 import { parsePipeline, pipelineState } from '../ci/pipeline.ts';
+import { observeMainPipeline } from '../ci/observe.ts';
 import { buildDesignSnapshot } from '../design/snapshot.ts';
 import { DESIGN_LIMITS, compareShapes, validShape } from '../design/shape.ts';
 import { GitSafetyError, type GitRepository } from '../git/repository.ts';
@@ -84,6 +85,10 @@ export async function executeQueued(app: RunnerApp, d: RunnerAppDeps, job: Claim
           checkoutInput: async (name, commit) => ({ path: await repo.inputPath(name) ?? await repo.checkoutInput(name, commit), note: '고정 커밋 prototype/ 읽기 전용 사본' }),
           prepareWork: async () => {
             const prepared = await repo.prepareProject(); await systemPush(prepared.commit, prepared.parent);
+            // 화면의 「파이프라인 정의」가 첫 커밋의 정의(기본 틀이면 명령 미정)를 바로 보이게 main 정의를 보고한다.
+            // 표시용이라 실패해도 작업 준비를 실패로 만들지 않는다(원격 쓰기가 끝난 단계라 다시 할 수 없음). 다음 ①·②가 다시 보고한다.
+            try { await observeMainPipeline(app.inputs, repo, await repo.mainPipeline()); }
+            catch (error) { d.warn?.(`작업 준비 뒤 검사 정의 보고 실패(다음 검사 때 다시 보고): ${error instanceof Error ? error.message : String(error)}`); }
             return { note: prepared.pipeline === 'created'
               ? '작업 저장소와 src/·contracts/ 준비 확인 · 검사 정의 기본 틀(.agentwbs/pipeline.yaml, 명령 미정) 생성'
               : '작업 저장소와 src/·contracts/ 준비 확인 · 기존 검사 정의(.agentwbs/pipeline.yaml) 유지' };

@@ -20,6 +20,7 @@ import {
 } from './labels.ts';
 import { fmtH, md, slipState } from './schedule.ts';
 import { ApprovalBar } from './ApprovalBar.tsx';
+import { PipelineApprovalBar } from './PipelineApprovalBar.tsx';
 import { useTaskData, useTaskSave } from './useTaskData.ts';
 import { OverviewTab } from './tabs/OverviewTab.tsx';
 import { SpecTab } from './tabs/SpecTab.tsx';
@@ -208,6 +209,7 @@ export function TaskDetail({ taskKey, projectId, tab, onTab, nav, onOpenTask }: 
             </div>
           )}
           <ApprovalBar task={t} />
+          <PipelineApprovalBar taskKey={t.taskKey} />
           <div className="tabs" role="tablist" aria-label="Task 상세 탭">
             {tabsDef.map(([key, label, c, alert], i) => (
               <button

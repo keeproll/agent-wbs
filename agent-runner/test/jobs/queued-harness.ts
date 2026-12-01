@@ -53,6 +53,8 @@ export function queuedServer(jobs: ClaimedJob[], extra: (operation: OperationId)
     if (operation === 'reportHost') { hostId = String(body.hostId); bootId = String(body.bootId); result = { mode: 'auto', caps, recommended: caps, hostChanged: false }; }
     if (operation === 'reportConcurrency') result = { caps: { ...caps, memReserveGB: 0 } };
     if (operation === 'reportModels') result = { newModels: [] };
+    // 작업 준비 뒤 main 검사 정의 보고(입력 관측과 같은 API). 받은 head를 그대로 돌려준다.
+    if (operation === 'reportInputChanges') result = { head: String(body.head), recorded: false, historyRewritten: false };
     if (operation === 'registerGithubKey') { publicKey = String(body.publicKeyPem); result = { keyId: 'fake-key' }; }
     if (operation === 'getGithubCredential') result = { sealed: sealCredential(publicKey, 'fake-github') };
     if (operation === 'claimJob') {

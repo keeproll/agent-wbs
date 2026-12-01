@@ -16,14 +16,14 @@ export const REPO_LAYOUT: readonly (readonly [string, string, string])[] = [
   ['prototype/docs/', '입력 — 설계 의도 · 구현 가이드 · 디자인 정의 등 구현에 필요한 md (여러 개)', '필수 · Agent 수정 금지'],
   ['src/', '개발 소스 — Agent 작업 영역 · 빌드 기준', '없으면 첫 커밋에서 생성'],
   ['contracts/', '계약 — API · 이벤트 · DB 스키마 · 마이그레이션 · 캐시 키', '없으면 계약 설계 Task가 생성'],
-  ['.agentwbs/', 'Agent WBS 설정 — 빌드 파이프라인 정의', '없으면 첫 커밋에서 생성 · 변경 시 팀장 승인'],
+  ['.agentwbs/', 'Agent WBS 설정 — 빌드 파이프라인 정의', '없으면 첫 커밋에서 기본 틀 생성(명령은 「빌드·검사 정의」 Task가 채움) · 변경 시 팀장 승인'],
 ];
 
 /** 초기 분석 9단계(P L4488 BOOT_STEPS). 서버는 key만 보내고 이름·설명은 화면이 붙인다. */
 export const BOOT_STEPS: Record<string, readonly [string, string]> = {
   check: ['GitHub 접근 · 커밋 고정', 'main 최신 커밋을 입력 v1로 고정하고 필수 구조(prototype/ (uiux · docs)) 확인'],
   unzip: ['입력 자료 checkout', 'prototype/ (uiux · docs) 을 읽기 전용 폴더로 받음 — 안의 스크립트 · 설치 명령은 실행하지 않음'],
-  repo: ['작업 준비 · 기준 커밋 기록', 'Runner 로컬 clone · src/ · contracts/ · .agentwbs/ 없으면 첫 커밋으로 생성 · 초기화 기준 커밋 기록'],
+  repo: ['작업 준비 · 기준 커밋 기록', 'Runner 로컬 clone · src/ · contracts/ 없으면 첫 커밋으로 생성 · .agentwbs/pipeline.yaml 없으면 명령이 정해지지 않은 기본 틀 생성 · 초기화 기준 커밋 기록'],
   codex: ['Codex 독립 분석', '화면 · 기능 단위로 나눠 분석, Task 후보 · 선행 관계 · 작업량 추정'],
   claude: ['Claude 독립 분석', '설계 문서(md)의 의도 · 확정 사항을 반영해 독립 분석'],
   cross: ['교차 검토 · 이견 조정', '두 분석의 일치 · 이견 정리, 합의안 작성'],
