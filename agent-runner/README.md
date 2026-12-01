@@ -76,8 +76,14 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
   - 한 job 안에서 다음 Agent를 부를 때(예: Codex 다음 Claude) 그 Agent가 소진 대기 중이면 부르지 않는다(유료 호출 0).
 - **다시 시작하는 때**(서버 `apps/api/src/runner/usage.ts`와 같은 규칙)
   - 갱신 시각을 알면 그 시각 + 5초(시계 흔들림 여유) 뒤.
-  - 모르면 0% 보고 뒤 60분. 무료로 남은 사용량을 물을 방법이 없어 실제 일을 다시 시작해 보는 것이 확인이다. 아직 소진이면 CLI가 곧바로 한도 오류로 끝나 토큰은 거의 쓰지 않지만 유료 호출 장부에는 1회로 남는다. 5시간 창 기준 많아야 5번이다.
-- 한쪽 Agent만 소진이면 다른 Agent의 시도는 계속한다. Planning 계열(초기 분석 등)은 두 Agent를 함께 쓰므로 한쪽만 소진이어도 기다린다.
+  - 모르면 0% 보고 뒤 60분. Runner가 쓰는 `codex exec --json`에는 남은 사용량 조회가 없어(공식 App Server의 `account/rateLimits/read`는 있으나 운영 고정 CLI·전용 계정에서 검증 전이라 쓰지 않는다) 실제 일을 다시 시작해 보는 것이 확인이다. 아직 소진이면 CLI가 곧바로 한도 오류로 끝나 토큰은 거의 쓰지 않지만 유료 호출 장부에는 1회로 남는다. 5시간 창 기준 많아야 5번이다.
+- 소진 대기는 그 일이 실제로 부르는 Agent만 본다(Codex 리뷰 PR #50 P2).
+  - 시도: 담당 Agent만 본다. 다른 Agent의 시도는 계속한다.
+  - 설계 반영(design_apply): Claude만 부르므로 Claude만 본다. Codex가 소진이어도 진행한다.
+  - 초기 분석·입력 분석·Planning(CP 판단·세션·Task 재판단)·추정·분할: 두 Agent가 각자 판단하므로 한쪽만 소진이어도 기다린다.
+- 이어 할 때 끝난 답을 다시 사지 않는 방법(Codex 리뷰 PR #50 P1): Planning 계열의 모든 Agent 호출은 성공하는 즉시 진행 기록에 저장한다.
+  - 저장 키는 job 내용 + Agent + 질문 + 그 job에서 몇 번째 같은 질문인지다. 재개 때만 달라지는 job ID·`resumeStep`·`usageResumeOf`는 키에서 뺀다.
+  - 예: 추정에서 Codex 답 뒤 Claude가 소진이면, 이어 할 때 Codex는 다시 부르지 않고 Claude만 부른다.
 - 화면: 초기 분석 진행 표시의 노란 대기 배너, 설정 → Runner · 실행 환경의 「Agent별 사용량」, 실행 화면의 실행할 수 없는 이유가 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」를 보인다.
 - Planning·계약 반영·시도·형식 수정 요청이 같은 `PaidCalls`를 쓴다. 해당 작업의 슬롯 확보와 프로세스 등록을 마친 뒤, 실제 CLI 실행 허가 직전에 `AWBS_HOME/paid-calls.json`에 순번을 동기화한다. 그 전의 슬롯 대기·준비 실패·취소는 차감하지 않는다. 허가 직전 차감 뒤의 실패·중단은 소비하며, 재시작·프로젝트 초기화로 횟수가 돌아오지 않는다. 이 파일을 지우거나 새 홈으로 한도를 우회하지 않는다.
 - 이전 이름 `AWBS_AGENT_CALL_LIMIT`도 읽는다. 두 이름을 함께 쓸 때 값이 다르면 시작을 거부한다. M8 검증 동안 owner 결정은 `AWBS_CALL_LIMIT=30`, `AWBS_AGENT_MAX_EFFORT=high`였다. 실사용(2026-12-01)에서 owner는 `AWBS_CALL_LIMIT=unlimited`(한도 없음)를 골랐다. 이 개발 시험은 가짜 CLI만 쓴다.
