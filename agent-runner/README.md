@@ -82,7 +82,8 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
   - 설계 반영(design_apply): Claude만 부르므로 Claude만 본다. Codex가 소진이어도 진행한다.
   - 초기 분석·입력 분석·Planning(CP 판단·세션·Task 재판단)·추정·분할: 두 Agent가 각자 판단하므로 한쪽만 소진이어도 기다린다.
 - 이어 할 때 끝난 답을 다시 사지 않는 방법(Codex 리뷰 PR #50 P1): Planning 계열의 모든 Agent 호출은 성공하는 즉시 진행 기록에 저장한다.
-  - 저장 키는 job 내용 + Agent + 질문 + 그 job에서 몇 번째 같은 질문인지다. 재개 때만 달라지는 job ID·`resumeStep`·`usageResumeOf`는 키에서 뺀다.
+  - 저장 키는 job 내용 + Agent + 질문 이름 + **Agent에게 실제로 보내는 요청 본문**(대상 Task·질문 입력 포함)이다. 재개 때만 달라지는 job ID·`jobId`·`resumeStep`·`usageResumeOf`는 키에서 뺀다.
+  - 호출 순번은 키에 쓰지 않는다. 왜: 같은 job을 복구할 때 이미 보고한 앞 Task를 건너뛰면 순번이 밀려 앞 Task의 답을 다음 Task에 쓴다(Codex 재리뷰 P1-2).
   - 예: 추정에서 Codex 답 뒤 Claude가 소진이면, 이어 할 때 Codex는 다시 부르지 않고 Claude만 부른다.
 - 화면: 초기 분석 진행 표시의 노란 대기 배너, 설정 → Runner · 실행 환경의 「Agent별 사용량」, 실행 화면의 실행할 수 없는 이유가 「사용량 소진 — <Agent> 갱신 대기(예상 <시각>)」를 보인다.
 - Planning·계약 반영·시도·형식 수정 요청이 같은 `PaidCalls`를 쓴다. 해당 작업의 슬롯 확보와 프로세스 등록을 마친 뒤, 실제 CLI 실행 허가 직전에 `AWBS_HOME/paid-calls.json`에 순번을 동기화한다. 그 전의 슬롯 대기·준비 실패·취소는 차감하지 않는다. 허가 직전 차감 뒤의 실패·중단은 소비하며, 재시작·프로젝트 초기화로 횟수가 돌아오지 않는다. 이 파일을 지우거나 새 홈으로 한도를 우회하지 않는다.
