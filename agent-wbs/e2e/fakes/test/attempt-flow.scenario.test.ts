@@ -664,8 +664,9 @@ test('시나리오 6: 실제 세션 결합으로 개발→QA FAIL→상향 재�
   expect((await h.lead('GET', '/api/tasks/TASK-0001')).body).toMatchObject({ lifecycleStatus: 'gate' });
   expect(checks).toEqual(['dev', 'rework']);
   expect(await h.rows('select kind,status,effort from task_attempts order by attempt_no')).toMatchObject([
+    // 재작업 상향(G§7.3)은 운영 Effort 상한 high(AWBS_AGENT_MAX_EFFORT 기본값, policy/effort-cap.ts)에 막혀 high다. 상한 없는 상향은 runner.db.test.ts가 상한을 명시해 시험한다.
     { kind: 'dev', status: 'completed', effort: 'high' }, { kind: 'qa', status: 'completed' },
-    { kind: 'rework', status: 'completed', effort: 'xhigh' }, { kind: 'reverify', status: 'completed' },
+    { kind: 'rework', status: 'completed', effort: 'high' }, { kind: 'reverify', status: 'completed' },
   ]);
   expect(await flow.runNext(20)).toBeNull();
   expect(await h.rows("select count(*)::int n from ci_runs where stage=2")).toEqual([{ n: 0 }]);
