@@ -509,7 +509,7 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
               {rejudging ? (
                 <div className="bs-live" data-testid="draft-rejudging" style={{ marginTop: 6 }}><span className="bspin" aria-hidden="true" /><span>두 Agent가 다시 판단하고 있습니다 — 진행은 왼쪽 「의견 다른 항목 다시 판단」 단계에서 볼 수 있습니다.</span></div>
               ) : (
-                <div className="dec-f" style={{ marginTop: 6 }}><span>의견이 갈린 {split.length}건만 두 Agent에게 상대 근거와 함께 다시 묻습니다(AI 호출 2번, 초안 내용은 그대로).{split.some((item) => item.rejudged) && ' 다시 판단해도 갈린 항목은 「팀장 결정」으로 정할 수 있습니다.'}</span><span className="sp" />
+                <div className="dec-f" style={{ marginTop: 6 }}><span>의견이 갈린 {split.length}건만 두 Agent에게 상대 근거와 함께 다시 묻습니다(AI 호출 보통 2번, 답 형식이 틀리면 Agent마다 최대 1번 더. 초안 내용은 그대로).{split.some((item) => item.rejudged) && ' 다시 판단해도 갈린 항목은 「팀장 결정」으로 정할 수 있습니다.'}</span><span className="sp" />
                   <BusyButton small variant="default" busy={rejudge.busy} busyLabel="요청 중…" disabled={busy} onClick={() => { void rejudge.save(); }}>다시 판단</BusyButton></div>
               )}
             </div>

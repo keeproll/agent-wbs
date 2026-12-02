@@ -114,7 +114,7 @@ const project = [
     responses: jobCreated,
     errors: ['INVALID_TRANSITION'],
   }),
-  // 2026-12-02 owner 결정: 초안 내용은 그대로 두고 두 Agent 의견이 갈린 (Task, 규칙)만 다시 묻는다. 유료 호출은 Agent마다 1번.
+  // 2026-12-02 owner 결정: 초안 내용은 그대로 두고 두 Agent 의견이 갈린 (Task, 규칙)만 다시 묻는다. 유료 호출은 보통 2번(답 형식이 틀리면 Agent마다 최대 1번 더).
   operation({
     ...lead,
     version: 'revision',

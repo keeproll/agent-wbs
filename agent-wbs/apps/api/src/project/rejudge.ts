@@ -15,7 +15,7 @@ import { techSnapshot } from '../planning/job-snapshot.ts';
  *
  * 다시 판단(rejudge)
  * - 팀장이 누르면 같은 초기 분석 작업에 resumeStep=rejudge인 Runner job을 만든다. payload에 초안 내용과 다시 물을 항목·앞선 두 결론·근거를 싣는다.
- * - Runner는 두 Agent에게 한 번씩 묻고(유료 2호출) submitRejudge로 보고한다. 서버는 합의한 판단만 기록에 넣고,
+ * - Runner는 두 Agent에게 한 번씩 묻고(유료 호출 보통 2번, 답 형식이 틀리면 Agent마다 최대 1번 더) submitRejudge로 보고한다. 서버는 합의한 판단만 기록에 넣고,
  *   같은 초안 내용의 새 revision으로 저장한다(Task 내용 그대로라 subjectHash도 그대로다).
  * - 다시 갈린 항목에는 rejudgedAt을 붙인다. 이 표시가 있어야 팀장 결정을 받는다.
  * - Runner가 실패하거나 사용량이 소진되면 초안을 그대로 두고 승인 대기로 돌아간다. 팀장은 「다시 판단」을 다시 누를 수 있다
