@@ -31,6 +31,8 @@ export const BOOT_STEPS: Record<string, readonly [string, string]> = {
   draft: ['WBS 초안 작성', 'Phase · Work Package · Task 명세 · 체크리스트 · 실행 등급 · 충돌 묶음'],
   // 2026-12-02 owner 결정. 팀장이 「다시 판단」을 처음 누를 때 생기는 단계다(원본 화면에는 없음).
   rejudge: ['의견 다른 항목 다시 판단', '초안 내용은 그대로 두고, 두 Agent의 의견이 갈린 분할 판단만 다시 물음 — 결과는 새 초안 revision'],
+  // 2026-12-02 owner 결정. 팀장이 「부분 수정」을 처음 요청할 때 생기는 단계다(원본 화면에는 없음).
+  revise: ['부분 수정', '팀장이 고른 Task(와 바로 앞뒤 Task)만 Planning이 고치고, 바뀐 Task만 추정·분할 판단을 다시 받음 — 결과는 새 초안 revision'],
   approve: ['팀장 승인', '초기 WBS는 팀장이 한 번 승인 — 승인하면 기준 일정 v1 생성'],
 };
 

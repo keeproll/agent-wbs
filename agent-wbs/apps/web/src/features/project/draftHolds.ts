@@ -117,7 +117,8 @@ export function draftHoldItems(details: unknown, draft: Draft | null): { label: 
   if (unknown) lines.push(`그 밖에 판단이 끝나지 않은 항목 ${String(unknown)}개`);
   const splitNext = split ? '의견이 갈린 항목은 초안의 「다시 판단」으로 그 항목만 두 Agent에게 다시 물으세요(초안 내용은 그대로). 다시 판단해도 갈리면 항목마다 「팀장 결정」으로 충족·불충족과 사유를 적을 수 있습니다. ' : '';
   const next = splitNext + (notMet
-    ? '판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요. 근거가 기준을 잘못 읽은 것이면 그 점을 재분석 지시에 적어 다시 판단받으세요. (분할 제안은 승인된 Task에만 쓸 수 있어, 초기 WBS 승인 전에는 재분석으로 고칩니다.)'
+    // 2026-12-02 owner 결정: 승인 전 초안은 「부분 수정」으로 그 Task만 고칠 수 있다. 재분석은 WBS 전체를 다시 만들어 다른 곳에 새 문제가 생기기 쉽다.
+    ? '판단이 맞다면 아래 「부분 수정」에서 그 Task를 고르고(처음부터 골라져 있습니다) 어떻게 고칠지 적어 요청하세요. 고른 Task와 바로 앞뒤 Task만 고치고 나머지는 그대로 둡니다. 근거가 기준을 잘못 읽은 것이면 그 점을 수정 지시에 적으세요. (분할 제안은 승인된 Task에만 쓸 수 있어, 초기 WBS 승인 전에는 부분 수정이나 재분석 지시로 고칩니다.)'
     : missing || !split ? '「재분석 요청」으로 Planning에게 분할 기준 판단을 다시 받으세요.' : '').trim();
   return { label: missing && !notMet && !split ? '판단 기록이 없는 항목' : '승인을 막은 판단', lines, next };
 }

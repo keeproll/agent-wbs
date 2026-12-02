@@ -824,14 +824,17 @@ const draftTask = <T extends TSchema>(judgedRules: T) => c.Body({
   designItems: List(c.Body({ itemKey: Text, change: Text })),
 });
 
+export const DraftDep = c.Body({ predRef: Ref, succRef: Ref, depType: c.DepType });
 /** 초기 WBS 초안(contracts §3.3). 저장된 초안의 판단에는 hash가 있다. */
 const wbsDraft = <T extends TSchema>(judgedRules: T) => ({
   phases: List(c.Body({ ref: Ref, title: Text }), { minItems: 1 }),
   wps: List(c.Body({ ref: Ref, phaseRef: Ref, title: Text }), { minItems: 1 }),
   tasks: List(draftTask(judgedRules), { minItems: 1 }),
-  deps: List(c.Body({ predRef: Ref, succRef: Ref, depType: c.DepType })),
+  deps: List(DraftDep),
 });
 export const WbsDraft = wbsDraft(NewJudgedRules);
+/** 「부분 수정」(2026-12-02 owner 결정) 결과 보고의 Task·관계 한 줄. 초안 등록과 같은 모양이다. */
+export const DraftTask = draftTask(NewJudgedRules);
 /**
  * 두 Agent의 분할 판단이 서로 다른 결론이라 판단 기록에서 뺀 항목(2026-12-02 실사용 r1, 조사 7-1).
  * 기록이 아니라 보류 사유를 보여 주는 정보다. 승인은 여전히 보류된다(합의로 위장하지 않음).
@@ -843,7 +846,15 @@ export const DraftDisagreement = c.Body({
   /** 서버가 붙인다: 「다시 판단」을 거치고도 갈린 시각. 이 값이 있어야 팀장 결정을 받는다(Runner 보고에서는 무시). */
   rejudgedAt: Opt(c.Timestamp),
 });
-const StoredDraft = { ...wbsDraft(RecordedJudgedRules), disagreements: Opt(List(DraftDisagreement)) };
+/**
+ * 「부분 수정」으로 만든 초안이면 무엇이 바뀌었는지(2026-12-02 owner 결정, 가이드 밖). 서버가 붙인다.
+ * from: 고치기 전 revision · targets: 팀장이 고르라고 한 Task · changed: 내용이 바뀐 Task · added: 새 Task ·
+ * relations: 내용은 그대로이고 선행·후행 관계만 바뀌어 분할 판단을 다시 받은 Task
+ */
+export const DraftRevised = c.Body({ from: c.PositiveInt4, targets: List(Ref), changed: List(Ref), added: List(Ref), relations: List(Ref) });
+const StoredDraft = { ...wbsDraft(RecordedJudgedRules), disagreements: Opt(List(DraftDisagreement)), revised: Opt(DraftRevised) };
+/** 승인을 막는 항목(D-33): 켜진 규칙 5·7·9 중 유효한 충족 판단이 없는 (Task, 규칙). 「부분 수정」이 기본으로 고를 Task다. */
+export const DraftHoldRef = c.Body({ ref: Ref, rule: splitRule, code: AnyOf('JUDGEMENT_MISSING', 'JUDGEMENT_NOT_MET') });
 
 /* ---- 화면 조회 응답. 필드 근거는 프로토타입 계산 결과(P 줄 번호)이고 표시 문자열 대신 값을 보낸다. ---- */
 const N = Type.Number();
@@ -873,10 +884,11 @@ export const ProposalApplied = Type.Object({ proposal: Proposal, ...simulation }
 
 /** P L4488·L4490 */
 /** rejudge(「의견 다른 항목만 다시 판단」)는 팀장이 처음 요청할 때 생기는 단계라 그 전 초기 분석에는 없다(2026-12-02 owner 결정). */
-const BOOT_STEPS = ['check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'rejudge', 'approve'] as const;
+/** revise(「부분 수정」)도 팀장이 처음 요청할 때 생긴다(2026-12-02 owner 결정). */
+const BOOT_STEPS = ['check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'rejudge', 'revise', 'approve'] as const;
 const INPUT_STEPS = ['check', 'unzip', 'diff', 'impact', 'cp'] as const;
 export const JobStepKey = AnyOf(
-  'check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'rejudge', 'approve', 'diff', 'impact', 'cp',
+  'check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'rejudge', 'revise', 'approve', 'diff', 'impact', 'cp',
 );
 const jobView = <const T extends readonly string[]>(...keys: T) => ({
   jobId: c.Id,
@@ -986,7 +998,9 @@ export const ProjectState = Type.Union(
         decisions: List(Decision),
         revision: Nullable(c.PositiveInt4),
         draft: Nullable(
-          obj({ ...StoredDraft, splitCheck: obj({ pass: c.Count, suspect: c.Count, violation: c.Count }) }),
+          obj({ ...StoredDraft, splitCheck: obj({ pass: c.Count, suspect: c.Count, violation: c.Count }),
+            /** 지금 승인을 막는 (Task, 규칙). 「부분 수정」의 기본 선택에 쓴다(2026-12-02 owner 결정). */
+            holds: List(DraftHoldRef) }),
         ),
         progress: BootProgress,
       }),

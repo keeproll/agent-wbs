@@ -12,7 +12,7 @@ import type { DecisionSnapshot, SubagentDef, TechConstraint, WbsSnapshot } from 
  * 두 종류의 질문이 있다.
  * - 독립 판단: 두 Agent에게 각각 묻고 Runner가 합친다(analyze·estimate·judgeRules·judgeSplit).
  *   합의 주체(agreedBy)에 둘 다 적어야 하는 기록은 이 경로로만 만든다(data-model §2.3-1).
- * - 작성: 작성자(author) 한 Agent가 쓴다(crossReview·draft·proposeChanges·proposeSplit·planTask).
+ * - 작성: 작성자(author) 한 Agent가 쓴다(crossReview·draft·reviseDraft·proposeChanges·proposeSplit·planTask).
  *   작성물 안의 판단 기록은 작성자가 적지 않고, 다시 두 Agent의 독립 판단으로 채운다.
  */
 
@@ -106,6 +106,25 @@ export interface RejudgeAsk {
   guide: string;
   items: { target: string; rule: SplitRule; yours: { result: 'met' | 'not_met'; basis: string | null }; other: { agent: AgentName; result: 'met' | 'not_met'; basis: string | null } }[];
 }
+/**
+ * 「부분 수정」(2026-12-02 owner 결정, 가이드 밖). 승인 전 초안에서 팀장이 고른 Task(targets)를 수정 지시대로 고친다.
+ * - targets: 모든 칸을 고칠 수 있다(ref는 그대로).
+ * - neighbors: targets와 직접 연결된 선행·후행 Task. 범위(overview.scope·out)와 인수 조건(ac)만 고칠 수 있다.
+ * - 새 Task를 더할 수 있다. 새 ref, 있는 wpRef, targets·neighbors와 선행 관계로 이어져야 한다.
+ * - holds: 고른 Task가 지금 승인을 막는 이유(규칙·판단 근거). 서버가 준다.
+ */
+export interface ReviseRequest {
+  jobId: string; guide: string; instruction: string; targets: string[]; neighbors: string[];
+  holds: { ref: string; rule: SplitRule; reason: string }[];
+  draft: { phases: DraftContent['phases']; wps: DraftContent['wps']; tasks: unknown[]; deps: DraftContent['deps'] };
+  subagentDefs: SubagentDef[]; decisionGuide: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number };
+}
+/** 고친 Task·새 Task만(전체 내용, 추정·판단 기록 없음)과 선행 관계 변경 */
+export interface ReviseContent {
+  tasks: DraftContent['tasks'];
+  depsAdd: DraftContent['deps'];
+  depsRemove: { predRef: string; succRef: string }[];
+}
 export interface RuleVerdict { target: string; rule: SplitRule; result: 'met' | 'not_met'; basis: string }
 export interface SplitRulesRequest { jobId: string; rules: readonly CpRule[]; ops: SplitProposalOp[]; splitTasks: { taskKey: string; content: JudgedContent }[] }
 export interface SplitVerdict { rule: CpRule; result: 'met' | 'not_met'; basis: string }
@@ -115,6 +134,7 @@ export interface PlanningAgent {
   analyze(request: AnalysisRequest): Promise<Analysis>;
   crossReview(request: CrossReviewRequest): Promise<CrossReview>;
   draft(request: DraftRequest): Promise<DraftContent>;
+  reviseDraft(request: ReviseRequest): Promise<ReviseContent>;
   proposeChanges(request: ProposalRequest): Promise<ProposalContent>;
   proposeSplit(request: SplitRequest): Promise<SplitContent>;
   planTask(request: TaskPlanRequest): Promise<TaskPlan>;

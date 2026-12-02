@@ -5,7 +5,7 @@ import { ApiError, ApiTransportError, type ApiClient, type OperationId } from '.
 import type { ClaimedJob } from '../../src/api/generated/client.ts';
 import type {
   AgentName, Analysis, AnalysisRequest, CrossReview, CrossReviewRequest, DraftContent, DraftRequest, EstimateRequest, EstimateVerdict,
-  PlanningAgent, ProposalContent, ProposalRequest, SplitContent, RuleVerdict, RulesRequest, SplitRequest, SplitRulesRequest, SplitVerdict, TaskPlan, TaskPlanRequest,
+  PlanningAgent, ProposalContent, ProposalRequest, ReviseContent, ReviseRequest, SplitContent, RuleVerdict, RulesRequest, SplitRequest, SplitRulesRequest, SplitVerdict, TaskPlan, TaskPlanRequest,
 } from '../../src/planning/agents.ts';
 import { PlanningCheckpoints } from '../../src/planning/checkpoint.ts';
 import type { PlanningContext, PlanningWorkspace } from '../../src/planning/index.ts';
@@ -87,6 +87,17 @@ export class FakeAgent implements PlanningAgent {
   draft(request: DraftRequest): Promise<DraftContent> {
     this.record('draft', request);
     return Promise.resolve(this.draftValue ?? draftContent());
+  }
+  /** 부분 수정 답을 바꿀 때 쓴다(없으면 첫 번째 고른 Task의 제목 끝에 「 (고침)」을 붙인다). */
+  reviseValue: ((request: ReviseRequest) => ReviseContent) | undefined;
+  reviseDraft(request: ReviseRequest): Promise<ReviseContent> {
+    this.record('reviseDraft', request);
+    if (this.reviseValue) return Promise.resolve(this.reviseValue(request));
+    const task = (request.draft.tasks as DraftContent['tasks']).find((t) => t.ref === request.targets[0]);
+    if (!task) throw new Error('고른 Task가 초안에 없습니다');
+    const copy: Record<string, unknown> = { ...task, title: `${task.title} (고침)` };
+    delete copy.estimate;
+    return Promise.resolve({ tasks: [copy as DraftContent['tasks'][number]], depsAdd: [], depsRemove: [] });
   }
   proposeChanges(request: ProposalRequest): Promise<ProposalContent> {
     this.record('proposeChanges', request);

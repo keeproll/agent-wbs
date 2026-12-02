@@ -126,6 +126,22 @@ const project = [
     responses: jobCreated,
     errors: ['INVALID_TRANSITION'],
   }),
+  // 2026-12-02 owner 결정(설계 가이드 밖): 승인 전 초안에서 고른 Task(와 직접 연결된 Task)만 Planning이 고치고, 바뀐 Task만 추정·판단을 다시 받는다.
+  operation({
+    ...lead,
+    version: 'revision',
+    id: 'reviseBootstrap',
+    method: 'POST',
+    path: '/api/project/bootstrap/revise',
+    summary: '초안 부분 수정(고른 Task와 수정 지시). 결과는 새 초안 revision. 초안에 없는 Task면 VALIDATION_FAILED',
+    body: Body({
+      revision: Revision,
+      targets: List(Text, { minItems: 1, maxItems: 20, uniqueItems: true }),
+      instruction: Type.String({ minLength: 1, maxLength: 2000, pattern: '\\S' }),
+    }),
+    responses: jobCreated,
+    errors: ['INVALID_TRANSITION'],
+  }),
   // 2026-12-02 owner 결정(설계 가이드 밖 규칙): 다시 판단해도 갈린 항목만 팀장이 충족·불충족과 사유로 정한다.
   operation({
     ...lead,

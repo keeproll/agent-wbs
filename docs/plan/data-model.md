@@ -138,6 +138,10 @@
 - `wbs_drafts`
   - job, revision, content(jsonb), split_check, status — 승인 전 WBS 미반영
   - 근거: §4.2 L237
+  - `content.revised{from,targets,changed,added,relations}`(선택, 가이드 밖 owner 결정 2026-12-02): 「부분 수정」으로 만든 revision에만 붙는다.
+    - `from`은 고치기 전 revision, `targets`는 팀장이 고른 Task, `changed`는 내용이 바뀐 Task, `added`는 새 Task, `relations`는 내용은 그대로이고 선행 관계만 바뀐 Task다(모두 초안 참조 이름).
+    - 왜: 화면이 무엇이 바뀌었는지 보여 주고, 다시 판단한 범위를 나중에 확인하려고 남긴다. 옛 초안에는 없다.
+  - 조회 응답의 초안에는 `holds[{ref,rule,code}]`도 붙는다. 지금 승인을 막는 (Task, 규칙)이다. 저장하지 않고 조회 때 승인 보류 검사(D-33)로 계산한다. 「부분 수정」이 막는 Task를 기본으로 고르는 데 쓴다.
 
 ### 2.3 WBS · Task
 
@@ -242,6 +246,7 @@ type LeadDecision = {
 ```
 
 - 가이드는 규칙 5·7·9를 두 Agent의 합의로만 기록한다. 「다시 판단」(contracts §2.2)으로 다시 물어도 갈린 항목은 초안을 승인할 길이 없어서, owner가 팀장이 사유를 적고 정하는 예외를 정했다.
+- 「부분 수정」(contracts §2.2)으로 Task 내용이 바뀌거나 선행 관계가 바뀌어 다시 판단한 Task는 팀장 결정이 지워진다. 다시 판단하지 않은 Task의 팀장 결정은 그대로다.
 - 승인 보류 검사(D-33)는 그 규칙에 합의 판단이 없을 때만 팀장 결정을 본다. `subjectHash`가 지금 Task 내용과 같아야 유효하다. 내용이 바뀌면 다시 「기록 없음」이다.
 - 「다시 판단」하지 않은 항목에는 받지 않는다(서버가 거부). Planning API는 이 칸을 쓸 수 없다(Runner 스키마가 막는다). 팀장 API만 쓴다.
 - DB 검사: 0054가 `split_judgements_shape`를 `awbs_valid_task_judgements`로 바꿨다. `leadDecisions`가 없으면 전과 같은 검사이고, 있으면 위 칸의 모양을 함께 검사한다.

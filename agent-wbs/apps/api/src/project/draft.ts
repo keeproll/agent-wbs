@@ -54,7 +54,9 @@ export interface DraftDisagreement {
   /** 서버만 붙인다: 다시 판단하고도 갈린 시각. 있어야 팀장 결정을 받는다. */
   rejudgedAt?: string;
 }
-export type StoredDraft = Omit<DraftInput, 'tasks'> & { tasks: StoredDraftTask[]; disagreements?: DraftDisagreement[] };
+/** 「부분 수정」으로 만든 초안의 바뀐 범위(2026-12-02 owner 결정, project/revise.ts). 서버만 붙인다. */
+export interface DraftRevised { from: number; targets: string[]; changed: string[]; added: string[]; relations: string[] }
+export type StoredDraft = Omit<DraftInput, 'tasks'> & { tasks: StoredDraftTask[]; disagreements?: DraftDisagreement[]; revised?: DraftRevised };
 
 const EMPTY_OVERVIEW: Overview = { purpose: '', background: '', scope: [], out: [], precond: '', doneCond: '' };
 

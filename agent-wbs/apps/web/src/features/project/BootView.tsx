@@ -55,12 +55,18 @@ type Pick = 'approve' | 'reject';
 type Draft = NonNullable<BootProject['bootstrap']['draft']>;
 
 /** 초안을 Phase → Work Package → Task 트리 행으로 편다(P setupVM tree). 번호는 화면 표시용이다. */
+/** 화면 표시용 Task 번호(1.2.3). Phase → Work Package → Task 순서다. 초안 참조 이름(ref)은 화면에 쓰지 않는다. */
+export function draftNumbers(draft: Draft): Map<string, string> {
+  const num = new Map<string, string>();
+  draft.phases.forEach((ph, i) => { draft.wps.filter((w) => w.phaseRef === ph.ref).forEach((w, j) => { draft.tasks.filter((t) => t.wpRef === w.ref).forEach((t, k) => { num.set(t.ref, `${String(i + 1)}.${String(j + 1)}.${String(k + 1)}`); }); }); });
+  return num;
+}
+
 export function draftTree(draft: Draft) {
   const wpsOf = (phase: string) => draft.wps.filter((w) => w.phaseRef === phase);
   const tasksOf = (wp: string) => draft.tasks.filter((t) => t.wpRef === wp);
   // 1단계: 선행 표시에 쓸 번호(1.2.3)를 먼저 모두 매긴다. 선행이 뒤쪽 Task일 수도 있기 때문이다.
-  const num = new Map<string, string>();
-  draft.phases.forEach((ph, i) => { wpsOf(ph.ref).forEach((w, j) => { tasksOf(w.ref).forEach((t, k) => { num.set(t.ref, `${String(i + 1)}.${String(j + 1)}.${String(k + 1)}`); }); }); });
+  const num = draftNumbers(draft);
   // 2단계: 트리 행을 차례로 만든다.
   const rows: { key: string; cls: string; l: string; meta: string }[] = [];
   draft.phases.forEach((ph, i) => {
@@ -156,7 +162,9 @@ export function BootView({ project }: { project: BootProject }) {
               const [c, sl] = STEP_CHIP[st];
               const runningHere = progress.state === 'running' && progress.step?.key === s.key;
               // 「다시 판단」 실패는 초기 분석 실패가 아니다(초안은 그대로, 승인 대기로 돌아감). 서버 메모와 다음 할 일을 그대로 보인다.
-              const copy = st === 'fail' ? (s.key === 'rejudge' ? { what: readableRunnerLog(s.note), next: '초안의 「다시 판단」을 다시 누르세요. 이미 받은 답은 다시 사지 않습니다.' } : failureCopy(progress)) : null;
+              // 「부분 수정」 실패도 같다(2026-12-02 owner 결정).
+              const copy = st === 'fail' ? (s.key === 'rejudge' ? { what: readableRunnerLog(s.note), next: '초안의 「다시 판단」을 다시 누르세요. 이미 받은 답은 다시 사지 않습니다.' }
+                : s.key === 'revise' ? { what: readableRunnerLog(s.note), next: '초안의 「부분 수정」에서 같은 Task·같은 지시로 다시 요청하세요. 이미 받은 답은 다시 사지 않습니다.' } : failureCopy(progress)) : null;
               return (
                 <li key={String(s.key)} className={`bs bs-${st}`} data-step={s.key}>
                   <span className="bs-n">{i + 1}</span>
@@ -406,14 +414,19 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
   const b = project.bootstrap;
   const waitApprove = b.steps.some((s) => s.key === 'approve' && s.status === 'run');
   // 「의견 다른 항목만 다시 판단」 중에도 초안은 그대로 보인다(내용이 바뀌지 않으므로). 승인·재분석은 끝날 때까지 막는다.
-  const rejudging = !waitApprove && b.steps.some((s) => s.key === 'draft' && s.status === 'done') && b.steps.some((s) => s.key === 'rejudge' && (s.status === 'wait' || s.status === 'run'));
-  const draft = b.draft && (waitApprove || rejudging) ? b.draft : null;
+  const leadRequest = (key: string) => !waitApprove && b.steps.some((s) => s.key === 'draft' && s.status === 'done') && b.steps.some((s) => s.key === key && (s.status === 'wait' || s.status === 'run'));
+  const rejudging = leadRequest('rejudge');
+  // 「부분 수정」 중에도 고치기 전 초안을 그대로 보인다. 끝나면 고친 새 초안으로 바뀐다(2026-12-02 owner 결정).
+  const revising = leadRequest('revise');
+  const draft = b.draft && (waitApprove || rejudging || revising) ? b.draft : null;
   const [reInstr, setReInstr] = useState('');
   const [err, setErr] = useState('');
   const [decideDirty, setDecideDirty] = useState<Record<string, boolean>>({});
+  const [reviseDirty, setReviseDirty] = useState(false);
+  const [reviseBusy, setReviseBusy] = useState(false);
   const onDecideDirty = useCallback((id: string, d: boolean) => { setDecideDirty((cur) => (Boolean(cur[id]) === d ? cur : { ...cur, [id]: d })); }, []);
   const dirty = reInstr.trim() !== '';
-  useReportDirty(dirty || Object.values(decideDirty).some(Boolean), onDirty);
+  useReportDirty(dirty || reviseDirty || Object.values(decideDirty).some(Boolean), onDirty);
   const { restoreOffer } = useSessionDraft<{ reInstr: string }>({
     id: `project:boot:rerun:${b.jobId}`, label: '재분석 지시', value: dirty ? { reInstr } : null,
     onRestore: (data) => { setReInstr(data.reInstr); },
@@ -484,7 +497,7 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
   const tree = draft ? draftTree(draft) : null;
   const split = draft ? disagreementItems(draft) : [];
   const decided = draft ? leadDecisionLines(draft) : [];
-  const busy = approve.busy || rerun.busy || rejudge.busy || rejudging;
+  const busy = approve.busy || rerun.busy || rejudge.busy || rejudging || reviseBusy || revising;
   const sc = draft?.splitCheck;
   const splitC = sc ? (sc.violation ? 'sc sc-bad' : sc.suspect ? 'sc sc-warn' : 'sc sc-ok') : '';
   return (
@@ -520,7 +533,9 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
               <ul className="ds-ul" style={{ margin: '4px 0 0' }}>{decided.map((line) => <li key={line}>{line}</li>)}</ul>
             </div>
           )}
+          {draft.revised && <RevisedLine draft={draft} revision={b.revision ?? 0} />}
           <div className="dr-tree" role="tree" aria-label="WBS 초안">{tree.rows.map((t) => <div key={t.key} className={t.cls} role="treeitem" aria-selected={false}><span>{t.l}</span>{t.meta && <span className="muted">{t.meta}</span>}</div>)}</div>
+          <DraftRevise draft={draft} revision={b.revision ?? 0} jobId={b.jobId} revising={revising} disabled={busy} onDirty={setReviseDirty} onBusy={setReviseBusy} />
           <div className="form" style={{ marginTop: 12 }}>
             <div className="frow"><label className="flabel" htmlFor="re-instr">재분석 지시</label><div className="fctl"><textarea id="re-instr" className="inp" rows={2} placeholder="수정이 필요하면 적고 「재분석 요청」 — 예: 메시지 기능을 별도 Work Package로 분리해줘" value={reInstr} onChange={(e) => { setReInstr(e.target.value); setErr(''); }} /></div></div>
             {err && <div className="banner danger"><div className="banner-b">{err}</div></div>}
@@ -586,6 +601,106 @@ function LeadDecide({ revision, item, disabled, onDirty }: { revision: number; i
         <button type="button" className="btn ghost sm" disabled={save.busy} onClick={() => { setOpen(false); setResult(null); setReason(''); setErr(''); }}>취소</button>
         <BusyButton small busy={save.busy} busyLabel="저장 중…" disabled={disabled} onClick={submit}>결정</BusyButton>
       </div>
+      {save.conflictModal}
+    </div>
+  );
+}
+
+/** 부분 수정으로 만든 초안이면 무엇이 바뀌었는지 한 줄로 보인다. 바뀌지 않은 Task는 앞 초안 그대로다. */
+function RevisedLine({ draft, revision }: { draft: Draft; revision: number }) {
+  const r = draft.revised;
+  if (!r) return null;
+  const num = draftNumbers(draft);
+  const names = (refs: readonly string[]) => refs.map((ref) => {
+    const t = draft.tasks.find((x) => x.ref === ref);
+    return t ? `${num.get(ref) ?? ''} 「${t.title}」` : null;
+  }).filter(Boolean).join(', ');
+  return (
+    <div className="fhint" data-testid="draft-revised" style={{ margin: '0 0 8px' }}>
+      <span className="tag">부분 수정</span> 이 초안(r{revision})은 r{r.from}에서 고른 Task만 고친 초안입니다. 나머지 Task는 추정·판단까지 그대로입니다.
+      <ul className="ds-ul" style={{ margin: '4px 0 0' }}>
+        {r.changed.length > 0 && <li>내용이 바뀐 Task {r.changed.length}개 — {names(r.changed)} (추정·분할 판단을 다시 받음)</li>}
+        {r.added.length > 0 && <li>새 Task {r.added.length}개 — {names(r.added)} (추정·분할 판단을 새로 받음)</li>}
+        {r.relations.length > 0 && <li>선행 관계만 바뀐 Task {r.relations.length}개 — {names(r.relations)} (분할 판단만 다시 받음)</li>}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * 「부분 수정」(가이드 밖 owner 결정 2026-12-02). 고칠 Task(기본: 지금 승인을 막는 Task)와 수정 지시를 적어 요청한다.
+ * Planning이 고른 Task와 직접 연결된 Task만 고치고, 바뀐 Task만 두 Agent의 추정·분할 판단을 다시 받는다. 결과는 새 초안 revision.
+ * 고른 Task·지시는 같은 초안 revision인 동안 남겨 둔다. 실패한 뒤 같은 Task·같은 지시로 다시 요청하면 이미 받은 답을 다시 사지 않기 때문이다.
+ */
+function DraftRevise({ draft, revision, jobId, revising, disabled, onDirty, onBusy }: {
+  draft: Draft; revision: number; jobId: string; revising: boolean; disabled: boolean; onDirty: (dirty: boolean) => void; onBusy: (busy: boolean) => void;
+}) {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  const reloadProject = useProjectReload();
+  const notify = useNotice();
+  const num = draftNumbers(draft);
+  const blocking = [...new Set(draft.holds.map((h) => h.ref))];
+  const [picked, setPicked] = useState<{ revision: number; refs: string[] } | null>(null);
+  const [text, setText] = useState<{ revision: number; value: string; sent: boolean } | null>(null);
+  const [err, setErr] = useState('');
+  const refs = picked?.revision === revision ? picked.refs : blocking;
+  const instruction = text?.revision === revision ? text.value : '';
+  const sent = text?.revision === revision && text.sent;
+  useReportDirty(instruction.trim() !== '' && !sent, onDirty);
+  const { restoreOffer } = useSessionDraft<{ refs: string[]; instruction: string }>({
+    id: `project:boot:revise:${jobId}:${String(revision)}`, label: '부분 수정 지시', value: instruction.trim() && !sent ? { refs, instruction } : null,
+    onRestore: (data) => { setPicked({ revision, refs: data.refs.filter((ref) => num.has(ref)) }); setText({ revision, value: data.instruction, sent: false }); },
+  });
+  const toggle = (ref: string) => { setErr(''); setPicked({ revision, refs: refs.includes(ref) ? refs.filter((x) => x !== ref) : [...refs, ref] }); };
+  const ordered = draft.tasks.map((t) => t.ref).filter((ref) => refs.includes(ref));
+  const save = useSave<ResponseOf<'reviseBootstrap'>, { revision: number; targets: string[]; instruction: string }>({
+    target: '초안 부분 수정',
+    failTitle: '부분 수정을 요청하지 못했습니다',
+    mine: `부분 수정 지시: ${instruction}`,
+    request: () => ({ revision, targets: ordered, instruction: instruction.trim() }),
+    run: ({ payload, idempotencyKey }) => client.call('reviseBootstrap', { body: payload, idempotencyKey }),
+    onSuccess: () => { setText({ revision, value: instruction, sent: true }); void invalidateTopics(queryClient, ['project']); },
+    successNotice: '고른 Task만 Planning에게 고치게 합니다. 끝나면 바뀐 Task만 다시 추정·판단한 새 초안이 보입니다.',
+    onRejected: () => { void invalidateTopics(queryClient, ['project']); },
+    onConflictReload: async ({ signal }) => { await reloadProject(signal); },
+    onConflictReapply: async ({ signal }) => { await reloadProject(signal); notify('새 초안을 불러왔습니다. 새 초안을 확인한 뒤 다시 진행하세요.'); },
+  });
+  useEffect(() => { onBusy(save.busy); }, [save.busy, onBusy]);
+  useEffect(() => () => { onBusy(false); }, [onBusy]);
+  const submit = () => {
+    if (!ordered.length) { setErr('고칠 Task를 하나 이상 고르세요.'); return; }
+    if (ordered.length > 20) { setErr('한 번에 고칠 Task는 20개까지 고를 수 있습니다.'); return; }
+    if (!instruction.trim()) { setErr('무엇을 어떻게 고칠지 수정 지시를 적으세요. 예: /health 응답 계약을 계약 Task에 넣고 서버 골격 Task의 선행으로 두세요.'); return; }
+    setErr('');
+    void save.save();
+  };
+  return (
+    <div className="addbox" data-testid="draft-revise" style={{ marginTop: 12, marginBottom: 0 }}>
+      {restoreOffer}
+      <div><b>부분 수정</b> <span className="fhint">고른 Task만 Planning이 고칩니다. 재분석처럼 WBS 전체를 다시 만들지 않으므로, 고르지 않은 Task는 그대로입니다.</span></div>
+      {revising ? (
+        <div className="bs-live" data-testid="draft-revising" style={{ marginTop: 6 }}><span className="bspin" aria-hidden="true" /><span>Planning이 고른 Task를 고치고 있습니다 — 진행은 왼쪽 「부분 수정」 단계에서 볼 수 있습니다. 끝날 때까지 이 초안은 그대로입니다.</span></div>
+      ) : (
+        <>
+          <div className="fhint" style={{ margin: '6px 0 4px' }}>고칠 Task {ordered.length}개 선택{blocking.length > 0 && ' — 처음에는 지금 승인을 막는 Task가 골라져 있습니다'}. 고른 Task와 바로 앞뒤로 연결된 Task는 범위·인수 조건까지 함께 고칠 수 있고, 필요하면 새 Task가 더해질 수 있습니다.</div>
+          <div className="dr-tree" role="group" aria-label="고칠 Task" style={{ maxHeight: 200 }}>
+            {draft.tasks.map((t) => (
+              <label key={t.ref} className="bs-row" style={{ padding: '2px 0' }}>
+                <input type="checkbox" className="chk" checked={refs.includes(t.ref)} disabled={disabled} onChange={() => { toggle(t.ref); }} />
+                <span>{num.get(t.ref) ?? ''} {t.title}</span>
+                {blocking.includes(t.ref) && <span className="tag">승인을 막음</span>}
+              </label>
+            ))}
+          </div>
+          <div className="frow" style={{ marginTop: 8 }}><label className="flabel" htmlFor="revise-instr">수정 지시</label><div className="fctl">
+            <textarea id="revise-instr" className="inp" rows={2} maxLength={2000} disabled={disabled} placeholder="예: GET /health 응답 계약을 계약 Task에 넣고, 서버 골격 Task가 그 계약 Task를 기다리게 해줘"
+              value={instruction} onChange={(e) => { setErr(''); setText({ revision, value: e.target.value, sent: false }); }} /></div></div>
+          {err && <div className="banner danger"><div className="banner-b">{err}</div></div>}
+          <div className="dec-f"><span className="fhint" data-testid="draft-revise-cost">AI 호출: 수정 1번 + 바뀐 Task 추정 2번(Agent마다 1번) + 분할 판단 2번 = 보통 5번입니다. 바뀐 Task가 여러 개여도 추정·판단은 한 번에 묻습니다. 답 형식이 틀리면 호출마다 1번 더 요청해 최대 10번입니다. 바뀐 Task가 없으면 추정은 묻지 않습니다.</span><span className="sp" />
+            <BusyButton small variant="default" busy={save.busy} busyLabel="요청 중…" disabled={disabled && !save.busy} onClick={submit}>부분 수정 요청</BusyButton></div>
+        </>
+      )}
       {save.conflictModal}
     </div>
   );

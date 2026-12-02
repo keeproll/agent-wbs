@@ -66,6 +66,7 @@ export const DRAFT = {
   ],
   deps: [{ predRef: 'T1', succRef: 'T2', depType: 'FS' }, { predRef: 'T2', succRef: 'T3', depType: 'FS' }],
   splitCheck: { pass: 2, suspect: 1, violation: 0 },
+  holds: [] as { ref: string; rule: string; code: string }[],
 };
 
 export type Progress = Boot['bootstrap']['progress'];

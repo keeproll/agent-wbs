@@ -216,8 +216,8 @@ test('승인 보류: 불충족은 Task·규칙·근거·재분석 안내로, 기
     '「Task API」 · 규칙 7 「공유 계약 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.',
     '「Task API」 · 규칙 9 「정리와 기능 변경은 따로」 — 서로 의견 다름: Claude는 지키지 않음, Codex는 지킴으로 판단했습니다. 합의가 없어 기록하지 않았습니다.',
   ]);
-  await expect(bar).toContainText('다음 할 일: 의견이 갈린 항목은 어느 쪽이 맞는지');
-  await expect(bar).toContainText('판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요.');
+  await expect(bar).toContainText('다음 할 일: 의견이 갈린 항목은 초안의 「다시 판단」으로 그 항목만');
+  await expect(bar).toContainText('판단이 맞다면 아래 「부분 수정」에서 그 Task를 고르고');
   for (const raw of ['JUDGEMENT_', 'SPLIT_JUDGEMENT_REQUIRED', 'revert', 'contract', '서버 자유 글', '서버 조치 글']) await expect(bar).not.toContainText(raw);
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
 });
@@ -235,6 +235,49 @@ test('승인 보류: 판단 근거 속 판단 결과 코드(not_met)는 문장 �
   const bar = page.getByRole('alert');
   await expect(bar.getByRole('listitem')).toHaveText(['「Drizzle Schema 설계」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: git revert 한 번으로는 되돌릴 수 없어 판단 결과는 불충족.']);
   for (const raw of ['not_met', 'JUDGEMENT_']) await expect(bar).not.toContainText(raw);
+});
+
+// 2026-12-02 owner 결정(가이드 밖): 승인 전 초안 「부분 수정」. 운영 r6처럼 합의된 불충족 하나가 승인을 막을 때
+// 그 Task가 처음부터 골라져 있고, 유료 호출 수를 미리 알리며, 요청에는 본 초안 revision·고른 Task·지시만 보낸다. 코드값은 보이지 않는다.
+test('부분 수정: 승인을 막는 Task가 기본 선택되고, 호출 수 안내 뒤 revision·Task·지시로 요청한다', async ({ page }) => {
+  const project = bootProject({ steps: steps('approve'), draft: true, revision: 6 });
+  const draft = (project as unknown as { bootstrap: { draft: Record<string, unknown> } }).bootstrap.draft;
+  (project as unknown as { bootstrap: { draft: Record<string, unknown> } }).bootstrap.draft = { ...draft, holds: [{ ref: 'T2', rule: 'contract', code: 'JUDGEMENT_NOT_MET' }] };
+  const api = await openBoot(page, project);
+  const box = page.getByTestId('draft-revise');
+  await expect(box.getByRole('checkbox', { name: /Task API/ })).toBeChecked();
+  await expect(box.getByRole('checkbox', { name: /Drizzle Schema 설계/ })).not.toBeChecked();
+  await expect(box).toContainText('승인을 막음');
+  await expect(page.getByTestId('draft-revise-cost')).toContainText('보통 5번');
+  await expect(page.getByTestId('draft-revise-cost')).toContainText('최대 10번');
+  await box.getByRole('button', { name: '부분 수정 요청' }).click();
+  await expect(box).toContainText('수정 지시를 적으세요');
+  expect(api.requests('POST /api/project/bootstrap/revise')).toHaveLength(0);
+  api.on('POST /api/project/bootstrap/revise', (route) => json(route, 202, { jobId: 'j2' }));
+  await box.getByRole('checkbox', { name: /Drizzle Schema 설계/ }).check();
+  await box.getByLabel('수정 지시').fill('GET /health 응답 계약을 계약 Task에 넣고 서버 골격 Task의 선행으로 둬');
+  await box.getByRole('button', { name: '부분 수정 요청' }).click();
+  await expect(page.getByText('고른 Task만 Planning에게 고치게 합니다.', { exact: false })).toBeVisible();
+  // 고른 순서가 아니라 초안 순서로 보낸다.
+  expect(api.requests('POST /api/project/bootstrap/revise')[0]?.postDataJSON()).toEqual({ revision: 6, targets: ['T1', 'T2'], instruction: 'GET /health 응답 계약을 계약 Task에 넣고 서버 골격 Task의 선행으로 둬' });
+  for (const raw of ['JUDGEMENT_', 'contract', 'T1', 'T2']) await expect(box).not.toContainText(raw);
+});
+
+test('부분 수정: 진행 중이면 고치기 전 초안과 진행 안내를, 끝난 초안에는 바뀐 Task 요약을 보인다', async ({ page }) => {
+  const list = [...steps('approve', 'wait').slice(0, -1).map((s) => ({ ...s, status: 'done' })), { key: 'revise', status: 'run', at: T0, note: '' }, { key: 'approve', status: 'wait', at: null, note: '' }];
+  const running = bootProject({ steps: list as never, draft: true, revision: 6 });
+  await openBoot(page, running);
+  await expect(page.getByTestId('draft-revising')).toContainText('Planning이 고른 Task를 고치고 있습니다');
+  await expect(page.getByRole('button', { name: '초기 WBS 승인' })).toBeDisabled();
+  await expect(step(page, 'revise')).toContainText('진행 중');
+  const done = bootProject({ steps: steps('approve'), draft: true, revision: 7 });
+  const d = (done as unknown as { bootstrap: { draft: Record<string, unknown> } }).bootstrap;
+  d.draft = { ...d.draft, revised: { from: 6, targets: ['T2'], changed: ['T2'], added: [], relations: ['T1'] } };
+  await openBoot(page, done);
+  const line = page.getByTestId('draft-revised');
+  await expect(line).toContainText('r6에서 고른 Task만 고친 초안');
+  await expect(line).toContainText('내용이 바뀐 Task 1개 — 1.1.2 「Task API」');
+  await expect(line).toContainText('선행 관계만 바뀐 Task 1개 — 1.1.1 「Drizzle Schema 설계」 (분할 판단만 다시 받음)');
 });
 
 test('승인 500 → 같은 멱등 키로 다시 시도', async ({ page }) => {

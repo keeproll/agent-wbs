@@ -362,7 +362,8 @@
       "pass": 9,
       "suspect": 1,
       "violation": 1
-     }
+     },
+     "holds": []
     },
     "progress": {
      "at": "2026-11-25T01:10:00.000000Z",

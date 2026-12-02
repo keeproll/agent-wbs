@@ -200,6 +200,18 @@ export const ClaimedJob = Type.Union(
         items: List(m.DraftDisagreement, { minItems: 1 }),
         draft: Type.Object(m.WbsDraft),
       })),
+      /**
+       * 「부분 수정」(resumeStep=revise, 2026-12-02 owner 결정). 승인 대기 초안과 팀장이 고른 Task(targets)·수정 지시(instruction).
+       * holds는 고른 Task가 지금 승인을 막는 이유(규칙·판단 근거). Runner는 작성자에게 고른 Task와 직접 연결된 Task만 고치게 하고,
+       * 바뀐 Task·새 Task만 두 Agent의 추정·분할 판단을 다시 받아 submitRevise로 보고한다.
+       */
+      revise: Opt(Type.Object({
+        revision: c.PositiveInt4,
+        targets: List(Text, { minItems: 1 }),
+        instruction: Text,
+        holds: List(Type.Object({ ref: Text, rule: AnyOf('revert', 'contract', 'refactor'), reason: Type.String() })),
+        draft: Type.Object(m.WbsDraft),
+      })),
     }),
     Job('input_diff', {
       ...planningRun,

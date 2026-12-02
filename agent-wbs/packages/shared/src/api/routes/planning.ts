@@ -79,6 +79,27 @@ export const planningOperations = [
   }),
   operation({
     ...planning,
+    id: 'submitRevise',
+    method: 'POST',
+    path: '/api/planning/bootstrap/:jobId/revise',
+    summary: '「부분 수정」 결과(2026-12-02 owner 결정). 바뀐 Task·새 Task(합의 추정·판단 포함)와 고친 뒤 관계 전체. 서버가 수정 범위를 검사하고 새 초안 revision으로 저장',
+    body: Body({
+      fence: c.Fence,
+      /** 고친 초안 revision(job payload의 revise.revision) */
+      revision: c.PositiveInt4,
+      /** 내용이 바뀐 Task와 새 Task만. 바뀌지 않은 Task는 보내지 않는다(서버가 기존 추정·판단을 그대로 둔다). */
+      tasks: List(m.DraftTask),
+      /** 고친 뒤의 선행 관계 전체 */
+      deps: List(m.DraftDep),
+      /** 내용은 그대로이고 선행·후행 관계만 바뀐 Task의 새 판단 */
+      judgements: List(Body({ target: Text, judgedRules: m.NewJudgedRules })),
+      disagreements: List(m.DraftDisagreement),
+    }),
+    responses: { 201: Type.Object({ revision: Type.Integer({ minimum: 1 }) }) },
+    errors: ['INVALID_TRANSITION', 'EXTERNAL_WRITE_BLOCKED', 'VERSION_CONFLICT'],
+  }),
+  operation({
+    ...planning,
     id: 'submitTechProposals',
     method: 'POST',
     path: '/api/planning/bootstrap/:jobId/tech',

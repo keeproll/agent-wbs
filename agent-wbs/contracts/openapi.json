@@ -9967,6 +9967,142 @@
         }
       }
     },
+    "/api/project/bootstrap/revise": {
+      "post": {
+        "operationId": "reviseBootstrap",
+        "summary": "초안 부분 수정(고른 Task와 수정 지시). 결과는 새 초안 revision. 초안에 없는 Task면 VALIDATION_FAILED",
+        "tags": [
+          "lead"
+        ],
+        "security": [
+          {
+            "leadSession": []
+          }
+        ],
+        "x-version-rule": "revision",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OptionalIdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision",
+                  "targets",
+                  "instruction"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "targets": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "uniqueItems": true
+                  },
+                  "instruction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "pattern": "\\S"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "초안 부분 수정(고른 Task와 수정 지시). 결과는 새 초안 revision. 초안에 없는 Task면 VALIDATION_FAILED",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "jobId"
+                  ],
+                  "properties": {
+                    "jobId": {
+                      "$ref": "#/components/schemas/Id"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "LEAD_UNAUTHORIZED"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "FORBIDDEN_PRINCIPAL"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, VERSION_CONFLICT"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "LEAD_UNAUTHORIZED"
+          ],
+          "403": [
+            "FORBIDDEN_PRINCIPAL"
+          ],
+          "409": [
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_TRANSITION",
+            "VERSION_CONFLICT"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
     "/api/project/bootstrap/lead-decision": {
       "post": {
         "operationId": "decideBootstrapJudgement",
@@ -27360,6 +27496,7 @@
                       "tech",
                       "draft",
                       "rejudge",
+                      "revise",
                       "approve",
                       "diff",
                       "impact",
@@ -35930,6 +36067,931 @@
         }
       }
     },
+    "/api/planning/bootstrap/{jobId}/revise": {
+      "post": {
+        "operationId": "submitRevise",
+        "summary": "「부분 수정」 결과(2026-12-02 owner 결정). 바뀐 Task·새 Task(합의 추정·판단 포함)와 고친 뒤 관계 전체. 서버가 수정 범위를 검사하고 새 초안 revision으로 저장",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "runnerToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectEpoch"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "fence",
+                  "revision",
+                  "tasks",
+                  "deps",
+                  "judgements",
+                  "disagreements"
+                ],
+                "properties": {
+                  "fence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "tasks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "ref",
+                        "wpRef",
+                        "title",
+                        "workType",
+                        "primaryDomain",
+                        "relatedDomains",
+                        "priority",
+                        "assigneeAgent",
+                        "verifierAgent",
+                        "estimate",
+                        "outputs",
+                        "checklist",
+                        "grades",
+                        "subagents",
+                        "splitBasis",
+                        "conflictGroup",
+                        "designItems"
+                      ],
+                      "properties": {
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "wpRef": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "workType": {
+                          "$ref": "#/components/schemas/WorkType"
+                        },
+                        "primaryDomain": {
+                          "$ref": "#/components/schemas/Domain"
+                        },
+                        "relatedDomains": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Domain"
+                          }
+                        },
+                        "priority": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 3
+                        },
+                        "assigneeAgent": {
+                          "$ref": "#/components/schemas/Agent"
+                        },
+                        "verifierAgent": {
+                          "$ref": "#/components/schemas/Agent"
+                        },
+                        "estimate": {
+                          "type": "object",
+                          "required": [
+                            "estHours",
+                            "loHours",
+                            "hiHours",
+                            "confidence",
+                            "basis",
+                            "agreedBy"
+                          ],
+                          "properties": {
+                            "independentEstimates": {
+                              "type": "object",
+                              "required": [
+                                "Claude",
+                                "Codex"
+                              ],
+                              "properties": {
+                                "Claude": {
+                                  "type": "object",
+                                  "required": [
+                                    "estHours",
+                                    "loHours",
+                                    "hiHours",
+                                    "confidence",
+                                    "basis"
+                                  ],
+                                  "properties": {
+                                    "estHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "loHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "hiHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "tokensK": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "confidence": {
+                                      "$ref": "#/components/schemas/Confidence"
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "Codex": {
+                                  "type": "object",
+                                  "required": [
+                                    "estHours",
+                                    "loHours",
+                                    "hiHours",
+                                    "confidence",
+                                    "basis"
+                                  ],
+                                  "properties": {
+                                    "estHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "loHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "hiHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "tokensK": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "confidence": {
+                                      "$ref": "#/components/schemas/Confidence"
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "estHours": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "loHours": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "hiHours": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "tokensK": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "confidence": {
+                              "$ref": "#/components/schemas/Confidence"
+                            },
+                            "basis": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "\\S"
+                            },
+                            "agreedBy": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Agent"
+                              },
+                              "minItems": 1,
+                              "uniqueItems": true
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "overview": {
+                          "type": "object",
+                          "required": [
+                            "purpose",
+                            "background",
+                            "scope",
+                            "out",
+                            "precond",
+                            "doneCond"
+                          ],
+                          "properties": {
+                            "purpose": {
+                              "type": "string"
+                            },
+                            "background": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "out": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "precond": {
+                              "type": "string"
+                            },
+                            "doneCond": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "spec": {
+                          "type": "object",
+                          "required": [
+                            "req",
+                            "work",
+                            "steps",
+                            "inputs",
+                            "outputs",
+                            "files",
+                            "constraints",
+                            "errors",
+                            "docs",
+                            "verify"
+                          ],
+                          "properties": {
+                            "req": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "work": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "steps": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "inputs": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "outputs": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "constraints": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "errors": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "docs": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "verify": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "ac": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "given",
+                              "when",
+                              "then",
+                              "method"
+                            ],
+                            "properties": {
+                              "given": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "when": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "then": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "method": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "outputs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "name",
+                              "kind",
+                              "required",
+                              "verify",
+                              "delivered"
+                            ],
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "verify": {
+                                "type": "string"
+                              },
+                              "delivered": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "checklist": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "content",
+                              "required"
+                            ],
+                            "properties": {
+                              "content": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "required": {
+                                "type": "boolean"
+                              },
+                              "verifyMethod": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "grades": {
+                          "type": "object",
+                          "required": [
+                            "dev",
+                            "qa"
+                          ],
+                          "properties": {
+                            "dev": {
+                              "type": "object",
+                              "required": [
+                                "modelId",
+                                "effort",
+                                "reason"
+                              ],
+                              "properties": {
+                                "modelId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "effort": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "qa": {
+                              "type": "object",
+                              "required": [
+                                "modelId",
+                                "effort",
+                                "reason"
+                              ],
+                              "properties": {
+                                "modelId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "effort": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "subagents": {
+                          "type": "object",
+                          "required": [
+                            "dev",
+                            "qa",
+                            "basis"
+                          ],
+                          "properties": {
+                            "dev": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Id"
+                              }
+                            },
+                            "qa": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/Id"
+                              }
+                            },
+                            "basis": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "splitBasis": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "judgedRules": {
+                          "type": "object",
+                          "required": [
+                            "schemaVersion",
+                            "items"
+                          ],
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "rule",
+                                  "result",
+                                  "agreedBy",
+                                  "basis",
+                                  "judgedAt",
+                                  "sourceRef"
+                                ],
+                                "properties": {
+                                  "rule": {
+                                    "enum": [
+                                      "revert",
+                                      "contract",
+                                      "refactor"
+                                    ]
+                                  },
+                                  "result": {
+                                    "enum": [
+                                      "met",
+                                      "not_met"
+                                    ]
+                                  },
+                                  "agreedBy": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/Agent"
+                                    },
+                                    "minItems": 2,
+                                    "uniqueItems": true
+                                  },
+                                  "basis": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "\\S"
+                                  },
+                                  "judgedAt": {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  "sourceRef": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$",
+                                    "description": "판단 입력 지문: sha256:<64 lowercase hex>. 일반 규칙은 JudgedContent를 RFC 8785 JCS로 직렬화한 UTF-8의 SHA-256이다. 분할 전체 판단은 기존 splitSubjectHash(판단을 뺀 ops + splitTasks의 JCS SHA-256)다. 서버 계산과 다르면 VERSION_CONFLICT이며 판단을 저장하지 않는다."
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "maxItems": 3
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "conflictGroup": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "\\S"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "designItems": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "itemKey",
+                              "change"
+                            ],
+                            "properties": {
+                              "itemKey": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "change": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "deps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "predRef",
+                        "succRef",
+                        "depType"
+                      ],
+                      "properties": {
+                        "predRef": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "succRef": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "depType": {
+                          "$ref": "#/components/schemas/DepType"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "judgements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "target",
+                        "judgedRules"
+                      ],
+                      "properties": {
+                        "target": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "judgedRules": {
+                          "type": "object",
+                          "required": [
+                            "schemaVersion",
+                            "items"
+                          ],
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "rule",
+                                  "result",
+                                  "agreedBy",
+                                  "basis",
+                                  "judgedAt",
+                                  "sourceRef"
+                                ],
+                                "properties": {
+                                  "rule": {
+                                    "enum": [
+                                      "revert",
+                                      "contract",
+                                      "refactor"
+                                    ]
+                                  },
+                                  "result": {
+                                    "enum": [
+                                      "met",
+                                      "not_met"
+                                    ]
+                                  },
+                                  "agreedBy": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/Agent"
+                                    },
+                                    "minItems": 2,
+                                    "uniqueItems": true
+                                  },
+                                  "basis": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "\\S"
+                                  },
+                                  "judgedAt": {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  "sourceRef": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$",
+                                    "description": "판단 입력 지문: sha256:<64 lowercase hex>. 일반 규칙은 JudgedContent를 RFC 8785 JCS로 직렬화한 UTF-8의 SHA-256이다. 분할 전체 판단은 기존 splitSubjectHash(판단을 뺀 ops + splitTasks의 JCS SHA-256)다. 서버 계산과 다르면 VERSION_CONFLICT이며 판단을 저장하지 않는다."
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "maxItems": 3
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "disagreements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "target",
+                        "rule",
+                        "results"
+                      ],
+                      "properties": {
+                        "target": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "rule": {
+                          "enum": [
+                            "revert",
+                            "contract",
+                            "refactor"
+                          ]
+                        },
+                        "results": {
+                          "type": "object",
+                          "required": [
+                            "Claude",
+                            "Codex"
+                          ],
+                          "properties": {
+                            "Claude": {
+                              "enum": [
+                                "met",
+                                "not_met"
+                              ]
+                            },
+                            "Codex": {
+                              "enum": [
+                                "met",
+                                "not_met"
+                              ]
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "bases": {
+                          "type": "object",
+                          "properties": {
+                            "Claude": {
+                              "type": "string"
+                            },
+                            "Codex": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "rejudgedAt": {
+                          "$ref": "#/components/schemas/Timestamp"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "「부분 수정」 결과(2026-12-02 owner 결정). 바뀐 Task·새 Task(합의 추정·판단 포함)와 고친 뒤 관계 전체. 서버가 수정 범위를 검사하고 새 초안 revision으로 저장",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "revision"
+                  ],
+                  "properties": {
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "IDEMPOTENCY_KEY_REQUIRED, VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "RUNNER_UNAUTHORIZED"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "NOT_FOUND"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "EPOCH_MISMATCH, EXTERNAL_WRITE_BLOCKED, IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, LEASE_LOST, VERSION_CONFLICT"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "RATE_LIMITED"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "IDEMPOTENCY_KEY_REQUIRED",
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "RUNNER_UNAUTHORIZED"
+          ],
+          "404": [
+            "NOT_FOUND"
+          ],
+          "409": [
+            "EPOCH_MISMATCH",
+            "EXTERNAL_WRITE_BLOCKED",
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_TRANSITION",
+            "LEASE_LOST",
+            "VERSION_CONFLICT"
+          ],
+          "429": [
+            "RATE_LIMITED"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
     "/api/planning/bootstrap/{jobId}/tech": {
       "post": {
         "operationId": "submitTechProposals",
@@ -39116,6 +40178,763 @@
                           "additionalProperties": false
                         },
                         "minItems": 1
+                      },
+                      "draft": {
+                        "type": "object",
+                        "required": [
+                          "phases",
+                          "wps",
+                          "tasks",
+                          "deps"
+                        ],
+                        "properties": {
+                          "phases": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "title"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "wps": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "phaseRef",
+                                "title"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "phaseRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "tasks": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "wpRef",
+                                "title",
+                                "workType",
+                                "primaryDomain",
+                                "relatedDomains",
+                                "priority",
+                                "assigneeAgent",
+                                "verifierAgent",
+                                "estimate",
+                                "outputs",
+                                "checklist",
+                                "grades",
+                                "subagents",
+                                "splitBasis",
+                                "conflictGroup",
+                                "designItems"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "wpRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "workType": {
+                                  "$ref": "#/components/schemas/WorkType"
+                                },
+                                "primaryDomain": {
+                                  "$ref": "#/components/schemas/Domain"
+                                },
+                                "relatedDomains": {
+                                  "type": "array",
+                                  "items": {
+                                    "$ref": "#/components/schemas/Domain"
+                                  }
+                                },
+                                "priority": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 3
+                                },
+                                "assigneeAgent": {
+                                  "$ref": "#/components/schemas/Agent"
+                                },
+                                "verifierAgent": {
+                                  "$ref": "#/components/schemas/Agent"
+                                },
+                                "estimate": {
+                                  "type": "object",
+                                  "required": [
+                                    "estHours",
+                                    "loHours",
+                                    "hiHours",
+                                    "confidence",
+                                    "basis",
+                                    "agreedBy"
+                                  ],
+                                  "properties": {
+                                    "independentEstimates": {
+                                      "type": "object",
+                                      "required": [
+                                        "Claude",
+                                        "Codex"
+                                      ],
+                                      "properties": {
+                                        "Claude": {
+                                          "type": "object",
+                                          "required": [
+                                            "estHours",
+                                            "loHours",
+                                            "hiHours",
+                                            "confidence",
+                                            "basis"
+                                          ],
+                                          "properties": {
+                                            "estHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "loHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "hiHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "tokensK": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "confidence": {
+                                              "$ref": "#/components/schemas/Confidence"
+                                            },
+                                            "basis": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "pattern": "\\S"
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "Codex": {
+                                          "type": "object",
+                                          "required": [
+                                            "estHours",
+                                            "loHours",
+                                            "hiHours",
+                                            "confidence",
+                                            "basis"
+                                          ],
+                                          "properties": {
+                                            "estHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "loHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "hiHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "tokensK": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "confidence": {
+                                              "$ref": "#/components/schemas/Confidence"
+                                            },
+                                            "basis": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "pattern": "\\S"
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "estHours": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "loHours": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "hiHours": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "tokensK": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "confidence": {
+                                      "$ref": "#/components/schemas/Confidence"
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    },
+                                    "agreedBy": {
+                                      "type": "array",
+                                      "items": {
+                                        "$ref": "#/components/schemas/Agent"
+                                      },
+                                      "minItems": 1,
+                                      "uniqueItems": true
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "overview": {
+                                  "type": "object",
+                                  "required": [
+                                    "purpose",
+                                    "background",
+                                    "scope",
+                                    "out",
+                                    "precond",
+                                    "doneCond"
+                                  ],
+                                  "properties": {
+                                    "purpose": {
+                                      "type": "string"
+                                    },
+                                    "background": {
+                                      "type": "string"
+                                    },
+                                    "scope": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "out": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "precond": {
+                                      "type": "string"
+                                    },
+                                    "doneCond": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "spec": {
+                                  "type": "object",
+                                  "required": [
+                                    "req",
+                                    "work",
+                                    "steps",
+                                    "inputs",
+                                    "outputs",
+                                    "files",
+                                    "constraints",
+                                    "errors",
+                                    "docs",
+                                    "verify"
+                                  ],
+                                  "properties": {
+                                    "req": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "work": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "steps": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "inputs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "outputs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "files": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "constraints": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "errors": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "docs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "verify": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "ac": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "given",
+                                      "when",
+                                      "then",
+                                      "method"
+                                    ],
+                                    "properties": {
+                                      "given": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "when": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "then": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "method": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "outputs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "name",
+                                      "kind",
+                                      "required",
+                                      "verify",
+                                      "delivered"
+                                    ],
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "kind": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "verify": {
+                                        "type": "string"
+                                      },
+                                      "delivered": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "checklist": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "content",
+                                      "required"
+                                    ],
+                                    "properties": {
+                                      "content": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "verifyMethod": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "grades": {
+                                  "type": "object",
+                                  "required": [
+                                    "dev",
+                                    "qa"
+                                  ],
+                                  "properties": {
+                                    "dev": {
+                                      "type": "object",
+                                      "required": [
+                                        "modelId",
+                                        "effort",
+                                        "reason"
+                                      ],
+                                      "properties": {
+                                        "modelId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "effort": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "reason": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "qa": {
+                                      "type": "object",
+                                      "required": [
+                                        "modelId",
+                                        "effort",
+                                        "reason"
+                                      ],
+                                      "properties": {
+                                        "modelId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "effort": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "reason": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "subagents": {
+                                  "type": "object",
+                                  "required": [
+                                    "dev",
+                                    "qa",
+                                    "basis"
+                                  ],
+                                  "properties": {
+                                    "dev": {
+                                      "type": "array",
+                                      "items": {
+                                        "$ref": "#/components/schemas/Id"
+                                      }
+                                    },
+                                    "qa": {
+                                      "type": "array",
+                                      "items": {
+                                        "$ref": "#/components/schemas/Id"
+                                      }
+                                    },
+                                    "basis": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "splitBasis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "judgedRules": {
+                                  "type": "object",
+                                  "required": [
+                                    "schemaVersion",
+                                    "items"
+                                  ],
+                                  "properties": {
+                                    "schemaVersion": {
+                                      "type": "number",
+                                      "const": 1
+                                    },
+                                    "items": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": [
+                                          "rule",
+                                          "result",
+                                          "agreedBy",
+                                          "basis",
+                                          "judgedAt",
+                                          "sourceRef"
+                                        ],
+                                        "properties": {
+                                          "rule": {
+                                            "enum": [
+                                              "revert",
+                                              "contract",
+                                              "refactor"
+                                            ]
+                                          },
+                                          "result": {
+                                            "enum": [
+                                              "met",
+                                              "not_met"
+                                            ]
+                                          },
+                                          "agreedBy": {
+                                            "type": "array",
+                                            "items": {
+                                              "$ref": "#/components/schemas/Agent"
+                                            },
+                                            "minItems": 2,
+                                            "uniqueItems": true
+                                          },
+                                          "basis": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "pattern": "\\S"
+                                          },
+                                          "judgedAt": {
+                                            "$ref": "#/components/schemas/Timestamp"
+                                          },
+                                          "sourceRef": {
+                                            "type": "string",
+                                            "pattern": "^sha256:[0-9a-f]{64}$",
+                                            "description": "판단 입력 지문: sha256:<64 lowercase hex>. 일반 규칙은 JudgedContent를 RFC 8785 JCS로 직렬화한 UTF-8의 SHA-256이다. 분할 전체 판단은 기존 splitSubjectHash(판단을 뺀 ops + splitTasks의 JCS SHA-256)다. 서버 계산과 다르면 VERSION_CONFLICT이며 판단을 저장하지 않는다."
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 3
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "conflictGroup": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "designItems": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "itemKey",
+                                      "change"
+                                    ],
+                                    "properties": {
+                                      "itemKey": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "change": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "deps": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "predRef",
+                                "succRef",
+                                "depType"
+                              ],
+                              "properties": {
+                                "predRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "succRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "depType": {
+                                  "$ref": "#/components/schemas/DepType"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "revise": {
+                    "type": "object",
+                    "required": [
+                      "revision",
+                      "targets",
+                      "instruction",
+                      "holds",
+                      "draft"
+                    ],
+                    "properties": {
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      },
+                      "targets": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "minItems": 1
+                      },
+                      "instruction": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "holds": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "ref",
+                            "rule",
+                            "reason"
+                          ],
+                          "properties": {
+                            "ref": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "\\S"
+                            },
+                            "rule": {
+                              "enum": [
+                                "revert",
+                                "contract",
+                                "refactor"
+                              ]
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          }
+                        }
                       },
                       "draft": {
                         "type": "object",
@@ -47763,6 +49582,7 @@
                             "tech",
                             "draft",
                             "rejudge",
+                            "revise",
                             "approve"
                           ]
                         },
@@ -47852,7 +49672,8 @@
                           "wps",
                           "tasks",
                           "deps",
-                          "splitCheck"
+                          "splitCheck",
+                          "holds"
                         ],
                         "properties": {
                           "phases": {
@@ -48703,6 +50524,56 @@
                               "additionalProperties": false
                             }
                           },
+                          "revised": {
+                            "type": "object",
+                            "required": [
+                              "from",
+                              "targets",
+                              "changed",
+                              "added",
+                              "relations"
+                            ],
+                            "properties": {
+                              "from": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "targets": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "changed": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "added": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "relations": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              }
+                            },
+                            "additionalProperties": false
+                          },
                           "splitCheck": {
                             "type": "object",
                             "required": [
@@ -48726,6 +50597,38 @@
                                 "minimum": 0,
                                 "maximum": 9007199254740991
                               }
+                            }
+                          },
+                          "holds": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "rule",
+                                "code"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "rule": {
+                                  "enum": [
+                                    "revert",
+                                    "contract",
+                                    "refactor"
+                                  ]
+                                },
+                                "code": {
+                                  "enum": [
+                                    "JUDGEMENT_MISSING",
+                                    "JUDGEMENT_NOT_MET"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": false
                             }
                           }
                         }
@@ -48810,6 +50713,7 @@
                                   "tech",
                                   "draft",
                                   "rejudge",
+                                  "revise",
                                   "approve"
                                 ]
                               },

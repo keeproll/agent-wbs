@@ -373,6 +373,16 @@
   - 다시 물을 항목이 없으면 409 `INVALID_TRANSITION`, revision이 다르면 409 `VERSION_CONFLICT`.
   - 실패·사용량 소진이면 단계만 「실패」로 두고 초안은 그대로 승인 대기다. 자동으로 다시 하지 않는다. 팀장이 다시 누르면 같은 요청이라 이미 받은 답은 다시 사지 않는다(PR #50 저장 키 규칙).
   - 왜: 재분석은 WBS 전체를 새로 만들어 매번 다른 곳에서 의견 다름이 생겼다(운영 r2 1건 → r3 3건). 갈린 항목만 다시 물으면 합의된 판단은 그대로 둘 수 있다.
+- POST `/api/project/bootstrap/revise` `{revision,targets[],instruction}`★ — 「부분 수정」(가이드 밖 owner 결정 2026-12-02) → 202 `{jobId}`
+  - 승인 대기 초안에서 팀장이 고른 Task(1~20개, 초안 참조 이름 `ref`)와 수정 지시(1~2000자)를 받는다. Planning이 그 Task만 고친다.
+  - 고칠 수 있는 범위: 고른 Task의 내용 전체, 고른 Task와 선행 관계로 바로 이어진 Task(이웃)의 범위·명세·인수 조건(AC), 새 Task 추가.
+    - 이웃의 이름·산출물·설계 항목·충돌 묶음은 바꿀 수 없다. 선행 관계를 더하거나 뺄 때는 한쪽 끝이 고른 Task나 새 Task여야 한다.
+    - 왜: 범위를 좁혀야 나머지 Task의 합의된 추정·판단·팀장 결정을 그대로 둘 수 있다. 재분석처럼 WBS 전체를 다시 만들면 매번 다른 곳에서 새 문제가 생겼다(운영 r6).
+  - 같은 bootstrap 작업의 `revise` 단계로 돈다. 이 단계 행은 처음 요청할 때 생긴다(옛 초안도 그대로 쓸 수 있다). 진행 화면(PR #45)에 「부분 수정」으로 보인다.
+  - 작업 내용(`payload.revise`)은 `{revision, targets, instruction, holds, draft}`다. `holds`는 고른 Task 중 지금 승인을 막는 항목과 그 이유다. Planning이 무엇을 고쳐야 하는지 알게 하려고 넣는다.
+  - 유료 호출: 수정 1번 + 작업량 추정 2번(Agent마다 1번) + 분할 판단 2번 = 보통 5번이다. 바뀐 Task가 여러 개여도 추정·판단은 한 번에 묻는다. 답 형식이 틀리면 호출마다 형식 수정을 최대 1번 더 요청하므로 최대 10번이다. 바뀐 Task·새 Task가 없으면 추정은 묻지 않는다.
+  - 빈 지시·Task 0개·21개 이상·중복은 400 `VALIDATION_FAILED`. 초안에 없는 Task는 400(`path: targets.N`). revision이 다르면 409 `VERSION_CONFLICT`. 승인 대기가 아니거나 다른 요청이 돌고 있으면 409 `INVALID_TRANSITION`.
+  - 실패·사용량 소진이면 단계만 「실패」로 두고 초안은 그대로 승인 대기다. 같은 Task·같은 지시로 다시 요청하면 이미 받은 답은 다시 사지 않는다(PR #50 저장 키 규칙).
 - POST `/api/project/bootstrap/lead-decision` `{revision,target,rule,result,reason}`★ — 「팀장 결정」(가이드 밖 owner 결정 2026-12-02) → 200 `{revision}`
   - 「다시 판단」 뒤에도 두 Agent의 결론이 갈린 항목에만 받는다. 한 번도 다시 판단하지 않은 항목은 409 `INVALID_TRANSITION`.
   - `result`는 `met`(충족)·`not_met`(불충족), `reason`(사유)은 필수, 300자 이하. 비면 400 `VALIDATION_FAILED`(`path: reason`).
@@ -918,6 +928,14 @@ Planning Agent(계획을 세우는 Agent)가 결과를 보고하는 API다.
   - `judgements`: 다시 합의한 판단. 요청한 (Task, 규칙)만 받는다. 밖이면 400 `VALIDATION_FAILED`(`rule: asked`). 내용 지문이 초안과 다르면 409 `VERSION_CONFLICT`.
   - `disagreements`: 다시 갈린 항목. 서버가 `rejudgedAt`(다시 판단한 시각)을 붙인다. 이 표시가 있어야 팀장 결정을 받는다.
   - 서버는 합의된 기존 판단에 새 판단을 합쳐 초안의 새 revision을 만든다. 초안 내용은 같으므로 `subjectHash`도 그대로다. 그 사이 초안 revision이 바뀌었으면 409 `VERSION_CONFLICT`.
+- POST `/planning/bootstrap/:jobId/revise`★ `{fence,revision,tasks[],deps[],judgements[{target,judgedRules}],disagreements[]}` → 201 `{revision}` (2026-12-02 owner 결정)
+  - 「부분 수정」 Runner 작업의 결과다. `resumeStep`은 `revise`다.
+  - `tasks`: 내용이 바뀐 Task와 새 Task만. 두 Agent가 합의한 추정과 판단(`judgedRules`)을 함께 보낸다. 바뀌지 않은 Task를 보내면 400(`rule: unchanged`).
+  - `deps`: 고친 뒤의 선행 관계 전체.
+  - `judgements`: 내용은 그대로이고 선행 관계만 바뀐 Task의 새 판단. 그런 Task가 아니면 400(`rule: asked`).
+  - 서버가 범위를 다시 검사한다. 고른 Task·이웃 밖의 변경, 이웃의 고정 칸 변경, 고른 Task·새 Task에 닿지 않는 선행 관계 변경, 고른 Task와 이어지지 않는 새 Task는 400 `VALIDATION_FAILED`(`rule: scope`). 고친 내용이 없으면 400(`rule: noChange`).
+  - 서버는 바뀌지 않은 Task의 판단·팀장 결정·의견 다름을 그대로 두고, 다시 판단한 Task의 것만 바꿔 초안의 새 revision을 만든다. 새 초안에는 `revised{from,targets,changed,added,relations}`가 붙는다.
+  - 판단 지문이 고친 내용과 다르면 409 `VERSION_CONFLICT`. 그 사이 초안 revision이 바뀌었어도 409 `VERSION_CONFLICT`.
 - POST `/planning/bootstrap/:jobId/tech`★
   - 기술 결정 제안(근거·대안)
 - POST `/planning/sessions`★ · `/:id/analyses` · `/:id/reviews`

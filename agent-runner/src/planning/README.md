@@ -65,6 +65,14 @@ const outcome = await runPlanningJob(job, {
    - 결과는 `POST /planning/bootstrap/:jobId/rejudge`로 보낸다. 처음 판단과 같은 합의 규칙(`consensus.ts`)을 쓰고, 물은 항목 밖의 답은 버린다.
    - 실패해도 초안은 그대로다. 팀장이 다시 누르면 같은 입력이라 이미 받은 답을 다시 사지 않는다.
 
+10. `revise` 부분 수정(가이드 밖 owner 결정 2026-12-02, `revise.ts`)
+   - 팀장이 승인 대기 초안에서 Task를 고르고 수정 지시를 적어 「부분 수정」을 요청하면 서버가 `resumeStep=revise`인 새 job을 만든다. 작업 내용 `payload.revise`는 `{revision, targets, instruction, holds, draft}`이다.
+   - 작성자 Agent에게 한 번 묻는다(`reviseDraft`). 답은 고친 Task·새 Task(`tasks`)와 더하거나 뺄 선행 관계(`depsAdd`·`depsRemove`)뿐이다.
+   - 범위 검사(`mergeRevise`)는 서버와 같다. 고른 Task는 전부, 이웃(선행 관계로 바로 이어진 Task)은 범위·명세·AC만, 새 Task는 고른 Task와 이어져야 한다. 선행 관계를 바꿀 때는 한쪽 끝이 고른 Task나 새 Task여야 한다. 순환도 막는다. 어기면 형식 수정과 같이 한 번 더 묻는다.
+   - 내용이 바뀐 Task와 새 Task는 두 Agent에게 추정(`run.both('작업량 추정')`)을 한 번에 묻는다. 거기에 선행 관계만 바뀐 Task를 더해 분할 판단(`run.both('분할 규칙 판단')`)을 한 번에 묻는다. 유료 호출은 보통 5번, 최대 10번이다.
+   - 왜 선행 관계만 바뀐 Task도 다시 판단하나: 규칙 5(혼자 되돌릴 수 있음)·7(공유 계약 변경은 따로)은 그 Task의 선행·후행 목록을 보고 판단한다. 그러나 이 목록은 판단 지문(`subjectHash`)에 들어가지 않아, 다시 묻지 않으면 옛 관계로 한 판단이 그대로 남는다.
+   - 결과는 `POST /planning/bootstrap/:jobId/revise`로 보낸다. 실패해도 초안은 그대로다. 같은 요청을 다시 하면 이미 받은 답을 다시 사지 않는다.
+
 재분석(`runNo` 2 이상)은 Codex 분석부터 다시 한다. 확정된 기술 결정은 유지하므로 기술 결정을 다시 제안하지 않는다(G§4.2).
 
 #### 기술 결정 스냅샷 지시문(`decisionGuide`)

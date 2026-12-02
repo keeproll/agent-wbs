@@ -1146,6 +1146,171 @@
   }
  },
  {
+  "id": "submitRevise",
+  "params": {
+   "jobId": "job-1"
+  },
+  "body": {
+   "fence": 1,
+   "revision": 6,
+   "tasks": [
+    {
+     "ref": "T1",
+     "wpRef": "W1",
+     "title": "Monorepo 구성 · /health 계약 반영",
+     "workType": "Configuration",
+     "primaryDomain": "DevOps",
+     "relatedDomains": [
+      "Common"
+     ],
+     "priority": 1,
+     "assigneeAgent": "Claude",
+     "verifierAgent": "Codex",
+     "estimate": {
+      "estHours": 2,
+      "loHours": 1,
+      "hiHours": 4,
+      "tokensK": 120,
+      "confidence": "중",
+      "basis": "유사 작업 기준",
+      "agreedBy": [
+       "Codex",
+       "Claude"
+      ]
+     },
+     "ac": [
+      {
+       "given": "클린",
+       "when": "빌드",
+       "then": "0",
+       "method": "명령"
+      }
+     ],
+     "outputs": [
+      {
+       "name": "package.json",
+       "kind": "설정",
+       "required": true,
+       "verify": "",
+       "delivered": false
+      }
+     ],
+     "checklist": [
+      {
+       "content": "설치",
+       "required": true
+      }
+     ],
+     "grades": {
+      "dev": {
+       "modelId": "model-a",
+       "effort": "high",
+       "reason": "보통 난이도"
+      },
+      "qa": {
+       "modelId": "model-a",
+       "effort": "high",
+       "reason": "보통 난이도"
+      }
+     },
+     "subagents": {
+      "dev": [],
+      "qa": [
+       "qa-verifier"
+      ],
+      "basis": "검증"
+     },
+     "splitBasis": "목적 하나",
+     "conflictGroup": null,
+     "designItems": []
+    },
+    {
+     "ref": "T-NEW-1",
+     "wpRef": "W1",
+     "title": "/health 응답 계약",
+     "workType": "Configuration",
+     "primaryDomain": "DevOps",
+     "relatedDomains": [
+      "Common"
+     ],
+     "priority": 1,
+     "assigneeAgent": "Claude",
+     "verifierAgent": "Codex",
+     "estimate": {
+      "estHours": 2,
+      "loHours": 1,
+      "hiHours": 4,
+      "tokensK": 120,
+      "confidence": "중",
+      "basis": "유사 작업 기준",
+      "agreedBy": [
+       "Codex",
+       "Claude"
+      ]
+     },
+     "ac": [
+      {
+       "given": "클린",
+       "when": "빌드",
+       "then": "0",
+       "method": "명령"
+      }
+     ],
+     "outputs": [
+      {
+       "name": "package.json",
+       "kind": "설정",
+       "required": true,
+       "verify": "",
+       "delivered": false
+      }
+     ],
+     "checklist": [
+      {
+       "content": "설치",
+       "required": true
+      }
+     ],
+     "grades": {
+      "dev": {
+       "modelId": "model-a",
+       "effort": "high",
+       "reason": "보통 난이도"
+      },
+      "qa": {
+       "modelId": "model-a",
+       "effort": "high",
+       "reason": "보통 난이도"
+      }
+     },
+     "subagents": {
+      "dev": [],
+      "qa": [
+       "qa-verifier"
+      ],
+      "basis": "검증"
+     },
+     "splitBasis": "목적 하나",
+     "conflictGroup": null,
+     "designItems": []
+    }
+   ],
+   "deps": [
+    {
+     "predRef": "T-NEW-1",
+     "succRef": "T1",
+     "depType": "FS"
+    }
+   ],
+   "judgements": [],
+   "disagreements": []
+  },
+  "status": 201,
+  "response": {
+   "revision": 7
+  }
+ },
+ {
   "id": "createPlanningSession",
   "body": {
    "jobId": "job-1",
