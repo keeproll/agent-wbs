@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from '@awbs/db';
-import type { JudgedRules, SplitJudgements } from '@awbs/shared';
+import { independentEstimateBounds, type IndependentEstimates, type JudgedRules, type SplitJudgements } from '@awbs/shared';
 import { HOLD_ERROR, inputErrors, isTimestamp, OPERATIONS, type WireProposalOp } from '@awbs/shared/api';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { inEpoch } from '../platform/transaction.ts';
@@ -374,8 +374,8 @@ export function registerPlanningRoutes(app: FastifyInstance, pool: Pool): void {
 
     route('submitEstimates', 'Planning 추정 등록', async (request) => {
       const client = clientOf(request);
-      const body = request.body as { jobId: string; fence: number; items: { taskKey: string; estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: string; basis: string; agreedBy: string[] }[] };
-      const errors = body.items.flatMap((item, index) => (item.loHours <= item.estHours && item.estHours <= item.hiHours ? []
+      const body = request.body as { jobId: string; fence: number; items: { taskKey: string; estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: string; basis: string; agreedBy: string[]; independentEstimates?: IndependentEstimates }[] };
+      const errors = body.items.flatMap((item, index) => (item.loHours <= item.estHours && item.estHours <= item.hiHours && independentEstimateBounds(item.independentEstimates) ? []
         : [{ path: `items.${String(index)}`, rule: 'estimateBounds', message: '추정은 낙관 ≤ 예상 ≤ 비관이어야 합니다.' }]));
       if (errors.length) throw new TaskError('VALIDATION_FAILED', {}, errors);
       const job = await assertJob(client, body.jobId, body.fence);
@@ -387,8 +387,8 @@ export function registerPlanningRoutes(app: FastifyInstance, pool: Pool): void {
         await assertGradeChange(client, job.payload, task.id);
         // 완료 Task의 추정은 바꾸지 않는다(P TASK-0012 「완료 Task 거부」). 계약에 전용 코드가 없어 상태 불일치로 답한다.
         if (task.status === 'done') throw new TaskError('INVALID_TRANSITION', { taskKey: item.taskKey, status: task.status }, [], '완료된 Task는 다시 추정하지 않습니다.');
-        await client.query('insert into task_estimates(project_id,task,est,lo,hi,tokens_k,confidence,basis,agreed_by) values($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-          [projectId, task.id, item.estHours, item.loHours, item.hiHours, item.tokensK ?? null, item.confidence, item.basis, item.agreedBy.join(',')]);
+        await client.query('insert into task_estimates(project_id,task,est,lo,hi,tokens_k,confidence,basis,agreed_by,independent_estimates) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)',
+          [projectId, task.id, item.estHours, item.loHours, item.hiHours, item.tokensK ?? null, item.confidence, item.basis, item.agreedBy.join(','), item.independentEstimates ? JSON.stringify(item.independentEstimates) : null]);
         await client.query(`insert into task_history(project_id,at,actor,task,kind,text,after,ref)
           values($1,greatest(clock_timestamp(),(select updated_at+interval '1 microsecond' from tasks where id=$2)),$3,$2,'추정',$4,$5::jsonb,'{"field":"estimate"}'::jsonb)`,
         [projectId, task.id, PLANNING, `추정 ${String(item.estHours)}h (${String(item.loHours)}~${String(item.hiHours)}h, 신뢰도 ${item.confidence})`, JSON.stringify({ est: item.estHours, lo: item.loHours, hi: item.hiHours })]);

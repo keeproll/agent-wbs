@@ -4,6 +4,7 @@ import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { ProjectError } from './errors.ts';
 import { BOOT_STEPS, INPUT_STEPS, LEAD_STEPS, waitingForLead, type StepStatus } from './steps.ts';
 import { techSnapshot, wbsSnapshot } from '../planning/job-snapshot.ts';
+import { splitSettings } from './service.ts';
 
 /*
  * Planning 작업(planning_jobs)과 Runner job(runner_jobs)의 관계.
@@ -130,7 +131,9 @@ export async function followUpJob(db: Db, job: PlanningJob, epoch: number, chang
     `select v,commit_sha,(select commit_sha from input_versions p where p.project_id=i.project_id and p.v=i.v-1) previous
      from input_versions i where project_id=$1 and ($2<>'bootstrap' or v=1) and ($3::int is null or v=$3) order by v desc limit 1`, [job.project_id, job.kind, version ?? null])).rows[0];
   if (!input || job.kind === 'input_diff' && !input.previous) throw new ProjectError('INVALID_TRANSITION', { message: '분석할 입력 버전과 이전 입력을 확인할 수 없습니다.' });
+  const { maxHours, maxFiles } = await splitSettings(db);
   const context = job.kind === 'input_diff' ? { wbs: await wbsSnapshot(db, job.project_id) } : {
+    splitSettings: { maxHours, maxFiles },
     techConstraints: (await db.query('select id,name,level,condition from tech_constraints where project_id=$1 order by name,id', [job.project_id])).rows,
     // 하위 Agent 사용을 끄면 정의를 넘기지 않는다(B-4). Planning은 빈 목록이면 Task에 하위 Agent를 지정하지 않는다(Runner 초안 검사도 빈 목록 기준).
     subagentDefs: await subagentDesignationAllowed(db)

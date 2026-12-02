@@ -1,5 +1,6 @@
 import {
   checkSplit, JUDGED_RULES, judgementOf, summarizeSplit,
+  independentEstimateBounds, type IndependentEstimates,
   type Agent, type Confidence, type DependencyType, type JudgedRule, type ProposalTask, type SplitSettings, type TechDomain, type WorkType,
 } from '@awbs/shared';
 import type { InputError } from './errors.ts';
@@ -25,7 +26,7 @@ export interface DraftTaskInput {
   priority: number;
   assigneeAgent: Agent;
   verifierAgent: Agent;
-  estimate: { estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: Confidence; basis: string; agreedBy: Agent[] };
+  estimate: { estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: Confidence; basis: string; agreedBy: Agent[]; independentEstimates?: IndependentEstimates };
   overview?: Overview;
   spec?: Partial<Record<string, string[]>>;
   ac?: Ac[];
@@ -83,6 +84,7 @@ export function draftErrors(draft: DraftInput): InputError[] {
     if (task.relatedDomains.includes(task.primaryDomain)) add(`${at}.relatedDomains`, 'primaryDomain', '주 영역은 관련 영역에 넣지 않습니다.');
     const { estHours: est, loHours: lo, hiHours: hi } = task.estimate;
     if (!(lo <= est && est <= hi)) add(`${at}.estimate`, 'range', '낙관 ≤ 예상 ≤ 비관 순서여야 합니다.');
+    if (!independentEstimateBounds(task.estimate.independentEstimates)) add(`${at}.estimate.independentEstimates`, 'range', '각 Agent의 원래 추정도 낙관 ≤ 예상 ≤ 비관 순서여야 합니다.');
     for (const j of duplicates(task.outputs, (o) => o.name)) add(`${at}.outputs.${String(j)}.name`, 'unique', '산출물 이름이 겹칩니다.');
     for (const j of duplicates(task.designItems, (d) => d.itemKey)) add(`${at}.designItems.${String(j)}.itemKey`, 'unique', '설계 항목 키가 겹칩니다.');
     if (task.judgedRules && duplicates(task.judgedRules.items, (item) => item.rule).length) add(`${at}.judgedRules`, 'uniqueRule', '같은 규칙의 판단은 하나만 적습니다.');

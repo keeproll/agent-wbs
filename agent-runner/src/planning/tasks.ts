@@ -7,6 +7,8 @@ import { planningMode, splitWbs } from './payload.ts';
 import { agreeEstimates, agreeJudgements, agreeSplitJudgements } from './consensus.ts';
 import { judgeChanges, plainOps, proposalBind, sendProposal, splitContext } from './input-diff.ts';
 import { splitTasksOf } from './judged.ts';
+import { proposalRelations, withRelations } from './relations.ts';
+import { WORKLOAD_GUIDE } from './workload-guide.ts';
 import { bindingProblem, bound, boundRef, fingerprint, judgedContentHash } from './binding.ts';
 import { PlanningCheckpointError } from './checkpoint.ts';
 import { splitProblem } from './output-contract.ts';
@@ -56,7 +58,10 @@ async function rejudgeTasks(run: JobRun<Job<'planning'>>): Promise<PlanningOutco
       const currentGroup = task.content.conflictGroup;
       const conflictGroup = plan.conflictGroup !== undefined ? plan.conflictGroup : currentGroup ? { name: currentGroup, reason: '기존 충돌 묶음 유지' } : null;
       const shown = shownFor(conflictGroup);
-      const verdicts = rules.length ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, subjects: [{ target: task.taskKey, content: shown }] })) : { Claude: [], Codex: [] };
+      const wbs = run.job.payload.wbs;
+      const relationInput = withRelations([{ target: task.taskKey, content: shown }],
+        wbs?.tasks.map(t => ({ target: t.taskKey, wp: t.wp, workType: t.workType, content: t.taskKey === task.taskKey ? shown : t.content })) ?? [], wbs?.dependencies ?? []);
+      const verdicts = rules.length ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, ...relationInput })) : { Claude: [], Codex: [] };
       // 서버 계약(srv4 fix3): subjectHash와 sourceRef 지문 모두 「변경 후 내용」(새 충돌 묶음 반영)의 서버 계산값이어야 한다.
       const shownHash = judgedContentHash(shown);
       const judged = agreeJudgements([task.taskKey], rules, verdicts, { judgedAt: run.iso(), sourceRef: run.job.id, subjectHash: () => shownHash,
@@ -102,9 +107,11 @@ async function judgeProposal(run: JobRun<Job<'planning'>>, proposal: NonNullable
   const hashOf = new Map(targets.map((t) => [t.target, t.subjectHash]));
   const meta = { judgedAt: run.iso(), sourceRef: run.job.id };
   // 판단 대상은 「변경 후」 내용이다. hash도 작업 payload의 값을 그대로 돌려보낸다(서버가 지금 내용과 대조).
-  const subjects = targets.map((t) => ({ target: t.target, content: t.after }));
+  const plainSubjects = targets.map((t) => ({ target: t.target, content: t.after }));
+  const relationInput = run.job.payload.wbs ? proposalRelations(plainSubjects, run.job.payload.wbs, proposal.ops) : { subjects: plainSubjects };
+  const { subjects } = relationInput;
   const verdicts = rules.length && subjects.length
-    ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, subjects }))
+    ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, ...relationInput }))
     : { Claude: [], Codex: [] };
   const judged = agreeJudgements(subjects.map((s) => s.target), rules, verdicts, { ...meta, subjectHash: (target) => hashOf.get(target) ?? '',
     sourceRefFor: (target) => boundRef(judgedContentHash(afterOf.get(target) as JudgedContent)) });
@@ -179,7 +186,8 @@ export async function runEstimate(run: JobRun<Job<'estimate'>>): Promise<Plannin
     throw new PlanningCheckpointError('저장된 합의 추정의 Task가 이 작업의 Task와 다릅니다.');
   }
   if (!agreed) {
-    const answers = await run.both('작업량 추정', (a) => a.estimate({ jobId: run.job.id, tasks: tasks.map((t) => ({ ref: t.taskKey, content: t.content })), policy }));
+    const answers = await run.both('작업량 추정', (a) => a.estimate({ jobId: run.job.id, workloadGuide: WORKLOAD_GUIDE,
+      ...(policy.splitSettings && { splitSettings: policy.splitSettings }), tasks: tasks.map((t) => ({ ref: t.taskKey, content: t.content })), policy }));
     try { agreed = agreeEstimates(tasks.map((t) => t.taskKey), answers); }
     catch (error) { throw new PlanningAgentFailed('Runner', '추정 합의', error instanceof Error ? error.message : String(error)); }
     await run.checkpoint.saveOutput('estimates:agreed', agreed, isEstimates);

@@ -30,6 +30,7 @@ export function ruleGuide(rules: readonly SplitRule[]) {
   return {
     question: '각 Task가 아래 분할 기준을 지키는지 판단하세요. 규칙 이름(revert·contract·refactor)은 식별자일 뿐이며, 「되돌리는 작업인가」「계약을 바꾸는 작업인가」「리팩터링 작업인가」라는 질문이 아닙니다.',
     basisStyle: BASIS_STYLE,
+    relations: 'subjects의 relations.tasks에는 상대 Task의 target 참조가 있습니다. relationTasks 공통 표에서 target을 찾으세요. contentRef가 있으면 그 값과 target이 같은 subjects의 content를 읽고, content가 있으면 그 본문을 읽으세요. 작업 묶음·유형·상태도 공통 표에서 확인하세요. 관계 정보가 없는 옛 요청은 관계가 없다고 단정하지 마세요.',
     result: {
       met: '이 Task가 그 기준을 지킨다 — 나눌 필요가 없다',
       not_met: '이 Task가 그 기준을 지키지 않는다 — 「위반 예 → 나누는 방법」처럼 나눠야 한다',
@@ -37,7 +38,9 @@ export function ruleGuide(rules: readonly SplitRule[]) {
     rules: rules.map((rule) => {
       const def = RULES[rule] as (typeof RULES)[SplitRule] | undefined;
       if (!def) throw new Error(`분할 규칙 ${String(rule)}의 정의가 없습니다.`);
-      return { rule, ...def };
+      return { rule, ...def, ...(rule === 'revert' && {
+        application: '이 Task를 완료하고 후행 사용처 변경은 아직 적용하지 않은 시점에, 이 Task의 변경 범위만 커밋 하나로 되돌릴 때 평가하세요. 이미 별도 Task로 분리한 선행 공통 코드·타입·DB 스키마·API 계약은 유지한 상태에서 이 Task의 사용처 변경을 되돌립니다. 이미 존재하는 다른 Task를 깨뜨리면 안 됩니다. 선행·후행 관계가 있다는 사실만으로 불충족은 아닙니다. 공통 부분과 사용처를 이 Task가 함께 바꿔 다른 Task를 깨뜨리는지, 제공된 관계와 상대 Task의 계약·명세로 판단하세요. 후행 사용처가 있다는 이유만으로 분리된 선행 계약 Task를 불충족으로 단정하지 마세요. 관계 정보가 부족하면 부족한 전제를 근거에 명시하고 충족을 지어내지 마세요.',
+      }) };
     }),
   };
 }

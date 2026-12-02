@@ -91,7 +91,7 @@ export function agreeSplitJudgements(rules: readonly CpRule[], verdicts: Record<
 }
 
 const CONFIDENCE: Confidence[] = ['하', '중', '상'];
-export interface AgreedEstimate extends EstimateVerdict { agreedBy: AgentName[] }
+export interface AgreedEstimate extends EstimateVerdict { agreedBy: AgentName[]; independentEstimates?: Record<AgentName, Omit<EstimateVerdict, 'ref'>> }
 
 /**
  * 두 Agent의 독립 추정을 합친다. 계획 문서에 합치는 공식이 없어 Runner가 정한 규칙이다(보고서에 적음).
@@ -121,6 +121,11 @@ export function agreeEstimates(refs: readonly string[], verdicts: Record<AgentNa
       confidence: CONFIDENCE[Math.min(CONFIDENCE.indexOf(a.confidence), CONFIDENCE.indexOf(b.confidence))] as Confidence,
       basis: AGENTS.map((agent, i) => `${agent}: ${pair[i]?.basis.trim() ?? ''}`).join('\n'),
       agreedBy: [...AGENTS],
+      independentEstimates: Object.fromEntries(AGENTS.map((agent, i) => {
+        const v = pair[i] as EstimateVerdict;
+        return [agent, { estHours: v.estHours, loHours: v.loHours, hiHours: v.hiHours, confidence: v.confidence, basis: v.basis,
+          ...(v.tokensK !== undefined && { tokensK: v.tokensK }) }];
+      })) as Record<AgentName, Omit<EstimateVerdict, 'ref'>>,
     };
   }).map((agreed) => {
     // 만든 합의도 저장·재사용과 같은 함수로 검사한다.
@@ -156,6 +161,14 @@ export function agreedEstimateProblem(value: unknown): string | null {
   const agreedBy = (value as { agreedBy?: unknown }).agreedBy;
   if (!Array.isArray(agreedBy) || agreedBy.length !== AGENTS.length || !AGENTS.every((agent) => agreedBy.includes(agent))) {
     return `합의 주체가 Claude·Codex 둘이 아닙니다: ${JSON.stringify(agreedBy)}`;
+  }
+  const pair = (value as AgreedEstimate).independentEstimates;
+  if (pair !== undefined) {
+    if (!pair || typeof pair !== 'object') return '원래 추정이 객체가 아닙니다';
+    for (const agent of AGENTS) {
+      const original = pair[agent];
+      if (!original || estimateProblem({ ...original, ref: (value as AgreedEstimate).ref })) return `${agent}의 원래 추정이 올바르지 않습니다`;
+    }
   }
   return null;
 }

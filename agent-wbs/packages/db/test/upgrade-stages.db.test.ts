@@ -93,7 +93,8 @@ test('빈 DB와 0014·0016(master)·0017~0027·M6 중간(0029~0034) 단계 DB, M
     '0050_20261128_remembered_devices',
     '0051_20261129_observation_grades_admin',
     // 재리뷰 P1: 권한 재승인 뒤 정리 명령 세대 다시 기록(0052)
-    '0052_20261129_cleanup_generation']);
+    '0052_20261129_cleanup_generation',
+    '0053_20261202_independent_estimates']);
   // journal 시각 = 1795740000000 + 번호(0021 이후 규칙)
   for (const e of journal.entries.slice(26)) expect(e.when, e.tag).toBe(1795740000000 + Number(e.tag.slice(0, 4)));
   const fresh = await database('fresh');

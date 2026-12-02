@@ -227,8 +227,9 @@ export const RejudgeRequest = Type.Object(
   { title: 'RejudgeRequest', additionalProperties: false },
 );
 /** estimate job의 정책 묶음. 재판단이면 rejudge가 있다. 그 밖의 정책 값은 자유 형식(기존 계약 c.Json과 호환). */
+export const SplitLimits = c.Body({ maxHours: Type.Number({ exclusiveMinimum: 0 }), maxFiles: c.PositiveInt4 });
 export const EstimatePolicy = Type.Object(
-  { rejudge: Type.Optional(RejudgeRequest), gradeChange: Type.Optional(c.Uuid) },
+  { rejudge: Type.Optional(RejudgeRequest), gradeChange: Type.Optional(c.Uuid), splitSettings: Opt(SplitLimits) },
   { title: 'EstimatePolicy', additionalProperties: true },
 );
 /** 규칙 5·7·9의 판단 대상이자 subjectHash 계산 대상(data-model §2.3-1). 범위를 늘리거나 줄이지 않는다. */
@@ -290,9 +291,15 @@ export const TaskEstimateInput = c.Body({
  * 필드 이름·범위는 TaskEstimateInput(updateTask)과 같다. 범위(×0.7~×1.6)·토큰(×140K)·신뢰도 「하」는 서버가 정한다.
  */
 export const TaskCreateEstimateInput = c.Body({ estHours: EditHours });
+const IndependentEstimate = c.Body({
+  estHours: Type.Number({ exclusiveMinimum: 0 }), loHours: Type.Number({ exclusiveMinimum: 0 }), hiHours: Type.Number({ exclusiveMinimum: 0 }),
+  tokensK: Opt(Type.Number({ minimum: 0 })), confidence: c.Confidence, basis: Text,
+});
+export const IndependentEstimates = c.Body({ Claude: IndependentEstimate, Codex: IndependentEstimate });
 export const TaskEstimate = Type.Object({
   estHours: c.Hours, loHours: c.Hours, hiHours: c.Hours, tokensK: Nullable(Type.Number({ minimum: 0 })),
   confidence: c.Confidence, basis: Type.String(), agreedBy: Type.String(), at: c.Timestamp,
+  independentEstimates: Opt(Nullable(IndependentEstimates)),
 }, { title: 'TaskEstimate' });
 export const TaskDetail = Type.Object(
   {
@@ -763,6 +770,7 @@ export const MergeQueueItem = Type.Object(
 
 /* ---- 추정 · 초안 ---- */
 export const Estimate = {
+  independentEstimates: Opt(IndependentEstimates),
   estHours: c.Hours,
   loHours: c.Hours,
   hiHours: c.Hours,

@@ -3,6 +3,7 @@ import type { ClaimedJob, JudgedContent, PlanningProposalOp, WorkType } from '..
 import { SPLIT_RULES, type ProposalOp, type SplitProposalOp } from './agents.ts';
 import { isAnalysisPair, isDiff, isDisagreements } from './guards.ts';
 import type { InputDiffPayload, WbsSnapshot } from './payload.ts';
+import { proposalRelations } from './relations.ts';
 import { LABELS } from './bootstrap.ts';
 import { agreeJudgements, type Disagreement } from './consensus.ts';
 import { bindingProblem, boundRef, fingerprint, judgedContentHash, withoutJudged } from './binding.ts';
@@ -200,7 +201,7 @@ export async function judgeChanges(run: JobRun, ops: readonly AnyOp[], wbs: WbsS
   const { subjects } = result;
   const changed = subjects.filter((s) => !ops.some((op) => op.op === 'add' && op.ref === s.target)).map((s) => s.target);
   if (subjects.length === 0) return { ops: [...ops], taskJudgements: [] as { taskKey: string; judgedRules: unknown }[], disagreements: [] as Disagreement[] };
-  const judgeInput = { rules: SPLIT_RULES, subjects };
+  const judgeInput = { rules: SPLIT_RULES, ...proposalRelations(subjects, wbs, ops, split) };
   const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, ...judgeInput }), judgeInput);
   const fp = new Map(subjects.map((s) => [s.target, judgedContentHash(s.content)]));
   const { records, disagreements } = agreeJudgements(subjects.map((s) => s.target), SPLIT_RULES, verdicts,

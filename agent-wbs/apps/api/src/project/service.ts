@@ -448,8 +448,8 @@ export async function approveBootstrap(db: Db, revision: number) {
         [project.id, id, `CL-${key.slice(5)}-${String(ci + 1)}`, item.content, item.required, item.verifyMethod ?? '', ci]);
     }
     const e = t.estimate;
-    await db.query('insert into task_estimates(project_id,task,est,lo,hi,tokens_k,confidence,basis,agreed_by) values($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-      [project.id, id, e.estHours, e.loHours, e.hiHours, e.tokensK ?? null, e.confidence, e.basis, e.agreedBy.join(' · ')]);
+    await db.query('insert into task_estimates(project_id,task,est,lo,hi,tokens_k,confidence,basis,agreed_by,independent_estimates) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)',
+      [project.id, id, e.estHours, e.loHours, e.hiHours, e.tokensK ?? null, e.confidence, e.basis, e.agreedBy.join(' · '), e.independentEstimates ? JSON.stringify(e.independentEstimates) : null]);
     for (const role of ['dev', 'qa'] as const) {
       const g = t.grades[role];
       await db.query('insert into task_grades(project_id,task,role,model_id,effort,reason,locked,effective_from) values($1,$2,$3,$4,$5,$6,false,clock_timestamp())',

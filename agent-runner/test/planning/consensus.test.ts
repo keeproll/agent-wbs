@@ -67,7 +67,10 @@ describe('추정 합의', () => {
       Claude: [{ ref: 'T1', estHours: 2, loHours: 1.5, hiHours: 3, tokensK: 100, confidence: '상', basis: '화면 2개' }],
       Codex: [{ ref: 'T1', estHours: 3, loHours: 1, hiHours: 5, confidence: '중', basis: 'API 1개' }],
     });
-    expect(merged).toEqual({ ref: 'T1', estHours: 2.5, loHours: 1, hiHours: 5, tokensK: 100, confidence: '중', basis: 'Claude: 화면 2개\nCodex: API 1개', agreedBy: ['Claude', 'Codex'] });
+    expect(merged).toEqual({ ref: 'T1', estHours: 2.5, loHours: 1, hiHours: 5, tokensK: 100, confidence: '중', basis: 'Claude: 화면 2개\nCodex: API 1개', agreedBy: ['Claude', 'Codex'], independentEstimates: {
+      Claude: { estHours: 2, loHours: 1.5, hiHours: 3, tokensK: 100, confidence: '상', basis: '화면 2개' },
+      Codex: { estHours: 3, loHours: 1, hiHours: 5, confidence: '중', basis: 'API 1개' },
+    } });
   });
 
   test('한쪽 추정이 없거나 범위가 뒤집혔으면 합의할 수 없어 오류다', () => {

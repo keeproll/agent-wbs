@@ -32,6 +32,10 @@ export type ClaimedJob = {
   fence: number;
   kind: "bootstrap";
   payload: {
+    splitSettings?: {
+      maxHours: number;
+      maxFiles: number;
+    };
     planningJobId: Id;
     runNo: number;
     version: number;
@@ -105,6 +109,28 @@ export type ClaimedJob = {
   fence: number;
   kind: "planning";
   payload: {
+    wbs?: {
+      phases: ({
+        id: Id;
+        wps: ({
+          id: Id;
+          tasks: (TaskKey)[];
+        })[];
+      })[];
+      tasks: ({
+        taskKey: TaskKey;
+        workType: WorkType;
+        wp: Id;
+        status: TaskStatus;
+        subjectHash: Sha256;
+        content: JudgedContent;
+      })[];
+      dependencies: ({
+        pred: TaskKey;
+        succ: TaskKey;
+        type: DepType;
+      })[];
+    };
     tasks: ({
       taskKey: TaskKey;
       workType: WorkType;
@@ -158,6 +184,28 @@ export type ClaimedJob = {
   fence: number;
   kind: "planning";
   payload: {
+    wbs?: {
+      phases: ({
+        id: Id;
+        wps: ({
+          id: Id;
+          tasks: (TaskKey)[];
+        })[];
+      })[];
+      tasks: ({
+        taskKey: TaskKey;
+        workType: WorkType;
+        wp: Id;
+        status: TaskStatus;
+        subjectHash: Sha256;
+        content: JudgedContent;
+      })[];
+      dependencies: ({
+        pred: TaskKey;
+        succ: TaskKey;
+        type: DepType;
+      })[];
+    };
     tasks: ({
       taskKey: TaskKey;
       workType: WorkType;
@@ -180,6 +228,28 @@ export type ClaimedJob = {
   fence: number;
   kind: "planning";
   payload: {
+    wbs?: {
+      phases: ({
+        id: Id;
+        wps: ({
+          id: Id;
+          tasks: (TaskKey)[];
+        })[];
+      })[];
+      tasks: ({
+        taskKey: TaskKey;
+        workType: WorkType;
+        wp: Id;
+        status: TaskStatus;
+        subjectHash: Sha256;
+        content: JudgedContent;
+      })[];
+      dependencies: ({
+        pred: TaskKey;
+        succ: TaskKey;
+        type: DepType;
+      })[];
+    };
     tasks: ({
       taskKey: TaskKey;
       workType: WorkType;
@@ -377,6 +447,10 @@ export type ErrorResponse = {
 export type EstimatePolicy = {
   rejudge?: RejudgeRequest;
   gradeChange?: Uuid;
+  splitSettings?: {
+    maxHours: number;
+    maxFiles: number;
+  };
   [key: string]: unknown;
 };
 
@@ -2581,6 +2655,24 @@ export interface Operations {
         fence: number;
         items: ({
           taskKey: TaskKey;
+          independentEstimates?: {
+            Claude: {
+              estHours: number;
+              loHours: number;
+              hiHours: number;
+              tokensK?: number;
+              confidence: Confidence;
+              basis: string;
+            };
+            Codex: {
+              estHours: number;
+              loHours: number;
+              hiHours: number;
+              tokensK?: number;
+              confidence: Confidence;
+              basis: string;
+            };
+          };
           estHours: number;
           loHours: number;
           hiHours: number;
@@ -2648,6 +2740,24 @@ export interface Operations {
           assigneeAgent: Agent;
           verifierAgent: Agent;
           estimate: {
+            independentEstimates?: {
+              Claude: {
+                estHours: number;
+                loHours: number;
+                hiHours: number;
+                tokensK?: number;
+                confidence: Confidence;
+                basis: string;
+              };
+              Codex: {
+                estHours: number;
+                loHours: number;
+                hiHours: number;
+                tokensK?: number;
+                confidence: Confidence;
+                basis: string;
+              };
+            };
             estHours: number;
             loHours: number;
             hiHours: number;
@@ -5280,6 +5390,90 @@ export const PLANNING_REPORT_SCHEMAS = {
             "taskKey": {
               "$ref": "#/components/schemas/TaskKey"
             },
+            "independentEstimates": {
+              "type": "object",
+              "required": [
+                "Claude",
+                "Codex"
+              ],
+              "properties": {
+                "Claude": {
+                  "type": "object",
+                  "required": [
+                    "estHours",
+                    "loHours",
+                    "hiHours",
+                    "confidence",
+                    "basis"
+                  ],
+                  "properties": {
+                    "estHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "loHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "hiHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "tokensK": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "confidence": {
+                      "$ref": "#/components/schemas/Confidence"
+                    },
+                    "basis": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "Codex": {
+                  "type": "object",
+                  "required": [
+                    "estHours",
+                    "loHours",
+                    "hiHours",
+                    "confidence",
+                    "basis"
+                  ],
+                  "properties": {
+                    "estHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "loHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "hiHours": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "tokensK": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "confidence": {
+                      "$ref": "#/components/schemas/Confidence"
+                    },
+                    "basis": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
             "estHours": {
               "type": "number",
               "minimum": 0
@@ -5463,6 +5657,90 @@ export const PLANNING_REPORT_SCHEMAS = {
                 "agreedBy"
               ],
               "properties": {
+                "independentEstimates": {
+                  "type": "object",
+                  "required": [
+                    "Claude",
+                    "Codex"
+                  ],
+                  "properties": {
+                    "Claude": {
+                      "type": "object",
+                      "required": [
+                        "estHours",
+                        "loHours",
+                        "hiHours",
+                        "confidence",
+                        "basis"
+                      ],
+                      "properties": {
+                        "estHours": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "loHours": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "hiHours": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "tokensK": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "confidence": {
+                          "$ref": "#/components/schemas/Confidence"
+                        },
+                        "basis": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "Codex": {
+                      "type": "object",
+                      "required": [
+                        "estHours",
+                        "loHours",
+                        "hiHours",
+                        "confidence",
+                        "basis"
+                      ],
+                      "properties": {
+                        "estHours": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "loHours": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "hiHours": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "tokensK": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "confidence": {
+                          "$ref": "#/components/schemas/Confidence"
+                        },
+                        "basis": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
                 "estHours": {
                   "type": "number",
                   "minimum": 0

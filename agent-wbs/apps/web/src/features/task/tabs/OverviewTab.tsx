@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import { ApiError } from '../../../shared/api/client.ts';
 import { useApiQuery } from '../../../shared/api/queries.ts';
 import { formatDateTime } from '../../../shared/format.ts';
+import { estimateComparison } from '../../../shared/estimate-comparison.ts';
 import { BusyButton } from '../../../shared/ui/BusyButton.tsx';
 import { useConfirm } from '../../../shared/ui/feedback.tsx';
 import { designatedLabel } from '../../../shared/subagents.ts';
@@ -68,6 +69,7 @@ export function OverviewTab({ task: t, byKey, nodes, attempts, onOpenTask }: {
                 <span className="kv-l">예상 토큰</span><span className="kv-v mono">{t.estimate?.tokensK === null || t.estimate?.tokensK === undefined ? '—' : `${String(t.estimate.tokensK)}K`}</span>
                 <span className="kv-l">추정 주체 · 신뢰도</span><span className="kv-v">{t.estimate ? <>{t.estimate.agreedBy} · <span className="tag">{String(t.estimate.confidence)}</span></> : '—'}</span>
                 <span className="kv-l">추정 근거</span><span className="kv-v">{t.estimate?.basis || '—'}</span>
+                <span className="kv-l">Agent별 원래 추정</span><span className="kv-v">{t.estimate ? estimateComparison(t.estimate) : '—'}</span>
                 <span className="kv-l">실제 실행</span><span className="kv-v mono">{actualRunLabel(t.actualHours, attempts)}</span>
                 <span className="kv-l">추정 대비 실제</span><span className="kv-v">{actualRatio(t.actualHours, sch.estHours, String(t.lifecycleStatus) === 'done', sch.progressPct)}</span>
                 <span className="kv-l">충돌 묶음</span><span className="kv-v">{t.conflictGroup ?? '없음'}</span>
