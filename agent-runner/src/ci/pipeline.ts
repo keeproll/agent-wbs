@@ -1,4 +1,4 @@
-import { parseDocument } from 'yaml';
+import { isMap, isNode, isScalar, LineCounter, parseDocument } from 'yaml';
 
 export const TASK_STEPS = ['install', 'typecheck', 'lint', 'unit', 'build', 'contract'] as const;
 const STAGES = ['task', 'int', 'night', 'deploy'] as const;
@@ -29,56 +29,78 @@ function screenStep(value: unknown): boolean {
 }
 export interface Pipeline { version: 1; stages: Record<typeof STAGES[number], PipelineStep[]> }
 
-function invalid(): never { throw new TypeError('pipeline.yaml 스키마가 올바르지 않습니다.'); }
-function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid();
-  if (Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key))) return invalid();
-  return value as Record<string, unknown>;
-}
-
 /** main의 정의만 받는다. shell 문자열 대신 명령과 인자를 나눈 argv 배열을 쓴다. */
 export function parsePipeline(source: string): Pipeline {
-  if (Buffer.byteLength(source) > 256 * 1024) return invalid();
-  const document = parseDocument(source, { version: '1.2', schema: 'core', strict: true, uniqueKeys: true, stringKeys: true });
-  if (document.errors.length || document.warnings.length) return invalid();
-  const root = object(document.toJS({ maxAliasCount: 0 }) as unknown, ['version', 'stages']);
-  if (root.version !== 1) return invalid();
-  const stages = object(root.stages, STAGES);
-  const readSteps = (value: unknown, budgets = false): PipelineStep[] => {
-    if (!Array.isArray(value) || value.length === 0) return invalid();
+  if (Buffer.byteLength(source) > 256 * 1024) throw new TypeError('pipeline.yaml은 256 KiB 이하여야 합니다.');
+  const lineCounter = new LineCounter();
+  const document = parseDocument(source, { version: '1.2', schema: 'core', strict: true, uniqueKeys: true, stringKeys: true, lineCounter });
+  type Path = (string | number)[];
+  const invalid = (path: Path, reason: string, offset?: number): never => {
+    const parent = document.getIn(path.slice(0, -1), true);
+    const key = path.at(-1);
+    const node = isMap(parent) ? parent.items.find(pair => isScalar(pair.key) && pair.key.value === key)?.key : document.getIn(path, true);
+    const at = offset ?? (isNode(node) ? node.range?.[0] : undefined);
+    const line = lineCounter.linePos(at ?? 0).line;
+    throw new TypeError(`${line}행 · ${path.length ? path.join('.') : '문서 전체'}: ${reason}`);
+  };
+  const syntax = document.errors[0] ?? document.warnings[0];
+  if (syntax) invalid([], `YAML 문법을 확인하세요. ${syntax.message}`, syntax.pos[0]);
+  let value: unknown;
+  try { value = document.toJS({ maxAliasCount: 0 }); }
+  catch { return invalid([], '별칭(*)은 사용할 수 없습니다. 명령 배열을 각 단계에 직접 적으세요.'); }
+  const object = (value: unknown, keys: readonly string[], path: Path, optional: readonly string[] = []): Record<string, unknown> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid(path, '키와 값으로 된 객체여야 합니다. 목록(-)은 사용할 수 없습니다.');
+    const allowed = [...keys, ...optional];
+    const extra = Object.keys(value).find(key => !allowed.includes(key));
+    if (extra !== undefined) return invalid([...path, extra], `허용하지 않는 키입니다. 허용 키: ${allowed.join(', ')}. 다른 키를 추가하지 마세요.`);
+    const missing = keys.filter(key => !Object.hasOwn(value, key));
+    if (missing.length) return invalid(path, `필수 키 ${missing.join(', ')}이(가) 없습니다.`);
+    return value as Record<string, unknown>;
+  };
+  const root = object(value, ['version', 'stages'], []);
+  if (root.version !== 1) return invalid(['version'], '숫자 1이어야 합니다.');
+  const stages = object(root.stages, STAGES, ['stages']);
+  const readSteps = (stage: typeof STAGES[number]): PipelineStep[] => {
+    const value = stages[stage], path: Path = ['stages', stage];
+    if (!Array.isArray(value) || value.length === 0) return invalid(path, `${STAGE_LABEL[stage]}에는 단계 목록이 하나 이상 있어야 합니다.`);
     const names = new Set<string>();
-    return value.map((entry: unknown) => {
-      const extras = budgets && Boolean(entry) && typeof entry === 'object' ? ['budgetsMs', 'screens'].filter(k => Object.hasOwn(entry as object, k)) : [];
-      const step = object(entry, ['name', 'argv', ...extras]);
-      if (typeof step.name !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(step.name) || names.has(step.name)) return invalid();
+    return value.map((entry: unknown, index) => {
+      const stepPath = [...path, index];
+      const step = object(entry, ['name', 'argv'], stepPath, stage === 'night' ? ['budgetsMs', 'screens'] : []);
+      if (typeof step.name !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(step.name)) return invalid([...stepPath, 'name'], '단계 이름은 영소문자로 시작하는 1~64자의 영소문자·숫자·하이픈이어야 합니다.');
+      if (names.has(step.name)) return invalid([...stepPath, 'name'], `${STAGE_LABEL[stage]}에서 단계 이름 ${step.name}이(가) 중복됩니다.`);
       names.add(step.name);
       if (!Array.isArray(step.argv) || step.argv.length === 0 ||
         step.argv.some((arg: unknown) => typeof arg !== 'string' || arg.includes('\0')) ||
-        typeof step.argv[0] !== 'string' || step.argv[0].trim() === '') return invalid();
+        typeof step.argv[0] !== 'string' || step.argv[0].trim() === '') return invalid([...stepPath, 'argv'], `${STAGE_LABEL[stage]}의 ${step.name}: [명령, 인자, …] 문자열 배열이어야 합니다. 명령은 비울 수 없고 널 문자는 사용할 수 없습니다. 예: [pnpm, run, build].`);
       const result: PipelineStep = { name: step.name, argv: step.argv as [string, ...string[]] };
-      const table = (value: unknown, valid: (key: string, item: unknown) => boolean) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length === 0 ||
-          Object.entries(value).some(([key, item]) => key.trim() === '' || key.length > 200 || !valid(key, item))) return invalid();
+      const table = (field: string, value: unknown, valid: (key: string, item: unknown) => boolean, rule: string) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length === 0) return invalid([...stepPath, field], '항목이 하나 이상 있는 객체여야 합니다.');
+        for (const [key, item] of Object.entries(value)) {
+          if (key.trim() === '' || key.length > 200) return invalid([...stepPath, field, key], '항목 이름은 비어 있지 않은 200자 이하 문자열이어야 합니다.');
+          if (!valid(key, item)) return invalid([...stepPath, field, key], rule);
+        }
         return Object.fromEntries(Object.entries(value)) as Record<string, never>;
       };
-      if (extras.includes('budgetsMs')) result.budgetsMs = table(step.budgetsMs, (_, ms) => Number.isSafeInteger(ms) && (ms as number) >= 1 && (ms as number) <= MAX_BUDGET_MS);
+      if (Object.hasOwn(step, 'budgetsMs')) result.budgetsMs = table('budgetsMs', step.budgetsMs, (_, ms) => Number.isSafeInteger(ms) && (ms as number) >= 1 && (ms as number) <= MAX_BUDGET_MS, '응답 시간 기준은 1~600000 사이의 정수(ms)여야 합니다.');
       // 기준은 팀장만 바꾸는 보호 경로(prototype/uiux/)의 HTML이다. Runner가 직접 렌더한다(조정자 결정 8).
       // 왜: Agent가 기준을 자기 화면으로 바꾸지 못하게 한다. 커밋한 PNG는 요구하지 않는다.
       // 화면은 경로로 열고, 필요하면 #라우트나 제한된 조작으로 찾아간다(결정 13과 보완). 그 밖의 필드는 거부한다.
-      if (extras.includes('screens')) result.screens = table(step.screens, (_, target) => {
+      if (Object.hasOwn(step, 'screens')) result.screens = table('screens', step.screens, (_, target) => {
         if (!target || typeof target !== 'object' || Array.isArray(target)) return false;
         const { page, route, ready, steps } = target as Record<string, unknown>;
         return Object.keys(target).every(k => ['page', 'route', 'ready', 'steps'].includes(k)) && typeof page === 'string' &&
           /^prototype\/uiux\/[^#?\0]+\.html$/.test(page) && !page.split('/').some(part => ['', '.', '..'].includes(part)) &&
           (route === undefined || typeof route === 'string' && /^#[^#\s]+$/.test(route)) && selector(ready) &&
           (steps === undefined || Array.isArray(steps) && steps.length >= 1 && steps.length <= MAX_SCREEN_STEPS && steps.every(screenStep));
-      });
+      }, '화면 설정은 page·ready가 필요하고 route·steps만 추가할 수 있습니다. page는 prototype/uiux/ 아래 HTML, route는 #으로 시작하는 공백 없는 경로, ready는 200자 이하 선택자입니다. steps는 click·waitFor·setViewport 중 하나씩 1~20개이며 화면 크기는 너비 320~3840, 높이 240~2160의 정수여야 합니다.');
       return result;
     });
   };
-  const task = readSteps(stages.task);
-  if (task.length !== TASK_STEPS.length || task.some((step, index) => step.name !== TASK_STEPS[index])) return invalid();
-  return { version: 1, stages: { task, int: readSteps(stages.int), night: readSteps(stages.night, true), deploy: readSteps(stages.deploy) } };
+  const task = readSteps('task');
+  const wrongOrder = task.findIndex((step, index) => step.name !== TASK_STEPS[index]);
+  if (wrongOrder >= 0 || task.length !== TASK_STEPS.length) return invalid(wrongOrder >= 0 ? ['stages', 'task', wrongOrder, 'name'] : ['stages', 'task'], `① Task 검사 단계는 ${TASK_STEPS.join(' → ')} 순서로 정확히 6개여야 합니다. 현재: ${task.map(step => step.name).join(' → ')}.`);
+  return { version: 1, stages: { task, int: readSteps('int'), night: readSteps('night'), deploy: readSteps('deploy') } };
 }
 
 /*
@@ -117,6 +139,23 @@ export const PIPELINE_SKELETON = [
   ...STAGES.flatMap(stage => [`  # ${STAGE_NOTE[stage]}`, `  ${stage}:`,
     ...SKELETON_STAGES[stage].flatMap(name => [`    - name: ${name}`, `      argv: ["${UNDEFINED_COMMAND}"]`])]),
   '',
+].join('\n');
+
+/** 개발 시도와 Planning 초안이 같은 형식을 보게 한다. 기술 결정은 명령을 정하며 파일 구조를 바꾸지 않는다. */
+export const PIPELINE_FORMAT_GUIDE = [
+  `## ${PIPELINE_PATH} 작성 형식`,
+  '아래 기본 틀 원문은 Runner가 실제로 읽는 형식이다. 기술 결정이나 Task 명세가 다른 구조를 요구해도 이 형식을 따른다. 왜: 다른 구조는 명령을 실행하기 전에 거부된다.',
+  '최상위 허용 키는 version, stages뿐이다. version은 숫자 1이다. stages는 task, int, night, deploy 네 키를 가진 객체다(단계 묶음의 키 순서는 무관). 다른 키 추가 금지.',
+  `각 묶음은 비어 있지 않은 단계 목록이다. task의 이름·순서는 ${TASK_STEPS.join(' → ')}의 6개로 고정한다. int·night·deploy의 이름·개수·순서는 프로젝트에 맞게 정할 수 있다.`,
+  '각 단계의 필수 키는 name, argv뿐이다. name은 영소문자로 시작하는 1~64자의 영소문자·숫자·하이픈이며 같은 묶음 안에서 중복할 수 없다.',
+  'argv는 [명령, 인자, …] 문자열 배열이다. 비어 있는 명령·널 문자는 금지한다. 셸 문자열 대신 예: argv: [pnpm, --dir, src, run, build]로 적는다. 명령은 저장소 루트에서 실행된다.',
+  `모든 묶음의 ${UNDEFINED_COMMAND}를 실제 검사·빌드·기동 명령으로 바꾼다. 표식을 남기거나 항상 성공하는 명령으로 검사를 대신하지 않는다. 필요한 최소 프로젝트 골격도 만든다.`,
+  'night 단계에만 budgetsMs, screens를 선택으로 추가할 수 있다. budgetsMs는 1~200자의 비어 있지 않은 API 이름에 1~600000 사이 정수(ms)를 대응한 객체다. screens는 같은 길이의 화면 이름에 page·ready 필수, route·steps 선택인 객체를 대응한다. 두 객체는 비울 수 없다.',
+  'screens.page는 prototype/uiux/ 아래 HTML 상대 경로이며 빈 경로·.·..·#·?·널 문자를 포함하지 않는다. route는 #으로 시작하고 공백이나 두 번째 #이 없어야 한다. ready와 click·waitFor는 비어 있지 않은 200자 이하 선택자이며 널 문자·줄바꿈을 포함하지 않는다. steps는 click·waitFor·setViewport 중 하나씩 1~20개이고, setViewport는 width(320~3840), height(240~2160) 정수만 갖는다.',
+  '위 선택 필드 외에는 definitionRef, runtime, workdir, exitCodes, protectedPaths, id, run, steps, retry 등 어떤 키도 추가하지 않는다. YAML 중복 키·별칭·알 수 없는 태그·여러 문서는 금지하며 파일은 256 KiB 이하다.',
+  '정의 변경은 새 정의로 Task 검사 통과 후 팀장 승인을 받아 병합한다.',
+  '기본 틀 원문:',
+  '```yaml', PIPELINE_SKELETON, '```',
 ].join('\n');
 
 /** 「아직 정하지 않음」 표식만 있는 단계인가. */

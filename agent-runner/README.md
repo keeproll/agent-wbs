@@ -97,6 +97,8 @@ Planning 자동은 `AWBS_PLANNING_AUTO=1`, `AWBS_PLANNING_CODEX_MODEL`, `AWBS_PL
 
 초기 작업 구역에 파일이 없으면 bare 저장소에서 `src/`·`contracts/`의 `.gitkeep`과, 없을 때만 `.agentwbs/pipeline.yaml` 「기본 틀」을 만드는 커밋을 만들고 시스템 배포 키로 보낸다(G L228). 기본 틀은 단계만 있고 명령은 「아직 정하지 않음」 표식(`agentwbs:undefined`)이다. 명령을 추측해 넣지 않는다. 표식이 남은 단계는 실행하지 않고 「검사 정의가 아직 없음 — 「빌드·검사 정의」 Task를 먼저 완료하세요」로 실패한다. 명령은 WBS 맨 앞 「빌드·검사 정의」 Task가 채우고 팀장이 승인한다. 이미 있는 정의는 건드리지 않는다. 계약 반영은 요청 때 확인한 코드 명세와 현재 main이 같은 경우에만 수행하며, 지정 계약 파일 외 변경이나 검증 실패는 push하지 않는다. push 응답을 잃으면 저장한 결과와 원격 main을 먼저 대조한다. 코드 추출기가 없는 병합 후 snapshot은 「대조 안 함」으로 보고한다.
 
+「빌드·검사 정의」 Task의 개발·재작업 지시문과 기본 틀 상태의 Planning 초안 입력에는 기본 틀 원문과 같은 형식 규칙을 자동으로 넣는다. 왜: 기술 결정에 다른 파일 구조가 적혀 있어도 실행기가 실제로 읽는 형식을 알아야 한다. 최상위 키는 `version`·`stages`이고, `stages`는 `task`·`int`·`night`·`deploy`를 가진 객체다. 각 단계는 `name`·`argv`를 쓰며, `task`의 여섯 이름·순서는 고정한다. 형식이 틀리면 줄 번호·키 또는 단계·수정 이유를 알린다. 예: `14행 · definitionRef: 허용하지 않는 키입니다. 허용 키: version, stages.` 이 실패 문장은 다음 시도의 지시문에도 그대로 넣는다. 왜: Agent가 같은 오류를 반복하지 않고 원인을 고칠 수 있어야 한다.
+
 `pnpm -C agent-runner test -- queued-app`은 가짜 HTTP·CLI로 앱 시작부터 새 10종의 수신·보고를 검사한다. `TEST_DATABASE_URL=<전용 시험 DB> pnpm -C agent-wbs test:db -- runner-app`은 실제 API·PostgreSQL·Runner 앱·브라우저와 가짜 CLI로 저장소 확인 → 연결 확인 → 등록 → 기술 확정 → WBS 초안까지 검증한다. 산출물 위치는 `AWBS_RUNNER_JOBS_EVIDENCE`(기본 `/tmp/awbs-runner-jobs-evidence`)다. 실제 유료 CLI·GitHub·운영 DB는 부르지 않는다.
 
 ```sh

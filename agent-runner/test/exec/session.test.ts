@@ -17,6 +17,7 @@ import { GitHubError } from '../../src/github/client.ts';
 import { CredentialError } from '../../src/github/credential.ts';
 import { PaidCalls } from '../../src/exec/paid-calls.ts';
 import { HeavySemaphore } from '../../src/resources/heavy.ts';
+import { PIPELINE_FORMAT_GUIDE, PIPELINE_SKELETON } from '../../src/ci/pipeline.ts';
 import { ResourceReporter } from '../../src/resources/reporter.ts';
 import { UsageTracker } from '../../src/resources/usage.ts';
 import { installFakeCli } from '../fakes/cli.ts';
@@ -31,6 +32,20 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(p => rm(p, { recursive: true, force: true })));
 });
 const job: Extract<ClaimedJob, { kind: 'attempt' }> = { id: 'job', kind: 'attempt', fence: 9, leaseUntil: new Date(Date.now() + 60000).toISOString(), payload: { taskKey: 'TASK-0001', kind: 'dev', agent: 'Codex', branch: 'agent/task', baseCommit: 'a'.repeat(40), inputVersion: 1, instructions: { spec: '작업 지시' } } };
+
+test.each(['Codex', 'Claude'] as const)('검사 정의 Task의 %s 개발·재작업 CLI 지시문에 기본 틀 원문과 형식 규칙·이전 실패를 준다', async agent => {
+  const t = await setup({ cliAgent: agent, ...(agent === 'Claude' && { lines: [{ type: 'result', subtype: 'success', is_error: false, result: '완료' }] }) });
+  const failure = '① 실패: 새 검사 정의의 형식이 올바르지 않습니다. 14행 · definitionRef: 허용하지 않는 키입니다.';
+  for (const kind of ['dev', 'rework'] as const) {
+    await t.exec.run({ ...job, payload: { ...job.payload, agent, kind, pipelineTask: true, instructions: { spec: '작업 지시', ...(kind === 'rework' && { pipelineFailure: failure }) } } });
+    const instructions = JSON.parse(t.fake.calls().at(-1)?.stdin.split('\n')[0] ?? '') as Record<string, unknown>;
+    expect(instructions.pipelineFormatGuide).toBe(PIPELINE_FORMAT_GUIDE);
+    expect(String(instructions.pipelineFormatGuide)).toContain(PIPELINE_SKELETON);
+    if (kind === 'rework') expect(instructions.pipelineFailure).toBe(failure);
+  }
+  await t.exec.run({ ...job, payload: { ...job.payload, agent } });
+  expect(JSON.parse(t.fake.calls().at(-1)?.stdin.split('\n')[0] ?? '')).not.toHaveProperty('pipelineFormatGuide');
+});
 async function setup({ installBad = false, installGood = false, isolation = true, lines, hang = false, recovered = true, startMismatch = false, renewPast = false, closeStdout = false, holdsUnavailable = false, prepare, cliAgent = 'Codex' }: { installBad?: boolean; installGood?: boolean; isolation?: boolean; lines?: unknown[]; hang?: boolean; recovered?: boolean; startMismatch?: boolean; renewPast?: boolean; closeStdout?: boolean; holdsUnavailable?: boolean; prepare?: () => Promise<void>; cliAgent?: 'Codex' | 'Claude' } = {}) {
   job.leaseUntil = new Date(Date.now() + 60000).toISOString();
   const home = await mkdtemp(join(process.env.AWBS_TEST_TMP ?? tmpdir(), 'session-')); roots.push(home);
