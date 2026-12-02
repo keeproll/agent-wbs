@@ -225,6 +225,27 @@ type Judgement<R> = {
 };
 ```
 
+
+**팀장 결정(`leadDecisions`) — 가이드 밖 owner 결정 2026-12-02 (0054)**
+
+```ts
+type TaskJudgedRules = JudgedRules & { leadDecisions?: LeadDecision[] };  // 초기 초안·task_splits만. 규칙마다 최대 1건
+type LeadDecision = {
+  rule: 'revert' | 'contract' | 'refactor';
+  result: 'met' | 'not_met';
+  decidedBy: '팀장';                  // 결정자
+  reason: string;                     // 사유, 필수, 300자 이하
+  decidedAt: string;                  // UTC ISO 8601
+  subjectHash: string;                // 결정할 때 Task 내용의 지문
+  agents: { Claude: { result; basis? }; Codex: { result; basis? } };  // 두 Agent의 마지막 결론·근거
+};
+```
+
+- 가이드는 규칙 5·7·9를 두 Agent의 합의로만 기록한다. 「다시 판단」(contracts §2.2)으로 다시 물어도 갈린 항목은 초안을 승인할 길이 없어서, owner가 팀장이 사유를 적고 정하는 예외를 정했다.
+- 승인 보류 검사(D-33)는 그 규칙에 합의 판단이 없을 때만 팀장 결정을 본다. `subjectHash`가 지금 Task 내용과 같아야 유효하다. 내용이 바뀌면 다시 「기록 없음」이다.
+- 「다시 판단」하지 않은 항목에는 받지 않는다(서버가 거부). Planning API는 이 칸을 쓸 수 없다(Runner 스키마가 막는다). 팀장 API만 쓴다.
+- DB 검사: 0054가 `split_judgements_shape`를 `awbs_valid_task_judgements`로 바꿨다. `leadDecisions`가 없으면 전과 같은 검사이고, 있으면 위 칸의 모양을 함께 검사한다.
+- 승인 때 결정마다 `task_history`에 「초기 WBS 초안 팀장 결정 — 규칙 N …: 충족 · 사유: … (Claude … · Codex …)」를 남긴다.
 **누가 쓰나**
 
 - 기록은 Planning API만 쓴다.

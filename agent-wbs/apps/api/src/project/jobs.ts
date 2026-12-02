@@ -78,6 +78,12 @@ export async function syncPlanningJob(db: Db, runnerId: string, state: string, e
     return;
   }
   if (job.status === 'failed') return;
+  // 「의견 다른 항목만 다시 판단」이 결과 없이 끝나면 초안은 그대로 두고 승인 대기로 돌아간다(project/rejudge.ts).
+  const { rejudgeStopped } = await import('./rejudge.ts');
+  if (await rejudgeStopped(db, job, progress, state, error)) {
+    await changeEvent(db, job.project_id, { kind: 'planning_job', id }, 'planning');
+    return;
+  }
   // 구독 사용량 소진(2026-12-01 owner): 실패가 아니다. 하던 단계를 대기로 되돌리고 같은 단계부터 이어 할 job을 넣는다.
   // 배정은 사용량이 갱신될 때까지 막힌다(runner/service.ts claim). Runner는 같은 회차의 진행 기록을 이어 써서 이미 받은 답을 다시 사지 않는다.
   if (state === 'failed' && error?.code === 'USAGE_EXHAUSTED') {

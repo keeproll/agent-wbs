@@ -52,18 +52,38 @@ function opinionText(value: unknown): string | null {
   return `Claude는 ${RESULT_WORD[Claude]}, Codex는 ${RESULT_WORD[Codex]}`;
 }
 
+export interface DisagreementItem { target: string; rule: 'revert' | 'contract' | 'refactor'; text: string; rejudged: boolean }
+
 /**
  * 초안 화면에 보일 「서로 의견 다름」 줄(2026-12-02 실사용 r1, 조사 7-1). 두 Agent 결론이 갈려 판단 기록에 넣지 않은 항목이다.
  * 기록이 없으니 승인은 보류된다. 이 줄은 그 이유가 「잘림·답 없음」이 아니라 의견 차이임을 알려 준다.
+ * rejudged: 「다시 판단」을 거치고도 갈린 항목(서버 rejudgedAt). 이 항목에만 팀장 결정을 받는다(2026-12-02 owner 결정).
  */
-export function disagreementLines(draft: Draft): string[] {
+export function disagreementItems(draft: Draft): DisagreementItem[] {
   const tasks = new Map(draft.tasks.map((task) => [task.ref, task]));
   return (draft.disagreements ?? []).flatMap((item) => {
     const task = tasks.get(item.target);
     const def = JUDGED.has(item.rule) ? RULE_NO.get(item.rule) : undefined;
     const opinion = opinionText(item.results);
-    return task && def && opinion ? [`「${task.title}」 · 규칙 ${String(def.no)} 「${def.label}」 — ${opinion}`] : [];
+    return task && def && opinion
+      ? [{ target: item.target, rule: item.rule, text: `「${task.title}」 · 규칙 ${String(def.no)} 「${def.label}」 — ${opinion}`, rejudged: Boolean(item.rejudgedAt) }]
+      : [];
   });
+}
+export function disagreementLines(draft: Draft): string[] {
+  return disagreementItems(draft).map((item) => item.text);
+}
+
+const DECIDED_WORD: Record<Result, string> = { met: '충족', not_met: '불충족' };
+/** 팀장 결정 줄: 「Task」 · 규칙 N 「이름」 — 팀장 결정: 충족 · 사유 (Claude는 …, Codex는 …) */
+export function leadDecisionLines(draft: Draft): string[] {
+  return draft.tasks.flatMap((task) => (task.judgedRules?.leadDecisions ?? []).flatMap((d) => {
+    const def = JUDGED.has(d.rule) ? RULE_NO.get(d.rule) : undefined;
+    if (!def || !isResult(d.result)) return [];
+    const agents = isResult(d.agents.Claude.result) && isResult(d.agents.Codex.result)
+      ? ` (Claude는 ${RESULT_WORD[d.agents.Claude.result]}, Codex는 ${RESULT_WORD[d.agents.Codex.result]})` : '';
+    return [`「${task.title}」 · 규칙 ${String(def.no)} 「${def.label}」 — 팀장 결정: ${DECIDED_WORD[d.result]} · 사유: ${d.reason}${agents}`];
+  }));
 }
 
 export function draftHoldItems(details: unknown, draft: Draft | null): { label: string; lines: string[]; next: string } | null {
@@ -95,7 +115,7 @@ export function draftHoldItems(details: unknown, draft: Draft | null): { label: 
   });
   const unknown = raw.length - lines.length;
   if (unknown) lines.push(`그 밖에 판단이 끝나지 않은 항목 ${String(unknown)}개`);
-  const splitNext = split ? '의견이 갈린 항목은 어느 쪽이 맞는지와 이유를 재분석 지시에 적고 「재분석 요청」을 누르세요. 지시 없이 다시 요청하면 같은 의견 차이가 또 나올 수 있습니다. ' : '';
+  const splitNext = split ? '의견이 갈린 항목은 초안의 「다시 판단」으로 그 항목만 두 Agent에게 다시 물으세요(초안 내용은 그대로). 다시 판단해도 갈리면 항목마다 「팀장 결정」으로 충족·불충족과 사유를 적을 수 있습니다. ' : '';
   const next = splitNext + (notMet
     ? '판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요. 근거가 기준을 잘못 읽은 것이면 그 점을 재분석 지시에 적어 다시 판단받으세요. (분할 제안은 승인된 Task에만 쓸 수 있어, 초기 WBS 승인 전에는 재분석으로 고칩니다.)'
     : missing || !split ? '「재분석 요청」으로 Planning에게 분할 기준 판단을 다시 받으세요.' : '').trim();

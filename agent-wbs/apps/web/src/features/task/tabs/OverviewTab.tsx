@@ -382,6 +382,9 @@ function SplitSection({ task: t }: { task: TaskDetailData }) {
   const started = !['planning', 'approval', 'ready'].includes(String(t.lifecycleStatus));
   const split = t.split;
   const judged = new Map((split?.judgedRules?.items ?? []).map((j) => [String(j.rule), j]));
+  // 팀장 결정(2026-12-02 owner 결정): 초기 WBS 초안에서 두 Agent가 다시 판단해도 갈려 팀장이 정한 판단. 합의 기록이 없을 때만 보인다.
+  const lead = new Map((split?.judgedRules?.leadDecisions ?? []).map((d) => [String(d.rule), d]));
+  const word = (r: string) => (r === 'met' ? '충족' : '불충족');
   const excs = new Map((split?.exceptions ?? []).map((e) => [e.rule, e]));
   const propose = useTaskSave(t.taskKey, {
     target: `${t.taskKey} 분할 제안 요청`, failTitle: '분할 제안을 요청하지 못했습니다',
@@ -402,13 +405,17 @@ function SplitSection({ task: t }: { task: TaskDetailData }) {
       <div className="gtb" style={{ margin: 0 }}>
         {SPLIT_RULES.map((r) => {
           const j = judged.get(r.key);
+          const d = j ? undefined : lead.get(r.key);
           const e = excs.get(r.key);
-          const st = e ? { l: '예외', c: 'tag lock' } : r.mode === 'judge' ? (j ? (String(j.result) === 'met' ? { l: '통과', c: 'sc sc-ok' } : { l: '위반', c: 'sc sc-bad' }) : { l: '판단', c: 'sc sc-none' }) : { l: '—', c: 'sc sc-none' };
-          const detail = e ? `${e.why} (${e.by} · ${formatDateTime(e.at)})` : j ? j.basis : r.mode === 'judge' ? 'Agent 판단 기록 없음' : '서버 자동 점검 결과는 설정 → 일정 · Task 「기준을 벗어난 Task」에서 확인';
+          const decided = j ?? d;
+          const st = e ? { l: '예외', c: 'tag lock' } : r.mode === 'judge' ? (decided ? (String(decided.result) === 'met' ? { l: '통과', c: 'sc sc-ok' } : { l: '위반', c: 'sc sc-bad' }) : { l: '판단', c: 'sc sc-none' }) : { l: '—', c: 'sc sc-none' };
+          const detail = e ? `${e.why} (${e.by} · ${formatDateTime(e.at)})` : j ? j.basis
+            : d ? `팀장 결정: ${word(d.result)} — ${d.reason} (Claude ${word(d.agents.Claude.result)} · Codex ${word(d.agents.Codex.result)} · ${formatDateTime(d.decidedAt)})`
+              : r.mode === 'judge' ? 'Agent 판단 기록 없음' : '서버 자동 점검 결과는 설정 → 일정 · Task 「기준을 벗어난 Task」에서 확인';
           return (
             <div className="gtr" key={r.key} style={{ gridTemplateColumns: '170px 70px minmax(0,1fr) 120px', minWidth: 0 }}>
               <span className="gc">{r.label}</span><span className="gc"><span className={st.c}>{st.l}</span></span>
-              <span className="gc">{detail} <span className="muted">· {r.mode === 'judge' ? 'Agent 판단' : '자동 점검'}</span></span>
+              <span className="gc">{detail} <span className="muted">· {d ? '팀장 결정' : r.mode === 'judge' ? 'Agent 판단' : '자동 점검'}</span></span>
               <span className="gc">{started && !e && <button type="button" className="btn ghost sm" onClick={() => { setExc({ rule: r.key, why: '' }); }}>예외 사유 기록</button>}</span>
             </div>
           );

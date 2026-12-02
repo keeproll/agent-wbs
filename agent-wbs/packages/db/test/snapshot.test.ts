@@ -95,7 +95,14 @@ test('0021·0022 snapshot이 단계별 구조와 연결을 보존하고 다음 g
   const estimates = snapshot('0053');
   expect(estimates.prevId).toBe(devices.id);
   expect(await generateMigration(devices, estimates)).toEqual(['ALTER TABLE "task_estimates" ADD COLUMN "independent_estimates" jsonb;']);
-  expect(await generateMigration(estimates, generateDrizzleJson(schema, estimates.id))).toEqual([]);
+  // 2026-12-02 owner 결정: 팀장 결정(leadDecisions)도 받는 판단 기록 검사(0054)
+  const lead = snapshot('0054');
+  expect(lead.prevId).toBe(estimates.id);
+  expect(await generateMigration(estimates, lead)).toEqual([
+    'ALTER TABLE "task_splits" DROP CONSTRAINT "split_judgements_shape";',
+    'ALTER TABLE "task_splits" ADD CONSTRAINT "split_judgements_shape" CHECK (public.awbs_valid_task_judgements("task_splits"."judged_rules", ARRAY[\'revert\',\'contract\',\'refactor\']));',
+  ]);
+  expect(await generateMigration(lead, generateDrizzleJson(schema, lead.id))).toEqual([]);
   expect(mail.tables['public.mail_outbox']?.columns).toHaveProperty('retried');
   expect(mail.tables['public.mail_settings']?.columns).toHaveProperty('settings_version');
   expect(design.tables['public.mail_outbox']).toEqual(mail.tables['public.mail_outbox']);

@@ -97,7 +97,15 @@ export interface TaskPlan { grades: Plan['grades']; subagents: Plan['subagents']
 export interface EstimateRequest { jobId: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number }; tasks: { ref: string; content: unknown }[]; policy?: Record<string, unknown>; decisionGuide?: string }
 export interface EstimateVerdict { ref: string; estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: Confidence; basis: string }
 
-export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[]; relationTasks?: RelationTaskRow[]; decisionGuide?: string }
+export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[]; relationTasks?: RelationTaskRow[]; decisionGuide?: string; rejudge?: RejudgeAsk }
+/**
+ * 「의견 다른 항목만 다시 판단」(2026-12-02 owner 결정). 두 Agent의 결론이 갈린 (Task, 규칙)만 다시 묻는다.
+ * 받는 Agent의 앞선 결론·근거(yours)와 상대 Agent의 결론·근거(other)를 함께 준다. 근거가 없는 옛 초안은 basis가 null이다.
+ */
+export interface RejudgeAsk {
+  guide: string;
+  items: { target: string; rule: SplitRule; yours: { result: 'met' | 'not_met'; basis: string | null }; other: { agent: AgentName; result: 'met' | 'not_met'; basis: string | null } }[];
+}
 export interface RuleVerdict { target: string; rule: SplitRule; result: 'met' | 'not_met'; basis: string }
 export interface SplitRulesRequest { jobId: string; rules: readonly CpRule[]; ops: SplitProposalOp[]; splitTasks: { taskKey: string; content: JudgedContent }[] }
 export interface SplitVerdict { rule: CpRule; result: 'met' | 'not_met'; basis: string }

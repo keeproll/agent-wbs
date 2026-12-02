@@ -654,7 +654,8 @@ export const taskSplits = pgTable(
     unique().on(t.task),
     check(
       'split_judgements_shape',
-      sql`public.awbs_valid_judgements(${t.judged_rules}, ARRAY['revert','contract','refactor'])`,
+      // 0054: 합의 기록(items) 검사에 팀장 결정(leadDecisions, 2026-12-02 owner 결정) 검사를 더한 함수
+      sql`public.awbs_valid_task_judgements(${t.judged_rules}, ARRAY['revert','contract','refactor'])`,
     ),
   ],
 );

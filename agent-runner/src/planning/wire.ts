@@ -27,6 +27,22 @@ const REPORTS: Record<string, { params: readonly string[]; body: (b: Rec) => str
   reportBootstrapProgress: { params: ['jobId'], body: (b) =>
     !isText(b.stepKey) ? 'stepKey가 없습니다' : !['wait', 'run', 'done', 'fail'].includes(String(b.status)) ? 'status가 올바르지 않습니다' : !isText(b.at) ? 'at이 없습니다' : null },
   submitTechProposals: { params: ['jobId'], body: (b) => (Array.isArray(b.decisions) ? null : 'decisions 목록이 없습니다') },
+  // 「의견 다른 항목만 다시 판단」 결과(2026-12-02 owner 결정). 합의 기록은 합의 주체 둘, 의견 다름은 두 결론이 달라야 한다.
+  submitRejudge: { params: ['jobId'], body: (b) => {
+    if (!(typeof b.revision === 'number' && Number.isSafeInteger(b.revision) && b.revision >= 1)) return 'revision이 없습니다';
+    if (!Array.isArray(b.judgements) || !Array.isArray(b.disagreements)) return 'judgements·disagreements 목록이 없습니다';
+    for (const [i, j] of b.judgements.entries()) {
+      if (!isRecord(j) || !isText(j.target)) return `judgements[${String(i)}].target이 없습니다`;
+      const problem = recordProblem(j.judgedRules, false);
+      if (problem) return `judgements[${String(i)}]: ${problem}`;
+    }
+    for (const [i, d] of b.disagreements.entries()) {
+      const results = isRecord(d) ? d.results : undefined;
+      if (!isRecord(d) || !isText(d.target) || !isText(d.rule) || !isRecord(results) || !['met', 'not_met'].includes(String(results.Claude))
+        || !['met', 'not_met'].includes(String(results.Codex)) || results.Claude === results.Codex) return `disagreements[${String(i)}] 형식이 다릅니다`;
+    }
+    return null;
+  } },
   submitDraft: { params: ['jobId'], body: (b) => {
     for (const name of ['phases', 'wps', 'tasks'] as const) if (!nonEmpty(b[name])) return `${name} 목록이 없습니다`;
     if (!Array.isArray(b.deps)) return 'deps 목록이 없습니다';

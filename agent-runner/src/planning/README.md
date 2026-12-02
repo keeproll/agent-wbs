@@ -58,6 +58,13 @@ const outcome = await runPlanningJob(job, {
    - 합친 결과를 `POST /planning/bootstrap/:jobId/draft`로 보낸다.
    - `draft` 완료는 서버가 초안 등록 때 기록한다. 그래서 Runner는 `draft:run`만 보고한다.
 
+9. `rejudge` 의견 다른 항목만 다시 판단(가이드 밖 owner 결정 2026-12-02, `rejudge.ts`)
+   - 팀장이 승인 대기 초안에서 「다시 판단」을 누르면 서버가 `resumeStep=rejudge`인 새 job을 만든다. 작업 내용 `payload.rejudge`는 `{revision, items, draft}`이다.
+   - 초안 Task 내용은 그대로 두고, 갈린 (Task, 규칙)만 각 Agent에게 한 번씩 묻는다(유료 호출 보통 2번. 답 형식이 틀리면 다른 Planning 호출과 같이 Agent마다 형식 수정을 최대 1번 더 요청해 최대 4번). 요청 `rejudge.items`에는 그 Agent 자신과 상대 Agent의 앞선 결론·근거가 들어 있다.
+   - 왜 상대 근거를 주나: 같은 질문만 다시 하면 같은 답이 나오기 쉽다. 서로 근거를 보고 다시 생각하게 한다.
+   - 결과는 `POST /planning/bootstrap/:jobId/rejudge`로 보낸다. 처음 판단과 같은 합의 규칙(`consensus.ts`)을 쓰고, 물은 항목 밖의 답은 버린다.
+   - 실패해도 초안은 그대로다. 팀장이 다시 누르면 같은 입력이라 이미 받은 답을 다시 사지 않는다.
+
 재분석(`runNo` 2 이상)은 Codex 분석부터 다시 한다. 확정된 기술 결정은 유지하므로 기술 결정을 다시 제안하지 않는다(G§4.2).
 
 #### 기술 결정 스냅샷 지시문(`decisionGuide`)

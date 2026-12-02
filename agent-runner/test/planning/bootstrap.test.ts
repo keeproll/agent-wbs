@@ -136,7 +136,8 @@ describe('초기 분석(G§4.2 PL-000) 단계 진행', () => {
     expect((await runPlanningJob(bootstrapJob({ fence: 2, resumeStep: 'draft' }), ctx)).status).toBe('done');
     expect(fake.schemaErrors).toEqual([]);
     const draft = bodyOf(fake.calls, 'submitDraft') as { disagreements?: unknown; tasks: { ref: string; judgedRules: { items: { rule: string }[] } }[] };
-    expect(draft.disagreements).toEqual([{ target: 'T1', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' } }]);
+    // 각 Agent의 근거도 함께 보낸다(「다시 판단」 때 상대에게 보여 줌, 2026-12-02 owner 결정).
+    expect(draft.disagreements).toEqual([{ target: 'T1', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' }, bases: { Claude: 'Claude: contract 근거', Codex: 'Codex: contract 근거' } }]);
     // 합의로 위장하지 않는다: 갈린 규칙은 여전히 판단 기록에 없다.
     expect(draft.tasks.find((t) => t.ref === 'T1')?.judgedRules.items.map((i) => i.rule)).toEqual(['revert', 'refactor']);
   });

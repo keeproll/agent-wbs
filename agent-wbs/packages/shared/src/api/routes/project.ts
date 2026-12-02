@@ -114,6 +114,36 @@ const project = [
     responses: jobCreated,
     errors: ['INVALID_TRANSITION'],
   }),
+  // 2026-12-02 owner 결정: 초안 내용은 그대로 두고 두 Agent 의견이 갈린 (Task, 규칙)만 다시 묻는다. 유료 호출은 보통 2번(답 형식이 틀리면 Agent마다 최대 1번 더).
+  operation({
+    ...lead,
+    version: 'revision',
+    id: 'rejudgeBootstrap',
+    method: 'POST',
+    path: '/api/project/bootstrap/rejudge',
+    summary: '초안의 의견 다른 분할 판단만 다시 판단(초안 내용 유지, 결과는 새 초안 revision). 의견 다름이 없으면 INVALID_TRANSITION',
+    body: Body({ revision: Revision }),
+    responses: jobCreated,
+    errors: ['INVALID_TRANSITION'],
+  }),
+  // 2026-12-02 owner 결정(설계 가이드 밖 규칙): 다시 판단해도 갈린 항목만 팀장이 충족·불충족과 사유로 정한다.
+  operation({
+    ...lead,
+    version: 'revision',
+    id: 'decideBootstrapJudgement',
+    method: 'POST',
+    path: '/api/project/bootstrap/lead-decision',
+    summary: '다시 판단해도 갈린 분할 판단의 팀장 결정(사유 필수). 다시 판단하지 않은 항목은 INVALID_TRANSITION. 결과는 새 초안 revision',
+    body: Body({
+      revision: Revision,
+      target: Text,
+      rule: AnyOf('revert', 'contract', 'refactor'),
+      result: AnyOf('met', 'not_met'),
+      reason: Type.String({ minLength: 1, maxLength: 300, pattern: '\\S' }),
+    }),
+    responses: { 200: Type.Object({ revision: Revision }) },
+    errors: ['INVALID_TRANSITION'],
+  }),
   operation({
     ...lead,
     version: 'revision',

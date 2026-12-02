@@ -38,6 +38,23 @@ export const NewSplitJudgements = judgements(c.Body({ rule: cpRule, ...judgement
 /** 저장된 기록과 기존 Task 재판단. subjectHash와 sourceRef는 모두 실제 판단한 변경 후 내용을 가리킨다. */
 export const JudgedRules = judgements(c.Body({ rule: splitRule, ...judgement, subjectHash }));
 export const SplitJudgements = judgements(c.Body({ rule: cpRule, ...judgement, subjectHash }));
+/**
+ * 팀장 결정(2026-12-02 owner 결정, 설계 가이드에는 없는 규칙). 다시 판단해도 두 Agent 결론이 갈린 초안 항목에만 팀장이 충족·불충족을 고르고 사유를 적는다.
+ * 두 Agent의 합의가 아니므로 items(합의 기록)와 섞지 않고 따로 둔다. subjectHash가 지금 Task 내용과 다르면 무효다.
+ * Runner 보고 계약(NewJudgedRules·JudgedRules)에는 없어서 Runner는 이 기록을 보낼 수 없다.
+ */
+export const LeadDecision = c.Body({
+  rule: splitRule,
+  result: AnyOf('met', 'not_met'),
+  decidedBy: Type.Literal('팀장'),
+  reason: Type.String({ minLength: 1, maxLength: 300, pattern: '\\S' }),
+  decidedAt: c.Timestamp,
+  subjectHash,
+  /** 결정할 때 두 Agent의 마지막 결론(다시 판단한 결과)과 근거 */
+  agents: c.Body({ Claude: c.Body({ result: AnyOf('met', 'not_met'), basis: Opt(Type.String()) }), Codex: c.Body({ result: AnyOf('met', 'not_met'), basis: Opt(Type.String()) }) }),
+});
+/** 저장된 판단 기록(초안·Task 화면 조회). 합의 기록 items에 팀장 결정 leadDecisions가 붙을 수 있다. */
+export const RecordedJudgedRules = c.Body({ schemaVersion: Type.Literal(1), items: List(c.Body({ rule: splitRule, ...judgement, subjectHash }), { maxItems: 3 }), leadDecisions: Opt(List(LeadDecision, { maxItems: 3 })) });
 
 /* ---- Change Proposal 변경(P `ops`, G§5.6). 저장·시뮬레이션이 P의 키를 그대로 쓴다. ---- */
 /** Task별 분할 근거(G§5.2-1). 초안 Task와 CP가 추가하는 Task가 같은 정의를 쓴다. */
@@ -327,7 +344,7 @@ export const TaskDetail = Type.Object(
     split: Nullable(
       Type.Object({
         basis: Type.String(),
-        judgedRules: Nullable(JudgedRules),
+        judgedRules: Nullable(RecordedJudgedRules),
         exceptions: List(
           Type.Object({ rule: Type.String(), why: Type.String(), by: Type.String(), at: c.Timestamp }),
         ),
@@ -819,8 +836,14 @@ export const WbsDraft = wbsDraft(NewJudgedRules);
  * 두 Agent의 분할 판단이 서로 다른 결론이라 판단 기록에서 뺀 항목(2026-12-02 실사용 r1, 조사 7-1).
  * 기록이 아니라 보류 사유를 보여 주는 정보다. 승인은 여전히 보류된다(합의로 위장하지 않음).
  */
-export const DraftDisagreement = c.Body({ target: Ref, rule: splitRule, results: c.Body({ Claude: AnyOf('met', 'not_met'), Codex: AnyOf('met', 'not_met') }) });
-const StoredDraft = { ...wbsDraft(JudgedRules), disagreements: Opt(List(DraftDisagreement)) };
+export const DraftDisagreement = c.Body({
+  target: Ref, rule: splitRule, results: c.Body({ Claude: AnyOf('met', 'not_met'), Codex: AnyOf('met', 'not_met') }),
+  /** 각 Agent의 근거. 「다시 판단」 때 상대 Agent에게 보여 준다. 2026-12-02 이전 초안에는 없다. */
+  bases: Opt(c.Body({ Claude: Opt(Type.String()), Codex: Opt(Type.String()) })),
+  /** 서버가 붙인다: 「다시 판단」을 거치고도 갈린 시각. 이 값이 있어야 팀장 결정을 받는다(Runner 보고에서는 무시). */
+  rejudgedAt: Opt(c.Timestamp),
+});
+const StoredDraft = { ...wbsDraft(RecordedJudgedRules), disagreements: Opt(List(DraftDisagreement)) };
 
 /* ---- 화면 조회 응답. 필드 근거는 프로토타입 계산 결과(P 줄 번호)이고 표시 문자열 대신 값을 보낸다. ---- */
 const N = Type.Number();
@@ -849,10 +872,11 @@ export const ProposalPreview = Type.Object({ previewHash: Str, ...simulation }, 
 export const ProposalApplied = Type.Object({ proposal: Proposal, ...simulation }, { title: 'ProposalApplied' });
 
 /** P L4488·L4490 */
-const BOOT_STEPS = ['check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'approve'] as const;
+/** rejudge(「의견 다른 항목만 다시 판단」)는 팀장이 처음 요청할 때 생기는 단계라 그 전 초기 분석에는 없다(2026-12-02 owner 결정). */
+const BOOT_STEPS = ['check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'rejudge', 'approve'] as const;
 const INPUT_STEPS = ['check', 'unzip', 'diff', 'impact', 'cp'] as const;
 export const JobStepKey = AnyOf(
-  'check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'approve', 'diff', 'impact', 'cp',
+  'check', 'unzip', 'repo', 'codex', 'claude', 'cross', 'tech', 'draft', 'rejudge', 'approve', 'diff', 'impact', 'cp',
 );
 const jobView = <const T extends readonly string[]>(...keys: T) => ({
   jobId: c.Id,

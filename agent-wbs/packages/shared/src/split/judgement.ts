@@ -1,5 +1,5 @@
 import type {
-  JudgedRule, JudgedRules, ProposalSimulation, ProposalSnapshot, ProposalTask, SplitJudgementRule, SplitJudgements, TaskJudgement,
+  JudgedRule, JudgedRules, LeadDecision, ProposalSimulation, ProposalSnapshot, ProposalTask, SplitJudgementRule, SplitJudgements, TaskJudgement,
 } from '../proposal/index.ts';
 import { AGENTS } from '../vocabulary.ts';
 import type { SplitSettings } from './check.ts';
@@ -18,8 +18,40 @@ const utcIso = (value: unknown) => {
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(local);
 };
 
-/** jsonb input: anything not exactly a valid, both-agreed record of the current subject is no record (data-model §2.3-1). */
+const RESULT_WORD = { met: '충족', not_met: '불충족' } as const;
+const isResult = (value: unknown): value is 'met' | 'not_met' => value === 'met' || value === 'not_met';
+
+/**
+ * 팀장 결정(2026-12-02 owner 결정, 설계 가이드 밖 규칙). 다시 판단해도 두 Agent가 갈린 초안 항목에 팀장이 고른 결론이다.
+ * 같은 규칙의 결정이 정확히 하나이고, 결정자·사유·시각·두 Agent 결론이 있으며, 결정한 내용의 지문이 지금 내용과 같아야 유효하다.
+ * 왜 지문까지 보나: Task 내용이 바뀌면 팀장이 본 내용이 아니므로 합의 기록과 똑같이 무효가 된다.
+ */
+function leadDecisionOf(record: JudgedRules | SplitJudgements | null, rule: JudgedRule | SplitJudgementRule, currentHash: string | null) {
+  const list = (record as { leadDecisions?: unknown } | null)?.leadDecisions;
+  if (!Array.isArray(list) || !currentHash) return null;
+  const found = (list as readonly Partial<LeadDecision>[]).filter(item => item?.rule === rule);
+  const [item] = found;
+  if (!item || found.length !== 1 || item.subjectHash !== currentHash || item.decidedBy !== '팀장') return null;
+  const { Claude, Codex } = (item.agents ?? {}) as Partial<LeadDecision['agents']>;
+  if (!isResult(item.result) || !filled(item.reason) || !utcIso(item.decidedAt) || !isResult(Claude?.result) || !isResult(Codex?.result)) return null;
+  return {
+    state: item.result,
+    detail: `${RESULT_WORD[item.result]} — 팀장 결정: ${String(item.reason).trim()} (Claude ${RESULT_WORD[Claude.result]} · Codex ${RESULT_WORD[Codex.result]})`,
+  };
+}
+
+/**
+ * jsonb input: anything not exactly a valid, both-agreed record of the current subject is no record (data-model §2.3-1).
+ * 두 Agent 합의가 없을 때만 같은 내용에 대한 유효한 팀장 결정(leadDecisions)을 판단으로 인정한다(2026-12-02 owner 결정).
+ */
 export function judgementOf(
+  record: JudgedRules | SplitJudgements | null, rule: JudgedRule | SplitJudgementRule, currentHash: string | null,
+): { state: JudgementState; detail: string } {
+  const agreed = agreedJudgementOf(record, rule, currentHash);
+  return agreed.state === 'missing' ? leadDecisionOf(record, rule, currentHash) ?? agreed : agreed;
+}
+
+function agreedJudgementOf(
   record: JudgedRules | SplitJudgements | null, rule: JudgedRule | SplitJudgementRule, currentHash: string | null,
 ): { state: JudgementState; detail: string } {
   const missing = { state: 'missing', detail: '기록 없음' } as const;

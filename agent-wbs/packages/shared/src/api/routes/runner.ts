@@ -191,6 +191,15 @@ export const ClaimedJob = Type.Union(
       ...planningRun, ...tech, commit, previousCommit: Nullable(commit), instruction: Type.String(), resumeStep: Nullable(Type.String()),
       techConstraints: List(Type.Object({ id: c.Id, name: Text, level: AnyOf('must', 'ban', 'cond'), condition: Nullable(Type.String()) })),
       subagentDefs: List(Type.Object({ id: c.Id, defKey: Text, version: c.PositiveInt4, agent: c.Agent, role: Text })),
+      /**
+       * 「의견 다른 항목만 다시 판단」(resumeStep=rejudge, 2026-12-02 owner 결정). 승인 대기 초안 내용과 다시 물을 (Task, 규칙)·앞선 두 결론.
+       * Runner는 이 초안으로 판단 대상 내용·관계를 만들어 두 Agent에게 한 번씩 묻고 submitRejudge로 보고한다.
+       */
+      rejudge: Opt(Type.Object({
+        revision: c.PositiveInt4,
+        items: List(m.DraftDisagreement, { minItems: 1 }),
+        draft: Type.Object(m.WbsDraft),
+      })),
     }),
     Job('input_diff', {
       ...planningRun,

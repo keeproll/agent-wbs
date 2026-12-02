@@ -32,6 +32,18 @@ export type JudgedRule = 'revert' | 'contract' | 'refactor';
 export interface JudgedRules {
   schemaVersion: 1;
   items: readonly Judgement<JudgedRule>[];
+  /** 팀장 결정(2026-12-02 owner 결정, 가이드 밖 규칙). 다시 판단해도 갈린 초기 WBS 초안 항목에만 있다. */
+  leadDecisions?: readonly LeadDecision[];
+}
+export interface LeadDecision {
+  rule: JudgedRule;
+  result: 'met' | 'not_met';
+  decidedBy: '팀장';
+  reason: string;
+  decidedAt: string;
+  subjectHash: string;
+  /** 결정할 때 두 Agent의 마지막 결론과 근거 */
+  agents: Record<Agent, { result: 'met' | 'not_met'; basis?: string }>;
 }
 // change_proposals.task_judgements element: existing Tasks whose content the CP changes.
 export interface TaskJudgement {

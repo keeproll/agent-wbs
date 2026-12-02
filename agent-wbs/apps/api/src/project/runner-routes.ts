@@ -4,6 +4,7 @@ import type { DraftInput } from './draft.ts';
 import { installProjectErrors } from './errors.ts';
 import { actionOf, routeOf, type Ctx } from './routes.ts';
 import { reportInputChanges, reportProgress, reportRepoCheck, submitDraft, submitTechProposals } from './service.ts';
+import { submitRejudge } from './rejudge.ts';
 import type { StepStatus } from './steps.ts';
 import { inputErrors, OPERATIONS } from '@awbs/shared/api';
 import { ProjectError } from './errors.ts';
@@ -49,6 +50,7 @@ export function installProjectRunner(app: FastifyInstance, pool: Pool): void {
     routeOf(scope, pool, 'reportBootstrapProgress', (ctx) =>
       reportProgress(ctx.client, param(ctx, 'jobId'), body<{ fence: number; stepKey: string; status: StepStatus; note?: string }>(ctx), ctx.principal), 204);
     routeOf(scope, pool, 'submitDraft', (ctx) => submitDraft(ctx.client, param(ctx, 'jobId'), body<DraftInput & { fence: number; pipeline: 'skeleton' | 'defined' }>(ctx), ctx.principal), 201);
+    routeOf(scope, pool, 'submitRejudge', (ctx) => submitRejudge(ctx.client, param(ctx, 'jobId'), body(ctx), ctx.principal), 201);
     routeOf(scope, pool, 'submitTechProposals', (ctx) => submitTechProposals(ctx.client, param(ctx, 'jobId'), body(ctx), ctx.principal), 201);
   });
 }
