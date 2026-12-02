@@ -17,7 +17,11 @@ afterEach(async () => cleanup());
 
 const draft = () => {
   const content = draftContent();
-  return { ...content, tasks: content.tasks.map((t) => ({ ...t, estimate: { ...t.estimate, agreedBy: ['Claude' as const, 'Codex' as const] } })) };
+  // DraftContent 타입은 estimate를 빼 두지만 harness 값에는 있다. 다시 판단 payload 초안은 합친 추정을 가진다.
+  return { ...content, tasks: content.tasks.map((t) => {
+    const full = t as typeof t & { estimate: Record<string, unknown> };
+    return { ...full, estimate: { ...full.estimate, agreedBy: ['Claude' as const, 'Codex' as const] } };
+  }) };
 };
 const items = [
   { target: 'T1', rule: 'contract' as const, results: { Claude: 'met' as const, Codex: 'not_met' as const }, bases: { Claude: '계약은 앞에서 분리됨', Codex: 'API 응답 형식을 함께 바꿈' } },
@@ -26,7 +30,7 @@ const items = [
 ];
 function rejudgeJob(over: { id?: string; fence?: number } = {}) {
   const job = bootstrapJob({ resumeStep: 'rejudge', runNo: 3, ...over });
-  job.payload.rejudge = { revision: 4, items, draft: draft() };
+  job.payload.rejudge = { revision: 4, items, draft: draft() as never };
   return job;
 }
 const submitted = { submitRejudge: { status: 201, body: { revision: 5 } } } as const;
