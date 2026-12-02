@@ -256,11 +256,18 @@ export function splitHoldCounts(items: unknown): string {
     const x = item as { code?: unknown; reason?: unknown } | null;
     return x?.code ?? x?.reason;
   };
+  // 기록 없음 중 두 Agent 결론이 갈린 것(초기 WBS 승인의 opinions)은 따로 센다(2026-12-02 실사용 r1, 조사 7-1).
+  const split = (item: unknown) => {
+    const { Claude, Codex } = ((item as { opinions?: unknown } | null)?.opinions ?? {}) as { Claude?: unknown; Codex?: unknown };
+    return codeOf(item) === 'JUDGEMENT_MISSING' && (Claude === 'met' || Claude === 'not_met') && (Codex === 'met' || Codex === 'not_met') && Claude !== Codex;
+  };
   const notMet = items.filter((item) => codeOf(item) === 'JUDGEMENT_NOT_MET').length;
-  const missing = items.filter((item) => codeOf(item) === 'JUDGEMENT_MISSING').length;
-  const other = items.length - notMet - missing;
+  const disagree = items.filter(split).length;
+  const missing = items.filter((item) => codeOf(item) === 'JUDGEMENT_MISSING').length - disagree;
+  const other = items.length - notMet - missing - disagree;
   return [
     notMet ? `판단 결과가 「기준을 지키지 않음」인 항목 ${String(notMet)}개` : '',
+    disagree ? `두 Agent의 의견이 서로 다른 항목 ${String(disagree)}개` : '',
     missing ? `판단 기록이 없거나 판단 뒤 내용이 바뀐 항목 ${String(missing)}개` : '',
     other ? `판단이 필요한 항목 ${String(other)}개` : '',
   ].filter(Boolean).join(' · ');

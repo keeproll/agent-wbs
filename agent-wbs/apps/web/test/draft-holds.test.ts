@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../src/shared/api/client.ts';
 import type { ErrorBody } from '../src/shared/api/contract.ts';
-import { basisSummary, draftHoldItems } from '../src/features/project/draftHolds.ts';
+import { basisSummary, disagreementLines, draftHoldItems } from '../src/features/project/draftHolds.ts';
 import { causeMessage } from '../src/shared/ui/errors.ts';
 
 const CODE = /[A-Z]{3,}_[A-Z_]+|\b(?:revert|contract|refactor)\b/;
@@ -42,6 +42,30 @@ describe('초기 WBS 승인 분할 판단 보류', () => {
     const result = draftHoldItems({ items: [{ ref: 'T2', rule: 'refactor', code: 'JUDGEMENT_MISSING' }] }, draft);
     expect(result).toEqual({ label: '판단 기록이 없는 항목', next: '「재분석 요청」으로 Planning에게 분할 기준 판단을 다시 받으세요.',
       lines: ['「greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)」 · 규칙 9 「정리와 기능 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.'] });
+  });
+
+  // 2026-12-02 실사용 r1(조사 7-1): 두 Agent 결론이 갈린 판단이 「기록 없음」으로만 보여 잘림으로 오해했다.
+  it('의견이 갈린 항목은 「기록 없음」이 아니라 어느 Agent가 어떤 결론인지 보이고, 보류는 그대로다', () => {
+    const result = draftHoldItems({ items: [
+      { ref: 'T2', rule: 'contract', code: 'JUDGEMENT_MISSING', opinions: { Claude: 'met', Codex: 'not_met' } },
+      { ref: 'T2', rule: 'refactor', code: 'JUDGEMENT_MISSING' },
+    ] }, draft);
+    expect(result?.lines).toEqual([
+      '「greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)」 · 규칙 7 「공유 계약 변경은 따로」 — 서로 의견 다름: Claude는 지킴, Codex는 지키지 않음으로 판단했습니다. 합의가 없어 기록하지 않았습니다.',
+      '「greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)」 · 규칙 9 「정리와 기능 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.',
+    ]);
+    expect(result?.label).toBe('승인을 막은 판단');
+    expect(result?.next).toContain('어느 쪽이 맞는지');
+    for (const text of [...(result?.lines ?? []), result?.next ?? '']) expect(text).not.toMatch(CODE);
+    // 모양이 틀린 의견(같은 결론·모르는 값)은 의견 다름으로 보이지 않는다.
+    const odd = draftHoldItems({ items: [{ ref: 'T2', rule: 'contract', code: 'JUDGEMENT_MISSING', opinions: { Claude: 'met', Codex: 'met' } }] }, draft);
+    expect(odd?.lines[0]).toContain('판단 기록이 없거나');
+  });
+
+  it('초안 화면에도 의견이 갈린 판단을 Task·규칙·각 Agent 결론으로 보인다', () => {
+    const lines = disagreementLines({ ...(draft as object), disagreements: [{ target: 'T1', rule: 'refactor', results: { Claude: 'not_met', Codex: 'met' } }, { target: 'T9', rule: 'revert', results: { Claude: 'met', Codex: 'not_met' } }] } as never);
+    expect(lines).toEqual(['「greetEn(name) 영어 인사 함수 추가 (src/greet.js)」 · 규칙 9 「정리와 기능 변경은 따로」 — Claude는 지키지 않음, Codex는 지킴']);
+    expect(disagreementLines(draft)).toEqual([]);
   });
 
   it('모양이 맞지 않는 항목은 서버 글을 쓰지 않고 개수만 보인다', () => {

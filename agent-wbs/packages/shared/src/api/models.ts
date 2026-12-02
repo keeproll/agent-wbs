@@ -628,6 +628,11 @@ export const ClaudeModels = ModelIds(1);
 export const CiSettings = { nightAt: c.ClockTime, retry: c.Int4Count, deployUrl: Nullable(c.HttpUrl) };
 
 /* ---- 설계 ---- */
+/**
+ * 기술 결정을 반려하며 팀장이 적는 원하는 방향(2026-12-02 실사용 r1, 조사 7-5). 짧은 글 하나.
+ * Agent 제안의 이유(reason)·대안(alternatives)과 다른 항목이다. 결정 상태는 반려 그대로이고, Planning에는 지시로 전달한다.
+ */
+export const LeadAlternative = Type.String({ minLength: 1, maxLength: 300, pattern: '\\S' });
 export const Decision = Type.Object(
   {
     id: c.Id,
@@ -649,6 +654,8 @@ export const Decision = Type.Object(
     conditionResult: Opt(Nullable(AnyOf('met', 'not_met'))),
     itemKey: Opt(Text), driftId: Opt(c.Id),
     change: Opt(c.Body({ choice: Text, reason: Text, previousStatus: AnyOf('fixed', 'approved'), itemKey: Opt(Text), driftId: Opt(c.Id) })),
+    /** 반려 때 팀장이 적은 대안(있을 때만) */
+    leadAlternative: Opt(LeadAlternative),
   },
   { title: 'Decision' },
 );
@@ -800,7 +807,12 @@ const wbsDraft = <T extends TSchema>(judgedRules: T) => ({
   deps: List(c.Body({ predRef: Ref, succRef: Ref, depType: c.DepType })),
 });
 export const WbsDraft = wbsDraft(NewJudgedRules);
-const StoredDraft = wbsDraft(JudgedRules);
+/**
+ * 두 Agent의 분할 판단이 서로 다른 결론이라 판단 기록에서 뺀 항목(2026-12-02 실사용 r1, 조사 7-1).
+ * 기록이 아니라 보류 사유를 보여 주는 정보다. 승인은 여전히 보류된다(합의로 위장하지 않음).
+ */
+export const DraftDisagreement = c.Body({ target: Ref, rule: splitRule, results: c.Body({ Claude: AnyOf('met', 'not_met'), Codex: AnyOf('met', 'not_met') }) });
+const StoredDraft = { ...wbsDraft(JudgedRules), disagreements: Opt(List(DraftDisagreement)) };
 
 /* ---- 화면 조회 응답. 필드 근거는 프로토타입 계산 결과(P 줄 번호)이고 표시 문자열 대신 값을 보낸다. ---- */
 const N = Type.Number();

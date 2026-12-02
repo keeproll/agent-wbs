@@ -72,11 +72,14 @@ test('시나리오 29 · UAT-PROJECT-06 a: 기술 결정 확정 대기 — 미�
   await expect(page.getByTestId('tech-err')).toHaveText('승인 · 반려를 정하지 않은 제안이 있습니다. 모든 「Agent 제안」 항목을 정한 뒤 확정하세요.');
   expect(api.requests('POST /api/projects/' + PROJECT_ID + '/boot/tech/confirm')).toHaveLength(0);
 
+  // 승인한 결정에는 팀장 대안 칸이 없다.
+  await expect(panel.locator('[data-td="TD-05"]').getByLabel('팀장 대안')).toHaveCount(0);
   await panel.locator('[data-td="TD-03"]').getByRole('button', { name: '반려' }).click();
   await expect(panel.locator('[data-td="TD-03"]')).toHaveClass(/off/);
   await expect(panel.getByText('모두 정했습니다 — 확정하면 WBS 초안 작성을 시작합니다.')).toBeVisible();
+  await panel.locator('[data-td="TD-03"]').getByLabel('팀장 대안').fill('  PostgreSQL만 사용  ');
   api.on(`POST /api/projects/${PROJECT_ID}/boot/tech/confirm`, (route) => {
-    api.on('GET /api/project', (r) => json(r, 200, bootProject({ steps: steps('draft'), decisions: DECISIONS.map((d) => ({ ...d, status: d.id === 'd3' ? 'rejected' : d.id === 'd5' ? 'approved' : d.status })) })));
+    api.on('GET /api/project', (r) => json(r, 200, bootProject({ steps: steps('draft'), decisions: DECISIONS.map((d) => ({ ...d, status: d.id === 'd3' ? 'rejected' : d.id === 'd5' ? 'approved' : d.status, ...(d.id === 'd3' && { leadAlternative: 'PostgreSQL만 사용' }) })) })));
     return json(route, 200, { decisions: [] });
   });
   await panel.getByRole('button', { name: '기술 결정 확정' }).click();
@@ -84,8 +87,33 @@ test('시나리오 29 · UAT-PROJECT-06 a: 기술 결정 확정 대기 — 미�
   await expect(step(page, 'draft')).toContainText('진행 중');
   await expect(panel.getByText('확정됨')).toBeVisible();
   expect(api.requests(`POST /api/projects/${PROJECT_ID}/boot/tech/confirm`)[0]?.postDataJSON()).toEqual({
-    decisions: [{ id: 'd3', choice: 'reject', updatedAt: DECISIONS[1]?.updatedAt }, { id: 'd5', choice: 'approve', updatedAt: DECISIONS[2]?.updatedAt }],
+    decisions: [{ id: 'd3', choice: 'reject', updatedAt: DECISIONS[1]?.updatedAt, alternative: 'PostgreSQL만 사용' }, { id: 'd5', choice: 'approve', updatedAt: DECISIONS[2]?.updatedAt }],
   });
+  // 확정 뒤 반려 행에 팀장 대안이 보이고, 초안 작성 중에는 고칠 수 없다.
+  await expect(panel.locator('[data-td="TD-03"]').getByTestId('lead-alt')).toHaveText('팀장 대안 PostgreSQL만 사용');
+  await expect(panel.getByRole('button', { name: '대안 고치기' })).toHaveCount(0);
+});
+
+// 2026-12-02 실사용 r1: 이미 반려하고 확정한 결정에도 재분석 전에 팀장 대안을 적는다.
+test('초안 승인 대기: 반려한 결정에 팀장 대안을 적어 저장하고, 의견이 갈린 분할 판단은 「서로 의견 다름」으로 미리 보인다', async ({ page }) => {
+  const done = DECISIONS.map((d) => ({ ...d, status: d.status === 'pending' ? (d.id === 'd3' ? 'rejected' : 'approved') : d.status }));
+  const project = bootProject({ steps: steps('approve'), decisions: done, draft: true, revision: 2 });
+  const draft = (project as unknown as { bootstrap: { draft: Record<string, unknown> } }).bootstrap.draft;
+  draft.disagreements = [{ target: 'T2', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' } }];
+  const api = await openBoot(page, project);
+  const split = page.getByTestId('draft-split-disagree');
+  await expect(split).toContainText('분할 판단 — 서로 의견 다름 1건');
+  await expect(split.getByRole('listitem')).toHaveText(['「Task API」 · 규칙 7 「공유 계약 변경은 따로」 — Claude는 지킴, Codex는 지키지 않음']);
+  await expect(split).not.toContainText('contract');
+
+  const row = page.locator('[data-td="TD-03"]');
+  await expect(page.locator('[data-td="TD-05"]').getByRole('button', { name: '대안 적기' })).toHaveCount(0);
+  await row.getByRole('button', { name: '대안 적기' }).click();
+  await row.getByLabel('팀장 대안').fill('Node 26 (Runner 실행 환경과 같게)');
+  api.on(`POST /api/projects/${PROJECT_ID}/boot/tech/d3/alternative`, (route) => json(route, 200, { ...done[1], leadAlternative: 'Node 26 (Runner 실행 환경과 같게)' }));
+  await row.getByRole('button', { name: '저장' }).click();
+  await expect(page.getByText('팀장 대안을 저장했습니다.', { exact: false })).toBeVisible();
+  expect(api.requests(`POST /api/projects/${PROJECT_ID}/boot/tech/d3/alternative`)[0]?.postDataJSON()).toEqual({ alternative: 'Node 26 (Runner 실행 환경과 같게)', updatedAt: done[1]?.updatedAt });
 });
 
 test('서버가 DECISIONS_PENDING으로 거부하면 이유를 보이고 다시 읽는다', async ({ page }) => {
@@ -175,18 +203,21 @@ test('승인 보류: 불충족은 Task·규칙·근거·재분석 안내로, 기
   api.on('POST /api/project/bootstrap/approve', (route) => json(route, 409, errorBody('SPLIT_JUDGEMENT_REQUIRED', { message: '서버 자유 글', fix: '서버 조치 글', details: { items: [
     { ref: 'T1', title: 'Drizzle Schema 설계', rule: 'revert', code: 'JUDGEMENT_NOT_MET', reason: '불충족 — 서버 자유 글' },
     { ref: 'T2', title: 'Task API', rule: 'contract', code: 'JUDGEMENT_MISSING', reason: '기록 없음' },
+    { ref: 'T2', title: 'Task API', rule: 'refactor', code: 'JUDGEMENT_MISSING', reason: '기록 없음', opinions: { Claude: 'not_met', Codex: 'met' } },
   ] } })));
   await page.getByRole('button', { name: '초기 WBS 승인' }).click();
   const bar = page.getByRole('alert');
   await expect(bar).toContainText('분할 판단 필요');
   await expect(bar).not.toContainText('기록이 없어');
-  await expect(bar).toContainText('판단 결과가 「기준을 지키지 않음」인 항목 1개 · 판단 기록이 없거나 판단 뒤 내용이 바뀐 항목 1개');
+  await expect(bar).toContainText('판단 결과가 「기준을 지키지 않음」인 항목 1개 · 두 Agent의 의견이 서로 다른 항목 1개 · 판단 기록이 없거나 판단 뒤 내용이 바뀐 항목 1개');
   const list = bar.getByRole('list', { name: '승인을 막은 판단' });
   await expect(list.getByRole('listitem')).toHaveText([
     "「Drizzle Schema 설계」 · 규칙 5 「혼자 되돌릴 수 있음」 — Planning 판단: 이 기준을 지키지 않음. 근거: 입력 자료에는 규칙 정의와 decisionGuide가 없어서, 규칙 이름 그대로 '이미 들어간 변경을 되돌리는 작업인지'로 판단했습니다.",
     '「Task API」 · 규칙 7 「공유 계약 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.',
+    '「Task API」 · 규칙 9 「정리와 기능 변경은 따로」 — 서로 의견 다름: Claude는 지키지 않음, Codex는 지킴으로 판단했습니다. 합의가 없어 기록하지 않았습니다.',
   ]);
-  await expect(bar).toContainText('다음 할 일: 판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요.');
+  await expect(bar).toContainText('다음 할 일: 의견이 갈린 항목은 어느 쪽이 맞는지');
+  await expect(bar).toContainText('판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요.');
   for (const raw of ['JUDGEMENT_', 'SPLIT_JUDGEMENT_REQUIRED', 'revert', 'contract', '서버 자유 글', '서버 조치 글']) await expect(bar).not.toContainText(raw);
   await expect(bar.getByRole('button', { name: '다시 시도' })).toHaveCount(0);
 });

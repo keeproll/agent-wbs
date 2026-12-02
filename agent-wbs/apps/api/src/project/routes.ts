@@ -3,12 +3,12 @@ import type { Pool, PoolClient } from '@awbs/db';
 import { OPERATIONS } from '@awbs/shared/api';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { installProjectErrors } from './errors.ts';
-import { projectState } from './read.ts';
+import { decisions, projectState } from './read.ts';
 import { checkInputs, updateProject, type ProjectEdit } from './edit.ts';
 import { githubSettings } from './github.ts';
 import { dashboard } from './dashboard.ts';
 import {
-  analyzeInputs, approveBootstrap, confirmTech, createProject, createRepoCheck, getRepoCheck, rerunBootstrap, retryBootstrap, retryInputs, recheckInputs, skipInputs,
+  analyzeInputs, approveBootstrap, confirmTech, setTechAlternative, createProject, createRepoCheck, getRepoCheck, rerunBootstrap, retryBootstrap, retryInputs, recheckInputs, skipInputs,
   type Registration,
 } from './service.ts';
 
@@ -16,7 +16,7 @@ import {
 export const ACTIONS: Record<string, string> = {
   createRepoCheck: '저장소 접근 확인', getRepoCheck: '저장소 확인 결과 조회', createProject: '프로젝트 등록', getProject: '프로젝트 조회',
   updateProject: '프로젝트 정보 편집', checkInputs: '지금 입력 확인',
-  approveBootstrap: '초기 WBS 승인', rerunBootstrap: '재분석 요청', retryBootstrap: '초기 분석 다시 시도', confirmTech: '기술 결정 확정',
+  approveBootstrap: '초기 WBS 승인', rerunBootstrap: '재분석 요청', retryBootstrap: '초기 분석 다시 시도', confirmTech: '기술 결정 확정', setTechAlternative: '팀장 대안 저장',
   analyzeInputs: '이 버전으로 분석', skipInputs: '분석 안 함', retryInputs: '차이 분석 다시 시도', recheckInputs: '입력 이력 복구 확인',
   reportRepoCheck: '저장소 확인 결과 보고', reportInputChanges: '입력 변경 보고', reportBootstrapProgress: '분석 진행 보고',
   submitDraft: '초기 WBS 초안 등록', submitTechProposals: '기술 결정 제안',
@@ -75,9 +75,13 @@ export function registerProjectRoutes(app: FastifyInstance, pool: Pool): void {
     routeOf(scope, pool, 'rerunBootstrap', (ctx) => rerunBootstrap(ctx.client, body<{ revision: number; instruction: string }>(ctx), ctx.epoch), 202);
     routeOf(scope, pool, 'retryBootstrap', (ctx) => retryBootstrap(ctx.client, body<{ revision: number } | { revision: null; runNo: number }>(ctx), ctx.epoch), 202);
     routeOf(scope, pool, 'confirmTech', async (ctx) => {
-      await confirmTech(ctx.client, param(ctx, 'projectId'), body<{ decisions: { id: string; choice: 'approve' | 'reject'; updatedAt: string }[] }>(ctx), ctx.epoch);
+      await confirmTech(ctx.client, param(ctx, 'projectId'), body<{ decisions: { id: string; choice: 'approve' | 'reject'; updatedAt: string; alternative?: string }[] }>(ctx), ctx.epoch);
       const state = await projectState(ctx.client);
       return { decisions: 'bootstrap' in state ? state.bootstrap.decisions : [] };
+    });
+    routeOf(scope, pool, 'setTechAlternative', async (ctx) => {
+      const saved = await setTechAlternative(ctx.client, param(ctx, 'projectId'), param(ctx, 'id'), body<{ alternative: string; updatedAt: string }>(ctx));
+      return (await decisions(ctx.client, saved.projectId)).find((decision) => decision.id === saved.id);
     });
     routeOf(scope, pool, 'analyzeInputs', (ctx) => analyzeInputs(ctx.client, body<{ updatedAt: string; commit: string; commits: string[]; instr?: string }>(ctx), ctx.epoch), 202);
     routeOf(scope, pool, 'skipInputs', (ctx) => skipInputs(ctx.client, body<{ updatedAt: string; commits: string[] }>(ctx)), 204);

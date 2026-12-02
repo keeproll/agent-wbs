@@ -54,6 +54,8 @@ export const planningOperations = [
        * skeleton이면 서버는 WBS 맨 앞 「빌드·검사 정의」 Task(산출물 .agentwbs/pipeline.yaml, 다른 Task 모두의 선행)를 요구한다.
        */
       pipeline: c.AnyOf('skeleton', 'defined'),
+      /** 두 Agent의 결론이 달라 judgedRules에 넣지 않은 판단(어느 Agent가 어떤 결론인지). 서버는 기록이 없는 항목에만 붙여 보여 준다. */
+      disagreements: c.Opt(c.List(m.DraftDisagreement)),
     }),
     responses: { 201: Type.Object({ revision: Type.Integer({ minimum: 1 }) }) },
     errors: ['INVALID_TRANSITION', 'EXTERNAL_WRITE_BLOCKED', 'VERSION_CONFLICT'],

@@ -10,7 +10,7 @@ import { createBaseline, type BaselineTask } from './baseline.ts';
 import {
   assertCleanupDone, changeEvent, enqueueJob, isUuid, LEAD, leasedJob, lockProject, nextNumber, requireProject, sameTime, systemState, touchProject, type Db,
 } from './db.ts';
-import { draftErrors, draftHolds, draftSplitSummary, storeDraft, type DraftInput, type StoredDraft } from './draft.ts';
+import { draftErrors, draftHolds, draftSplitSummary, keptDisagreements, storeDraft, type DraftDisagreement, type DraftInput, type StoredDraft } from './draft.ts';
 import { ProjectError } from './errors.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
@@ -233,7 +233,13 @@ export async function submitTechProposals(db: Db, jobId: string, body: { fence: 
 
 interface DecisionRow { id: string; td_key: string; status: string; updated_at: string }
 
-export async function confirmTech(db: Db, projectId: string, body: { decisions: { id: string; choice: 'approve' | 'reject'; updatedAt: string }[] }, epoch: number) {
+/**
+ * 팀장 대안(2026-12-02 실사용 r1, 조사 7-5): 반려하면서 원하는 방향을 짧게 적는다.
+ * 결정 상태는 「반려」 그대로 둔다(G L236·L436: 초기 분석의 결정은 Agent 제안 → 팀장 승인 · 반려이고, 팀장이 직접 정하는 것은 등록 때의 기술 제약뿐).
+ * 대안은 Agent 제안의 이유(reason)·대안(alternatives)과 섞지 않고 content.leadAlternative에 따로 둔다.
+ * Planning에는 결정 스냅샷으로 전달되고, Runner가 「반려된 결정과 팀장 대안」 지시로 바꾼다(agent-runner planning/instructions.ts).
+ */
+export async function confirmTech(db: Db, projectId: string, body: { decisions: { id: string; choice: 'approve' | 'reject'; updatedAt: string; alternative?: string }[] }, epoch: number) {
   const project = await lockProject(db);
   if (!project || project.id !== projectId) throw new ProjectError('PROJECT_NOT_FOUND', { details: { projectId } });
   const job = await bootstrapJob(db, project.id);
@@ -248,6 +254,9 @@ export async function confirmTech(db: Db, projectId: string, body: { decisions: 
     const path = `decisions.${String(index)}.id`;
     if (seen.has(item.id)) return [{ path, rule: 'unique', message: '같은 결정을 두 번 보냈습니다.' }];
     seen.add(item.id);
+    if (item.alternative !== undefined && item.choice !== 'reject') {
+      return [{ path: `decisions.${String(index)}.alternative`, rule: 'rejectOnly', message: '팀장 대안은 반려한 결정에만 적습니다.' }];
+    }
     return byId.has(item.id) ? [] : [{ path, rule: 'reference', message: '없는 기술 결정입니다.' }];
   });
   if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
@@ -265,10 +274,11 @@ export async function confirmTech(db: Db, projectId: string, body: { decisions: 
   if (pending.length) throw new ProjectError('DECISIONS_PENDING', { details: { pending } });
   const at = new Date().toISOString();
   for (const item of body.decisions) {
-    await db.query(`update tech_decisions set status=$2,content=content||jsonb_build_object('by',$3::text,'at',$4::text) where id=$1`,
-      [item.id, item.choice === 'approve' ? 'approved' : 'rejected', LEAD, at]);
+    const alternative = item.alternative?.trim() ?? '';
+    await db.query(`update tech_decisions set status=$2,content=content||jsonb_build_object('by',$3::text,'at',$4::text)||$5::jsonb where id=$1`,
+      [item.id, item.choice === 'approve' ? 'approved' : 'rejected', LEAD, at, JSON.stringify(alternative ? { leadAlternative: alternative } : {})]);
     await db.query('insert into tech_decision_events(project_id,decision,actor,kind,detail) values($1,$2,$3,$4,$5::jsonb)',
-      [project.id, item.id, LEAD, item.choice, JSON.stringify({ step: 'boot' })]);
+      [project.id, item.id, LEAD, item.choice, JSON.stringify({ step: 'boot', ...(alternative && { alternative }) })]);
   }
   await setStep(db, job.id, 'tech', 'done', `확정 ${String(rows.length)}건`);
   await recordDesignVersion(db, project.id, { key: 'tech:confirm', kind: 'decision', compat: 'compatible', by: LEAD, note: '초기 기술 결정 확정' });
@@ -278,9 +288,39 @@ export async function confirmTech(db: Db, projectId: string, body: { decisions: 
   await changeEvent(db, project.id, { kind: 'decision' }, 'design');
 }
 
+/**
+ * 이미 반려한 결정의 팀장 대안을 적거나 고친다(빈 글이면 지운다). 2026-12-02 실사용 r1처럼 확정 뒤에 대안을 넣어 재분석하려는 경우다.
+ * 초기 분석이 돌지 않을 때만 받는다: 초안 승인 대기이거나 실패해 멈춘 때.
+ * 왜: 도는 중에 바꾸면 그 분석의 전제가 바뀐다. 바꾼 뒤에는 결정 지문이 달라져 지금 초안은 승인되지 않고(approveBootstrap),
+ * 재분석·다시 시도가 새 결정 스냅샷을 실어 보낸다(rerunBootstrap·resumePlanning).
+ */
+export async function setTechAlternative(db: Db, projectId: string, id: string, body: { alternative: string; updatedAt: string }) {
+  const project = await lockProject(db);
+  if (!project || project.id !== projectId) throw new ProjectError('PROJECT_NOT_FOUND', { details: { projectId } });
+  const job = await bootstrapJob(db, project.id);
+  const progress = job ? await steps(db, job.id) : new Map<string, StepStatus>();
+  if (project.phase !== 'boot' || !job || progress.get('tech') !== 'done' || !(progress.get('approve') === 'run' || job.status === 'failed')) {
+    throw new ProjectError('INVALID_TRANSITION', { message: '초기 분석이 진행 중일 때는 팀장 대안을 고칠 수 없습니다. 초안 승인 대기이거나 분석이 멈췄을 때 고치세요.' });
+  }
+  const row = (await db.query<DecisionRow>(
+    `select id,td_key,status,to_char(updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') updated_at from tech_decisions where project_id=$1 and id::text=$2 for update`, [project.id, id])).rows[0];
+  if (!row) throw new ProjectError('NOT_FOUND', { details: { resource: 'tech_decision', id } });
+  if (row.status !== 'rejected') throw new ProjectError('INVALID_TRANSITION', { message: `${row.td_key}은(는) 반려한 결정이 아닙니다. 팀장 대안은 반려한 결정에만 적습니다.`, details: { tdKey: row.td_key } });
+  if (!(await sameTime(db, row.updated_at, body.updatedAt))) {
+    throw new ProjectError('VERSION_CONFLICT', { details: { current: { id: row.id, tdKey: row.td_key, status: row.status, updatedAt: row.updated_at }, changes: [] } });
+  }
+  const alternative = body.alternative.trim();
+  await db.query(`update tech_decisions set content=(content-'leadAlternative')||$2::jsonb where id=$1`, [row.id, JSON.stringify(alternative ? { leadAlternative: alternative } : {})]);
+  await db.query('insert into tech_decision_events(project_id,decision,actor,kind,detail) values($1,$2,$3,$4,$5::jsonb)',
+    [project.id, row.id, LEAD, 'alternative', JSON.stringify({ step: 'boot', alternative })]);
+  await log(db, job, `${row.td_key} 팀장 대안 ${alternative ? '저장' : '지움'} (팀장) — 재분석부터 반영`);
+  await changeEvent(db, project.id, { kind: 'decision' }, 'design');
+  return { projectId: project.id, id: row.id };
+}
+
 /* ---------------- 초기 WBS 초안·승인 ---------------- */
 
-export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fence: number; pipeline?: 'skeleton' | 'defined' }, principal: string): Promise<{ revision: number }> {
+export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fence: number; pipeline?: 'skeleton' | 'defined'; disagreements?: DraftDisagreement[] }, principal: string): Promise<{ revision: number }> {
   const job = await reportedJob(db, jobId, body.fence, principal, ['bootstrap']);
   const state = await steps(db, job.id);
   if (state.get('tech') !== 'done' || state.get('draft') === 'done') {
@@ -323,7 +363,10 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
       if (result.from) { task.grades[role] = result.grade; capped.push(`${task.ref} ${role} ${result.from}→${result.grade.effort}`); }
     }
   }
-  const stored = storeDraft(draft);
+  const plain = storeDraft(draft);
+  const split = keptDisagreements(plain, body.disagreements);
+  if (split.errors.length) throw new ProjectError('VALIDATION_FAILED', { errors: split.errors });
+  const stored: StoredDraft = { ...plain, ...(split.kept.length && { disagreements: split.kept }) };
   const settings = await splitSettings(db);
   const revision = (await db.query<{ next: number }>('select coalesce(max(revision),0)+1 as next from wbs_drafts where job=$1', [job.id])).rows[0]?.next ?? 1;
   await db.query("update wbs_drafts set status='superseded' where job=$1 and status='pending'", [job.id]);
