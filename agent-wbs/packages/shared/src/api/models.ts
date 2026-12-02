@@ -409,6 +409,16 @@ export const Attempt = Type.Object(
     failure: Nullable(Type.String()),
     /** 중단 원인(Runner가 알아낸 경우만, 예: GitHub 인증 실패). 화면은 코드값 대신 `interruptCopy` 문장을 보인다. */
     failureCause: Nullable(AnyOf(...INTERRUPT_CAUSES)),
+    /**
+     * 실패한 시도 뒤 서버가 무엇을 하는지(실패 시도만, 그 밖에는 null). 화면의 「다음 작업」 문장·버튼이 이 값을 그대로 따른다.
+     * 왜 서버가 알려 주나: 자동 재시도(실행 실패)·자동 재작업(① Task 검사 실패)·한도 0·한도 초과를 판정하는 곳은 서버 하나다.
+     * 화면이 경고 종류로 짐작하면 서버가 멈췄는데도 「자동으로 다시 시도」라고 적을 수 있다(2026-12-02 TASK-0001 ATT-0001-1).
+     * - scheduled: 서버가 이 실패를 이어 받을 새 시도 요청을 이미 넣었다(자동 재시도·자동 재작업). Runner 배정을 기다린다.
+     * - requested: 서버 자동 진행은 멈췄고, 팀장이 넣은 새 실행 요청이 Runner 배정을 기다린다.
+     * - deciding: 서버가 아직 다음 일을 정하지 않았다(실행 정리가 끝나면 정한다).
+     * - stopped: 서버가 자동으로 다시 시도하지 않는다. 팀장이 재실행을 요청해야 이어진다.
+     */
+    autoRetry: Nullable(AnyOf('scheduled', 'requested', 'deciding', 'stopped')),
     tokens: Nullable(c.Count),
     resumedFrom: Nullable(c.Id),
     baseSha: Nullable(c.Sha),

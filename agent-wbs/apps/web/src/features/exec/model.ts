@@ -204,7 +204,9 @@ export type NextAction =
   | { op: 'run'; kind: RunKind; label: string }
   | { op: 'stop'; attempt: ExecAttempt; label: string }
   | { op: 'resume'; attempt: ExecAttempt; label: string }
-  | { op: 'rework'; label: string };
+  | { op: 'rework'; label: string }
+  /** 실패 뒤 서버가 자동으로 이어 가지 않을 때 팀장 재실행(지시는 선택). kind는 서버가 받는 다음 시도 종류. */
+  | { op: 'rerun'; kind: RunKind; attempt: ExecAttempt; label: string };
 
 export interface NextStep { text: string; action: NextAction | null; reason: string; disabled: boolean }
 
@@ -246,12 +248,33 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
   if (last?.status === 'failed') {
     const kind = KIND_LABEL[last.kind] ?? '';
     const head = `${last.attemptKey} ${kind} 실패 — 실행 기록의 실패 사유를 확인하세요.`;
-    if (task.lifecycleStatus === 'failed' || alerts.some((a) => a.key === `retry:${last.id}`)) {
-      return out(`${head} 자동 재시도 한도(총 ${String(limits.retry)}회)를 넘었습니다. 원인을 확인한 뒤 한 번 더 요청할 수 있습니다.`,
-        { op: 'run', kind: String(last.kind) as RunKind, label: `${kind} 재실행 요청` }, reason);
+    // 개발·재작업의 Task 검사 실패면 Task가 「재작업 필요」가 되고, 다음 시도는 재작업이다(서버 finishAttempt 'task-check-failed').
+    const checkFailed = task.lifecycleStatus === 'rework';
+    // 서버가 실제로 한 일(Attempt.autoRetry)만 따른다. 경고 종류(retry:·rework-limit:)로 짐작하지 않는다(2026-12-02 TASK-0001 ATT-0001-1).
+    switch (last.autoRetry) {
+      case 'scheduled': {
+        if (checkFailed) return out(`${head} 서버가 Task 검사 실패 내용을 ${dev}에게 전달하고 재작업을 새 시도로 자동 실행합니다. Runner 배정을 기다립니다.`);
+        const c = attemptCounters(attempts, verifications);
+        return out(`${head} 서버가 자동으로 다시 시도합니다 (연속 실패 ${String(c.consecutiveFails)}/${String(limits.retry)}회).`);
+      }
+      case 'requested':
+        return out(`${head} 재실행 요청이 접수되어 Runner 배정을 기다립니다.`);
+      case 'deciding':
+        return out(`${head} 서버가 실행 정리를 마친 뒤 자동으로 다시 시도할지 정합니다.`);
+      default: {
+        // limits.retry는 「최초 포함 총 n회」라 1 이하면 자동 재시도가 꺼진 것이다.
+        // 재작업의 실행 실패는 재시도 횟수가 남아도 서버가 새 재작업을 만들 때 재작업 한도에 막힐 수 있다(runner/service.ts retryFailedAttempt → handover).
+        // 연속 실패가 재시도 한도보다 적으면 막은 것은 재작업 한도다(f 리뷰 1).
+        const reworkBlocked = checkFailed || (last.kind === 'rework' && attemptCounters(attempts, verifications).consecutiveFails < limits.retry);
+        const why = reworkBlocked
+          ? (limits.rework <= 0 ? '자동 재작업이 꺼져 있어(설정 0회)' : `자동 재작업 한도(${String(limits.rework)}회)에 닿아`)
+          : (limits.retry <= 1 ? '자동 재시도가 꺼져 있어(설정 0회)' : `자동 재시도 한도(총 ${String(limits.retry)}회)를 넘어`);
+        const then = checkFailed ? '재실행은 Task 검사 실패를 고치는 재작업 시도로 이어집니다.' : '재실행은 같은 단계의 새 시도로 이어집니다.';
+        const rerunKind: RunKind = checkFailed ? 'rework' : String(last.kind) as RunKind;
+        return out(`${head} ${why} 서버가 자동으로 다시 시도하지 않습니다. 필요하면 재실행 지시를 적어 재실행을 요청하세요. ${then}`,
+          { op: 'rerun', kind: rerunKind, attempt: last, label: `${kind} 재실행 요청` }, reason);
+      }
     }
-    const c = attemptCounters(attempts, verifications);
-    return out(`${head} 서버가 자동으로 다시 시도합니다 (연속 실패 ${String(c.consecutiveFails)}/${String(limits.retry)}회).`);
   }
   if (stage === 'dev') {
     const status = String(task.lifecycleStatus);

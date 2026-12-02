@@ -40,12 +40,26 @@ const ATTEMPT_SUBAGENTS = `jsonb_build_object(
         from (select o.observed from attempt_observations o where o.attempt=a.id and o.observed is not null order by o.record_no desc limit 1) n,
           (select o.state from attempt_observations o where o.attempt=a.id order by o.record_no desc limit 1) l))`;
 
+const OPEN_JOB = "('queued','leased','started','reconcile')";
+/**
+ * 실패 시도 뒤 서버의 다음 일(계약 Attempt.autoRetry). 서버가 실제로 한 일(새 job·인계·job 상태)만 보고 정한다.
+ * - scheduled: 이 시도의 job 보유가 새 job으로 인계됐고 그 job이 아직 열려 있다(runner/service.ts handover — 자동 재시도·자동 재작업).
+ * - requested: 인계는 없지만 이 Task의 다른 실행 요청이 열려 있다(팀장 재실행 요청, runner/service.ts requestRun).
+ * - deciding: 이 시도의 job이 아직 열려 있다. 실행 정리(releaseJob) 뒤 retryFailedAttempt가 정한다.
+ * - stopped: 그 밖. 자동 재시도·재작업 한도(0 포함)에 닿아 서버가 멈췄다(경고 retry:·rework-limit:).
+ */
+const AUTO_RETRY = `case when a.status<>'failed' then null
+    when exists(select 1 from execution_holds h join runner_jobs n on n.id=h.handed_to_job where h.job=a.job and n.state in ${OPEN_JOB}) then 'scheduled'
+    when exists(select 1 from runner_jobs n where n.kind='attempt' and n.payload->>'taskKey'=t.task_key and n.id is distinct from a.job and n.state in ${OPEN_JOB}) then 'requested'
+    when exists(select 1 from runner_jobs j where j.id=a.job and j.state in ${OPEN_JOB}) then 'deciding'
+    else 'stopped' end`;
+
 export async function attempts(client: PoolClient, taskKey: string, query: PageFilter) {
   const rows = (await client.query(`select a.id,a.attempt_key "attemptKey",a.attempt_no "attemptNo",t.task_key "taskKey",a.kind,a.agent,a.status,
     to_char(a.started_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') "startedAt",
     to_char(a.ended_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') "endedAt",
     to_char(a.updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') "updatedAt",
-    a.model_id "modelId",a.effort,a.grade_adjust "gradeAdjust",a.summary,a.failure->>'reason' failure,a.failure->>'cause' "failureCause",a.tokens::float8 tokens,a.resumed_from "resumedFrom",a.base_sha "baseSha",a.head_sha "headSha",
+    a.model_id "modelId",a.effort,a.grade_adjust "gradeAdjust",a.summary,a.failure->>'reason' failure,a.failure->>'cause' "failureCause",${AUTO_RETRY} "autoRetry",a.tokens::float8 tokens,a.resumed_from "resumedFrom",a.base_sha "baseSha",a.head_sha "headSha",
     coalesce((select jsonb_agg(path order by path) from attempt_files f where f.attempt=a.id),'[]') "changedFiles",
     ${ATTEMPT_SUBAGENTS} "subagents"
     from task_attempts a join tasks t on t.id=a.task where t.task_key=$1 and ($2::text is null or a.id::text>$2) order by a.id limit $3`, [taskKey,query.cursor ?? null,(query.limit ?? 50)+1])).rows;

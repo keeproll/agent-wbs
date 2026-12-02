@@ -363,7 +363,13 @@ export async function retryFailedAttempt(client: PoolClient, attemptId: string) 
   if (hold?.handed_to_job) return hold.handed_to_job;
   const count = attemptPolicyCounts(domainHistory(await repo.history(task.id))).consecutiveFailures[a.kind];
   const job = await repo.job(a.job);
-  if (count <= (await repo.policy()).auto_retry_limit) return handover(client, a.job, a.kind, a.id, { automaticCause: job?.payload.automaticCause });
+  if (count <= (await repo.policy()).auto_retry_limit) {
+    const next = await handover(client, a.job, a.kind, a.id, { automaticCause: job?.payload.automaticCause });
+    // 재시도 횟수는 남았지만 재작업 한도에 막혀 새 실행을 만들지 못했으면(handover가 잠금만 풀고 경고 rework-limit), 이 job도 끝낸다.
+    // 왜: started로 남으면 서버는 멈췄는데 화면이 「판정 중」(autoRetry deciding)이 되고, 팀장 요청도 열린 요청 검사에 막힌다(f 리뷰 1).
+    if (!next && job && !['done','failed','cancelled'].includes(job.state)) await repo.state(job.id, 'failed');
+    return next;
+  }
   if (job && !['done','failed','cancelled'].includes(job.state)) await repo.state(job.id, 'failed');
   if (hold?.slot_state === 'none' && !hold.closed_at) await repo.release(hold, required(hold.release_proof), true);
   await repo.alert(task.project_id, `retry:${a.id}`, '실행 실패의 자동 재시도 한도를 넘었습니다.', { taskKey: task.task_key, attemptId });

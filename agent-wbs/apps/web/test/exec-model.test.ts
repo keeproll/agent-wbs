@@ -7,7 +7,7 @@ import {
 const at = (key: string, kind: ExecAttempt['kind'], status: ExecAttempt['status'], startedAt: string, extra: Partial<ExecAttempt> = {}): ExecAttempt => ({
   // 시도 번호(attemptNo)는 키 끝 숫자(A-3 → 3). 서버도 attemptKey의 끝 번호와 attempt_no를 같은 값으로 매긴다.
   id: `id-${key}`, attemptKey: key, attemptNo: Number(key.split('-').at(-1)), taskKey: 'TASK-0007', kind, agent: kind === 'qa' || kind === 'reverify' ? 'Codex' : 'Claude', status,
-  startedAt, endedAt: status === 'running' ? null : startedAt, modelId: 'opus', effort: 'high', gradeAdjust: null, summary: null, failure: null, failureCause: null,
+  startedAt, endedAt: status === 'running' ? null : startedAt, modelId: 'opus', effort: 'high', gradeAdjust: null, summary: null, failure: null, failureCause: null, autoRetry: status === 'failed' ? 'scheduled' : null,
   tokens: null, resumedFrom: null, baseSha: null, headSha: null, changedFiles: [], updatedAt: startedAt,
   subagents: { designated: [], used: null, observed: null }, ...extra,
 });
@@ -225,17 +225,59 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     expect(n.action).toEqual({ op: 'rework', label: '재작업 지시 작성' });
     expect(n.text).toContain('자동 재작업 한도(3회)를 넘었습니다');
   });
-  it('실행 실패: 자동 재시도 중에는 버튼 없음, Task failed(한도 초과)면 재실행 버튼', () => {
+  it('실행 실패: 서버가 자동 재시도를 넣었으면(scheduled) 버튼 없음, 멈췄으면(stopped) 재실행 버튼', () => {
     const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { failure: 'CLI 종료 코드 1' });
     const running = nextStep({ ...base, flow: flowOf(T, [d1], []), attempts: [d1], verifications: [] });
     expect(running.text).toBe('A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 서버가 자동으로 다시 시도합니다 (연속 실패 1/3회).');
     expect(running.action).toBeNull();
     const task = { ...T, lifecycleStatus: 'failed' } as const;
-    const n = nextStep({ ...base, task, flow: flowOf(task, [d1], []), attempts: [d1], verifications: [] });
-    expect(n.text).toBe('A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재시도 한도(총 3회)를 넘었습니다. 원인을 확인한 뒤 한 번 더 요청할 수 있습니다.');
-    expect(n.action).toEqual({ op: 'run', kind: 'dev', label: '개발 재실행 요청' });
-    const byAlert = nextStep({ ...base, alerts: [{ key: 'retry:id-A-1' }], flow: flowOf(T, [d1], []), attempts: [d1], verifications: [] });
-    expect(byAlert.action).toEqual({ op: 'run', kind: 'dev', label: '개발 재실행 요청' });
+    const stopped = { ...d1, autoRetry: 'stopped' as const };
+    const n = nextStep({ ...base, task, flow: flowOf(task, [stopped], []), attempts: [stopped], verifications: [] });
+    expect(n.text).toBe('A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재시도 한도(총 3회)를 넘어 서버가 자동으로 다시 시도하지 않습니다. 필요하면 재실행 지시를 적어 재실행을 요청하세요. 재실행은 같은 단계의 새 시도로 이어집니다.');
+    expect(n.action).toEqual({ op: 'rerun', kind: 'dev', attempt: stopped, label: '개발 재실행 요청' });
+    // 경고 종류와 무관하다: 경고가 없어도 서버가 멈췄으면 버튼, 경고가 있어도 서버가 예약했으면 버튼 없음.
+    expect(nextStep({ ...base, flow: flowOf(T, [stopped], []), attempts: [stopped], verifications: [] }).action?.op).toBe('rerun');
+    expect(nextStep({ ...base, alerts: [{ key: 'retry:id-A-1' }], flow: flowOf(T, [d1], []), attempts: [d1], verifications: [] }).action).toBeNull();
+  });
+  it('운영 재현: ① Task 검사 실패 뒤 자동 재작업 한도 0이면 재실행 요청 버튼이 있어야 한다', () => {
+    // TASK-0001 ATT-0001-1: 개발 시도 failed, Task는 rework, 경고 rework-limit, 자동 재시도·재작업 0. 서버는 새 시도를 넣지 않았다(stopped).
+    const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { failure: '① Task 검사 실패', autoRetry: 'stopped' });
+    const task = { ...T, lifecycleStatus: 'rework' } as const;
+    const n = nextStep({ ...base, task, limits: { retry: 1, rework: 0 }, alerts: [{ key: 'rework-limit:uuid-task' }], flow: flowOf(task, [d1], []), attempts: [d1], verifications: [] });
+    expect(n.text).not.toContain('자동으로 다시 시도합니다');
+    expect(n.text).toBe('A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재작업이 꺼져 있어(설정 0회) 서버가 자동으로 다시 시도하지 않습니다. 필요하면 재실행 지시를 적어 재실행을 요청하세요. 재실행은 Task 검사 실패를 고치는 재작업 시도로 이어집니다.');
+    // Task가 「재작업 필요」라 서버는 재작업 시도만 받는다(CLAIM_KINDS). 그래서 요청 종류는 rework.
+    expect(n.action).toEqual({ op: 'rerun', kind: 'rework', attempt: d1, label: '개발 재실행 요청' });
+    // 자동 재시도 0(총 1회)인 실행 실패도 같은 버튼과 「꺼져 있어」 문장
+    const f = { ...T, lifecycleStatus: 'failed' } as const;
+    const plain = { ...d1, failure: 'CLI 종료 코드 1' };
+    const off = nextStep({ ...base, task: f, limits: { retry: 1, rework: 0 }, flow: flowOf(f, [plain], []), attempts: [plain], verifications: [] });
+    expect(off.text).toContain('자동 재시도가 꺼져 있어(설정 0회) 서버가 자동으로 다시 시도하지 않습니다.');
+    expect(off.action).toMatchObject({ op: 'rerun', kind: 'dev' });
+  });
+  it('f 리뷰 1: 재시도가 남았는데 재작업 한도에 막혀 멈춘 재작업 실패는 재작업 한도를 이유로 적는다', () => {
+    // 자동 재시도 2회(총 3회) · 자동 재작업 0회, 수동 재작업 A-2가 실행 실패 → 서버는 재작업 한도에 막혀 멈췄다(stopped).
+    const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { autoRetry: 'stopped' });
+    const r2 = at('A-2', 'rework', 'failed', '2026-11-01T01:00:00Z', { autoRetry: 'stopped' });
+    const task = { ...T, lifecycleStatus: 'failed' } as const;
+    const n = nextStep({ ...base, task, limits: { retry: 3, rework: 0 }, flow: flowOf(task, [d1, r2], []), attempts: [d1, r2], verifications: [] });
+    expect(n.text).toBe('A-2 재작업 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재작업이 꺼져 있어(설정 0회) 서버가 자동으로 다시 시도하지 않습니다. 필요하면 재실행 지시를 적어 재실행을 요청하세요. 재실행은 같은 단계의 새 시도로 이어집니다.');
+    expect(n.action).toMatchObject({ op: 'rerun', kind: 'rework', label: '재작업 재실행 요청' });
+    // 재시도 한도까지 실패한 재작업은 재시도 한도가 이유다.
+    const r3 = at('A-3', 'rework', 'failed', '2026-11-01T02:00:00Z', { autoRetry: 'stopped' });
+    const r4 = at('A-4', 'rework', 'failed', '2026-11-01T03:00:00Z', { autoRetry: 'stopped' });
+    const all = [d1, r2, r3, r4];
+    expect(nextStep({ ...base, task, limits: { retry: 3, rework: 0 }, flow: flowOf(task, all, []), attempts: all, verifications: [] }).text).toContain('자동 재시도 한도(총 3회)를 넘어');
+  });
+  it('실패 뒤 서버가 자동 재작업을 넣었거나(scheduled)·팀장 요청이 대기 중이거나·아직 판정 전이면 버튼 없음', () => {
+    const task = { ...T, lifecycleStatus: 'rework' } as const;
+    const step = (autoRetry: ExecAttempt['autoRetry']) => {
+      const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { autoRetry });
+      return nextStep({ ...base, task, flow: flowOf(task, [d1], []), attempts: [d1], verifications: [] });
+    };
+    expect(step('scheduled')).toMatchObject({ action: null, text: 'A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 서버가 Task 검사 실패 내용을 Claude에게 전달하고 재작업을 새 시도로 자동 실행합니다. Runner 배정을 기다립니다.' });
+    expect(step('requested')).toMatchObject({ action: null, text: 'A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 재실행 요청이 접수되어 Runner 배정을 기다립니다.' });
+    expect(step('deciding')).toMatchObject({ action: null, text: 'A-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 서버가 실행 정리를 마친 뒤 자동으로 다시 시도할지 정합니다.' });
   });
   it('Gate 단계는 서버 자동 완료 안내', () => {
     const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');

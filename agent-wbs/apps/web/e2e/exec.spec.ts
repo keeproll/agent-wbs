@@ -113,7 +113,7 @@ test.describe('UAT-EXEC-UI 3영역·6단계·다음 작업', () => {
     await expect(page.getByLabel('ATT-0007-1 실행 기록')).toContainText('WBS 트리 구현.');
   });
 
-  test('c) 실행 실패: 자동 재시도 중은 버튼 없음, 한도 초과(failed)면 재실행 1회 버튼', async ({ page }) => {
+  test('c) 실행 실패: 서버가 자동 재시도를 넣었으면 버튼 없음, 멈췄으면 재실행 요청(지시 없이)', async ({ page }) => {
     const api = await open(page, '/exec/TASK-0008', (a) => {
       const t = a.state.tasks.find((x) => x.taskKey === 'TASK-0008');
       if (t) { t.blocked = false; t.lifecycleStatus = 'running'; }
@@ -121,17 +121,46 @@ test.describe('UAT-EXEC-UI 3영역·6단계·다음 작업', () => {
     });
     await expect(nextBox(page)).toContainText('ATT-0008-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 서버가 자동으로 다시 시도합니다 (연속 실패 1/3회).');
     await expect(nextBox(page).getByRole('button')).toHaveCount(0);
+    await expect(page.getByLabel('재실행 지시 내용')).toHaveCount(0);
     await expect(page.getByLabel('ATT-0008-1 실행 기록')).toContainText('실패 사유 — CLI 종료 코드 1');
 
     const t = api.state.tasks.find((x) => x.taskKey === 'TASK-0008');
     if (t) t.lifecycleStatus = 'failed';
+    const failed = api.state.attempts['TASK-0008']?.[0];
+    if (failed) failed.autoRetry = 'stopped';
     api.state.alerts = [{ id: 'al1', key: 'retry:att-ATT-0008-1', severity: 'warn', taskKey: 'TASK-0008', target: null, text: '실행 실패의 자동 재시도 한도를 넘었습니다.', at: '2026-11-04T01:00:00.000Z' }];
     api.on('POST /api/tasks/TASK-0008/runs', (route) => json(route, 202, { jobId: 'job-2' }));
     await page.reload();
     await expect(center(page).getByRole('note')).toContainText('팀장 확인 필요');
     await expect(center(page).getByRole('note')).toContainText('실행 실패의 자동 재시도 한도를 넘었습니다.');
-    await nextBox(page).getByRole('button', { name: '개발 재실행 요청' }).click();
+    await expect(nextBox(page)).toContainText('자동 재시도 한도(총 3회)를 넘어 서버가 자동으로 다시 시도하지 않습니다.');
+    // 지시는 선택이다. 비워 두고 누르면 메시지 없이 실행 요청만 보낸다.
+    await expect(page.getByLabel('재실행 지시 내용')).toHaveValue('');
+    await center(page).getByRole('button', { name: '개발 재실행 요청' }).click();
     await expect.poll(() => api.requests('POST /api/tasks/TASK-0008/runs').length).toBe(1);
+    expect(api.requests('POST /api/tasks/TASK-0008/runs')[0]?.postDataJSON()).toEqual({ updatedAt: '2026-11-03T10:58:00.000Z', kind: 'dev' });
+    expect(api.requests('POST /api/messages')).toHaveLength(0);
+  });
+
+  test('c) 운영 재현: Task 검사 실패 + 자동 재작업 0(rework-limit) → 재실행 지시를 적어 재작업 실행 요청', async ({ page }) => {
+    // 2026-12-02 TASK-0001 ATT-0001-1: 고치기 전에는 「서버가 자동으로 다시 시도합니다(연속 실패 1/1회)」와 버튼 없음.
+    const api = await open(page, '/exec/TASK-0008', (a) => {
+      const t = a.state.tasks.find((x) => x.taskKey === 'TASK-0008');
+      if (t) { t.blocked = false; t.lifecycleStatus = 'rework'; }
+      a.state.attempts['TASK-0008'] = [attempt('ATT-0008-1', 'TASK-0008', 'dev', 'failed', '2026-11-04T00:00:00.000Z', { failure: '① Task 검사 실패', autoRetry: 'stopped' })];
+      a.state.alerts = [{ id: 'al3', key: 'rework-limit:id-TASK-0008', severity: 'warn', taskKey: 'TASK-0008', target: null, text: '자동 재작업 한도를 넘었습니다.', at: '2026-11-04T01:00:00.000Z' }];
+    });
+    await expect(nextBox(page)).toContainText('ATT-0008-1 개발 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재작업 한도(3회)에 닿아 서버가 자동으로 다시 시도하지 않습니다.');
+    await expect(nextBox(page)).not.toContainText('자동으로 다시 시도합니다');
+    api.on('POST /api/messages', (route) => json(route, 201, message('MSG-012', 'TASK-0008', { type: '수정 요청', body: 'lint 오류부터 고치세요', updatedAt: '2026-11-05T11:00:00.000Z' })));
+    api.on('POST /api/messages/msg-MSG-012/send', (route) => json(route, 200, message('MSG-012', 'TASK-0008', { type: '수정 요청', delivery: 'Queued' })));
+    api.on('POST /api/tasks/TASK-0008/runs', (route) => json(route, 202, { jobId: 'job-5' }));
+    await page.getByLabel('재실행 지시 내용').fill('lint 오류부터 고치세요');
+    await center(page).getByRole('button', { name: '개발 재실행 요청' }).click();
+    await expect(page.getByText('재실행 지시를 보내고 재실행을 요청했습니다.')).toBeVisible();
+    expect(api.requests('POST /api/messages')[0]?.postDataJSON()).toEqual({ taskKey: 'TASK-0008', type: '수정 요청', toAgent: 'Claude', body: 'lint 오류부터 고치세요', attemptId: 'att-ATT-0008-1' });
+    // Task가 「재작업 필요」라 서버가 받는 다음 시도는 재작업이다.
+    expect(api.requests('POST /api/tasks/TASK-0008/runs')[0]?.postDataJSON()).toEqual({ updatedAt: '2026-11-03T10:58:00.000Z', kind: 'rework' });
   });
 
   test('c) BLOCKED는 자동 반복하지 않고 팀장 QA 요청', async ({ page }) => {
