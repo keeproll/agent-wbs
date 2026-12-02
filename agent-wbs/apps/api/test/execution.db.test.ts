@@ -771,3 +771,16 @@ test('「빌드·검사 정의」 Task의 실행 job에는 pipelineTask 표시�
   expect(payloads.find(p => p.taskKey === a.key)?.pipelineTask).toBe(true);
   expect(payloads.find(p => p.taskKey === plain.key)).not.toHaveProperty('pipelineTask');
 });
+
+test('검사 정의의 상세 형식 오류는 자동 재작업 지시문에도 그대로 전달한다', async () => {
+  const a = await running();
+  await owner.query("insert into task_outputs(project_id,task,name,kind,required,verify,delivered) values($1,$2,'.agentwbs/pipeline.yaml','설정',true,'승인',false)", [project, a.id]);
+  const ci = await check(a, sha, 'fail');
+  await owner.query("update ci_runs set fail_scope='task' where id=$1", [ci]);
+  const failure = '① 실패: 새 검사 정의(.agentwbs/pipeline.yaml)의 형식이 올바르지 않습니다. 14행 · definitionRef: 허용하지 않는 키입니다. 허용 키: version, stages.';
+  const response = await report(a, 'PASS', { failure });
+  expect(response.statusCode, response.body).toBe(201);
+  const payload = (await owner.query<{ payload: { kind: string; pipelineTask: boolean; instructions: { pipelineFailure: string } } }>(
+    "select payload from runner_jobs where kind='attempt' and state='queued' and payload->>'taskKey'=$1", [a.key])).rows[0]?.payload;
+  expect(payload).toMatchObject({ kind: 'rework', pipelineTask: true, instructions: { pipelineFailure: failure } });
+});

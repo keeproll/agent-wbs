@@ -564,6 +564,7 @@ test('「빌드·검사 정의」 Task는 head의 새 정의로 실행하고, �
 test.each([
   ['명령을 채우지 않음', PIPELINE_SKELETON, '아직 명령이 정해지지 않은 단계'],
   ['형식 오류', 'version: 2\n', '형식이 올바르지 않습니다'],
+  ['다른 구조', 'version: 1\ndefinitionRef: TD-04\nruntime: node\nexitCodes: [0]\nprotectedPaths: []\n', '2행 · definitionRef: 허용하지 않는 키'],
 ])('「빌드·검사 정의」 Task의 새 정의가 %s이면 Task 탓 실패(definitionProblem)로 끝나고 명령을 실행하지 않는다', async (_, text, message) => {
   await skeletonMain();
   await file(join(work, '.agentwbs/pipeline.yaml'), text);

@@ -252,6 +252,10 @@ describe('검사 정의 기본 틀 — 초안 맨 앞 「빌드·검사 정의�
     expect(request.pipeline).toBe('skeleton');
     expect(request.pipelineGuide).toContain('「빌드·검사 정의」 Task');
     expect(request.pipelineGuide).toContain('.agentwbs/pipeline.yaml');
+    expect(request.pipelineGuide).toContain('최상위 허용 키는 version, stages뿐이다');
+    expect(request.pipelineGuide).toContain('다른 키 추가 금지');
+    expect(request.pipelineGuide).toContain('argv: ["agentwbs:undefined"]');
+    expect(request.pipelineGuide).toContain('int·night·deploy의 이름·개수·순서는 프로젝트에 맞게 정할 수 있다');
     expect(bodyOf(fake.calls, 'submitDraft')).toMatchObject({ pipeline: 'skeleton', tasks: [{ title: '빌드·검사 정의' }, {}] });
     expect(fake.schemaErrors).toEqual([]);
   });

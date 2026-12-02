@@ -1,4 +1,5 @@
 import type { DecisionSnapshot, TechDecision } from './payload.ts';
+import { PIPELINE_FORMAT_GUIDE } from '../ci/pipeline.ts';
 import { PIPELINE_OUTPUT, PIPELINE_TASK_TITLE } from './output-contract.ts';
 
 /*
@@ -111,5 +112,6 @@ export function pipelineGuide(): string {
     '   명령은 셸 문자열이 아니라 [명령, 인자, …] 배열로 적고, 명령이 실제로 통과하도록 필요한 최소 프로젝트 골격(패키지 설정·빈 시험 등)도 함께 만든다.',
     '4. 다른 모든 Task는 이 Task를 선행으로 둔다(deps에 predRef=이 Task, depType=FS 「완료 후 시작」). 다른 Task를 거쳐 이어져도 된다.',
     '5. 이 Task의 정의 변경은 팀장 승인을 받아야 병합된다. 명세의 완료 조건에 「새 정의로 Task 검사 통과 · 팀장 승인」을 적는다.',
+    PIPELINE_FORMAT_GUIDE,
   ].join('\n');
 }

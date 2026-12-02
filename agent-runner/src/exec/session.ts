@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { PIPELINE_FORMAT_GUIDE } from '../ci/pipeline.ts';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -475,7 +476,8 @@ export class Execution {
       }
       const resume = previous && previous.cwd === work.cwd && previous.agent === job.payload.agent && previous.model === grade.model && previous.effort === grade.effort ? previous.sessionId : undefined;
       const definitions = (await this.#call('getTaskSubagents', { epoch, params: { taskKey: job.payload.taskKey }, query: { role } }, signal)).body;
-      const prompt = `${JSON.stringify(job.payload.instructions)}\n\n동시 하위 Agent 예산: 0 (설정 예산 ${budget}, CLI 안전 경계 검증 전 사용 금지)\n지정 하위 Agent: ${definitions.enabled ? definitions.items.map(i => i.key).join(', ') : '없음'}\n모델: ${grade.model}, Effort: ${grade.effort}\n입력 버전: ${job.payload.inputVersion}\n${options.prompt ?? ''}${work.notes ? `\n${work.notes}` : ''}`;
+      const instructions = job.payload.pipelineTask ? { ...job.payload.instructions, pipelineFormatGuide: PIPELINE_FORMAT_GUIDE } : job.payload.instructions;
+      const prompt = `${JSON.stringify(instructions)}\n\n동시 하위 Agent 예산: 0 (설정 예산 ${budget}, CLI 안전 경계 검증 전 사용 금지)\n지정 하위 Agent: ${definitions.enabled ? definitions.items.map(i => i.key).join(', ') : '없음'}\n모델: ${grade.model}, Effort: ${grade.effort}\n입력 버전: ${job.payload.inputVersion}\n${options.prompt ?? ''}${work.notes ? `\n${work.notes}` : ''}`;
       const isolation = await this.#currentIsolation();
       const launch = buildLaunch(job.payload.agent, d.binaries[job.payload.agent], { ...grade, cwd: work.cwd, prompt, ...(resume && { resume }) }, { env: d.env, isolation });
       const verified = await d.verified?.(job.payload.agent, grade.model, sessionOptions(job.payload.agent, isolation, resume ? 'resume' : 'new')) ?? false;
