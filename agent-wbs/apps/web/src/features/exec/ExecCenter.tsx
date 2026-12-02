@@ -3,6 +3,7 @@
  * 팀장 확인 필요 알림(GET /api/alerts), Completion Gate(L1811–1818), 재작업 지시(L1801), 선택 시도 기록(L1820–1840).
  * 실행 기록과 메시지는 섞지 않는다(G§4.6). 메시지는 오른쪽 영역에 있다.
  */
+import { useState } from 'react';
 import { evidenceName } from '../verify/model.ts';
 import { Link } from 'react-router';
 import { FileLink } from '../../shared/ui/FileLink.tsx';
@@ -52,11 +53,16 @@ export function ExecCenter({ projectId, task, flow, next, attempt, missingAttemp
   const confirm = useConfirm();
   const gate = useApiQuery('getTaskGate', { params: { taskKey: task.taskKey } }, { enabled: flow.stage === 'gate', topics: ['task', 'verification', 'ci'], keepPrevious: false });
   const verification = attempt ? verifications.filter((v) => v.attemptId === attempt.id).at(-1) ?? null : null;
+  // 재실행 지시 편집기는 성공하면 새로 그려 입력을 비운다(서버가 요청을 받으면 다음 작업도 바뀐다).
+  const [rerunRound, setRerunRound] = useState(0);
+  const rerun = next.action?.op === 'rerun' ? next.action : null;
 
   const act = async () => {
     const a = next.action;
     if (!a) return;
     if (a.op === 'rework') { onRework(true); return; }
+    // 재실행은 아래 재실행 지시 편집기의 버튼으로 보낸다(지시를 함께 실을 수 있게).
+    if (a.op === 'rerun') return;
     if (a.op === 'stop') {
       const ok = await confirm({
         title: '실행 중단', danger: true, ok: '중단 요청',
@@ -87,7 +93,7 @@ export function ExecCenter({ projectId, task, flow, next, attempt, missingAttemp
         </ol>
         <div className="next">
           <b>다음 작업</b><span>{next.text}</span><span className="sp" />
-          {next.action && (
+          {next.action && !rerun && (
             <BusyButton busy={command.busy} busyLabel="요청 중…" variant={next.action.op === 'stop' ? 'default' : 'primary'} disabled={next.disabled || reworkOpen} onClick={() => { void act(); }}>
               {next.action.label}
             </BusyButton>
@@ -114,6 +120,16 @@ export function ExecCenter({ projectId, task, flow, next, attempt, missingAttemp
         )}
         {command.conflictModal}
       </div>
+
+      {rerun && (
+        <ReworkEditor
+          key={`rerun:${rerun.attempt.id}:${String(rerunRound)}`}
+          projectId={projectId} taskKey={task.taskKey}
+          agent={(rerun.kind === 'qa' || rerun.kind === 'reverify' ? task.verifierAgent : task.assigneeAgent) ?? 'Claude'}
+          attemptId={rerun.attempt.id} updatedAt={task.updatedAt} onClose={() => { setRerunRound((n) => n + 1); }}
+          rerun={{ kind: rerun.kind, label: rerun.label, disabled: next.disabled }}
+        />
+      )}
 
       {reworkOpen && (
         <ReworkEditor

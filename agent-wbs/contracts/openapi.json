@@ -38945,6 +38945,7 @@
           "summary",
           "failure",
           "failureCause",
+          "autoRetry",
           "tokens",
           "resumedFrom",
           "baseSha",
@@ -39113,6 +39114,21 @@
                 "enum": [
                   "github_auth",
                   "github_network"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "autoRetry": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "requested",
+                  "deciding",
+                  "stopped"
                 ]
               },
               {

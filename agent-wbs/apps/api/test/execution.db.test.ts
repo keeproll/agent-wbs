@@ -8,6 +8,7 @@ import { createPool, recreateTestDatabase, runMigrations, seedSystem } from '@aw
 import { buildApp } from './pin-fixture.ts';
 import { issueRunnerToken } from '../src/platform/credentials.ts';
 import { installRunner } from '../src/runner/routes.ts';
+import { registerRunnerMessageRoutes } from '../src/messages/routes.ts';
 import { completeMergedTask, invalidateTaskGate } from '../src/execution/gate.ts';
 import { inEpoch } from '../src/platform/transaction.ts';
 import { RunnerRepository } from '../src/runner/repository.ts';
@@ -29,6 +30,8 @@ const sha = 'a'.repeat(40), otherSha = 'b'.repeat(40), pipeline = 'c'.repeat(40)
 // 서버가 병합 기준 커밋에서 읽은 파이프라인을 대신한다. Runner 본문은 이 값을 정할 수 없다.
 const app = buildApp(pool, false, { origin: 'http://127.0.0.1:3100', lan: false }, { dataRoot: root, resolveBasePipelineSha: async () => pipeline });
 installRunner(app, pool);
+// 재실행 지시가 Runner 메시지 대기열로 나가는지 본다(2026-12-02 autoRetry 시험).
+registerRunnerMessageRoutes(app);
 let bearer: string, cookie: string, csrf: string, project: string, wp: string, input: string;
 let sequence = 0;
 const headers = () => ({ authorization: `Bearer ${bearer}`, 'x-project-epoch': '1', 'idempotency-key': randomUUID() });
@@ -770,4 +773,62 @@ test('「빌드·검사 정의」 Task의 실행 job에는 pipelineTask 표시�
     "select payload from runner_jobs where kind='attempt' and state='queued' order by record_no")).rows.map(r => r.payload);
   expect(payloads.find(p => p.taskKey === a.key)?.pipelineTask).toBe(true);
   expect(payloads.find(p => p.taskKey === plain.key)).not.toHaveProperty('pipelineTask');
+});
+
+// 2026-12-02 운영 TASK-0001 ATT-0001-1: ① Task 검사 실패 + 자동 재시도·재작업 0인데 화면이 「자동으로 다시 시도」라고 적고 버튼이 없었다.
+// 화면은 시도의 autoRetry(서버가 실제로 한 일)만 따른다. 서버 판정과 같은 결과인지 실제 결과 보고 경로로 확인한다.
+test('실패 시도의 autoRetry는 서버가 실제로 한 일과 같다(한도 0이면 stopped → 팀장 재실행·지시 전달)', async () => {
+  const policy = (await owner.query('select auto_retry_limit,auto_rework_limit from exec_policy where singleton')).rows[0] as { auto_retry_limit: number; auto_rework_limit: number };
+  const autoRetry = async (key: string) => ((await get(`tasks/${key}/attempts`)).json().items as { kind: string; status: string; autoRetry: string | null }[]).map((x) => [x.kind, x.status, x.autoRetry]);
+  const taskCheckFail = async (a: Running) => owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence,fail_scope)
+    values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','fail',$7,$8,'task')`, [project,randomUUID(),pipeline,sha,a.id,a.attempt,a.job,a.fence]);
+  try {
+    // 운영과 같은 설정: 자동 재시도 0 · 자동 재작업 0
+    await owner.query('update exec_policy set auto_retry_limit=0,auto_rework_limit=0 where singleton');
+    const a = await running();
+    await taskCheckFail(a);
+    const r = await report(a,'PASS',{ failure:'① Task 검사 실패' });
+    expect(r.statusCode,r.body).toBe(201);
+    expect((await get(`tasks/${a.key}`)).json()).toMatchObject({ lifecycleStatus:'rework' });
+    expect((await owner.query("select count(*)::int n from alerts where key=$1",[`rework-limit:${a.id}`])).rows).toEqual([{ n:1 }]);
+    expect(await autoRetry(a.key)).toEqual([['dev','failed','stopped']]);
+    // 팀장 재실행: 지시(수정 요청 메시지)를 보내고 재작업 실행을 요청한다(화면 ReworkEditor rerun과 같은 순서).
+    const message = await app.inject({ method:'POST',url:'/api/messages',headers:lead(),payload:{ taskKey:a.key,attemptId:a.attempt,type:'수정 요청',toAgent:'Codex',body:'pnpm test가 깨진 부분을 먼저 고치세요.' } });
+    expect(message.statusCode,message.body).toBe(201);
+    const sent = await app.inject({ method:'POST',url:`/api/messages/${message.json().id as string}/send`,headers:lead(),payload:{ updatedAt:message.json().updatedAt as string } });
+    expect(sent.statusCode,sent.body).toBe(200);
+    const run = await app.inject({ method:'POST',url:`/api/tasks/${a.key}/runs`,headers:lead(),payload:{ updatedAt:await version(a.key),kind:'rework' } });
+    expect(run.statusCode,run.body).toBe(202);
+    expect(await autoRetry(a.key)).toEqual([['dev','failed','requested']]);
+    // 지시는 Runner 메시지 대기열로 나가고(새 시도의 Agent 지시에 실린다), 새 시도는 재작업이다.
+    const poll = await app.inject({ url:'/api/runner/messages',headers:headers() });
+    expect(poll.statusCode,poll.body).toBe(200);
+    const polled = poll.json().messages as { taskKey: string; type: string; body: string; toAgent: string }[];
+    expect(polled).toContainEqual(expect.objectContaining({ taskKey:a.key,type:'수정 요청',toAgent:'Codex',body:'pnpm test가 깨진 부분을 먼저 고치세요.' }));
+    expect((await next(a)).kind).toBe('rework');
+
+    // 한도가 남았으면 서버가 자동 재작업·자동 재시도를 넣는다(scheduled). 화면의 「자동으로 다시 시도」는 이때만이다.
+    await owner.query('update exec_policy set auto_retry_limit=2,auto_rework_limit=3 where singleton');
+    const b = await running();
+    await taskCheckFail(b);
+    expect((await report(b,'PASS',{ failure:'① Task 검사 실패' })).statusCode).toBe(201);
+    expect(await autoRetry(b.key)).toEqual([['dev','failed','scheduled']]);
+    const c = await running();
+    expect((await report(c,'PASS',{ failure:'CLI 종료 코드 1' })).statusCode).toBe(201);
+    expect(await autoRetry(c.key)).toEqual([['dev','failed','scheduled']]);
+    // 실행 실패의 자동 재시도 0이면 멈춘다(경고 retry:).
+    await owner.query('update exec_policy set auto_retry_limit=0 where singleton');
+    const d = await running();
+    expect((await report(d,'PASS',{ failure:'CLI 종료 코드 1' })).statusCode).toBe(201);
+    expect(await autoRetry(d.key)).toEqual([['dev','failed','stopped']]);
+    // 실패 상태만 보고되고 결과·정리 전이면 서버는 아직 정하지 않았다(deciding).
+    const e = await running('dev','reserved');
+    const status = await post(`attempts/${e.attempt}/status`,{ fence:e.fence,status:'failed',at:new Date().toISOString(),model:'gpt-6.1-sol',effort:'high' });
+    expect(status.statusCode,status.body).toBe(204);
+    expect(await autoRetry(e.key)).toEqual([['dev','failed','deciding']]);
+    // 실패가 아닌 시도는 null
+    expect((await autoRetry((await running()).key))).toEqual([['dev','running',null]]);
+  } finally {
+    await owner.query('update exec_policy set auto_retry_limit=$1,auto_rework_limit=$2 where singleton',[policy.auto_retry_limit,policy.auto_rework_limit]);
+  }
 });

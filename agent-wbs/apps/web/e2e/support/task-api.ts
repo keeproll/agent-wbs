@@ -167,7 +167,7 @@ export function attempts(s: TaskStore, key: string): Attempt[] {
     startedAt: iso(a.start), endedAt: a.end ? iso(`${(a.start as string).slice(0, 10)} ${a.end as string}`) : null,
     modelId: a.model ?? null, effort: a.effort ?? null,
     gradeAdjust: a.esc ? { kind: a.escKind === 'down' ? 'down' : 'up', from: { model: a.model, effort: a.effort }, to: { model: a.model, effort: a.effort }, reason: a.esc } : null,
-    summary: a.summary || null, failure: a.fail || null, failureCause: null, tokens: a.tok ? a.tok * 1000 : null, resumedFrom: null, baseSha: null, headSha: null, changedFiles: a.files ?? [], updatedAt: iso(a.start),
+    summary: a.summary || null, failure: a.fail || null, failureCause: null, autoRetry: ATT_ST[a.status] === 'failed' ? 'scheduled' : null, tokens: a.tok ? a.tok * 1000 : null, resumedFrom: null, baseSha: null, headSha: null, changedFiles: a.files ?? [], updatedAt: iso(a.start),
     subagents: mockSubagents(a),
   }));
 }
