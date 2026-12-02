@@ -366,8 +366,15 @@
   - approve·rerun은 초안 revision, retry는 §1.3의 `{revision}` 또는 `{revision:null,runNo}`.
   - approve → WBS+기준 v1을 한 트랜잭션.
   - 켜진 규칙 5·7·9 판단이 유효한 충족이 아닌 Task가 있으면 409 SPLIT_JUDGEMENT_REQUIRED(D-33)
-- POST `/api/projects/:projectId/boot/tech/confirm` `{decisions[{id,choice}]}`
+- POST `/api/projects/:projectId/boot/tech/confirm` `{decisions[{id,choice,alternative?}]}`
   - 미결정이 있으면 409 DECISIONS_PENDING
+  - `alternative`(팀장 대안, 선택, 300자 이하)는 반려(`reject`)에만 붙는다. 승인에 붙이면 400 `VALIDATION_FAILED`(`rule: rejectOnly`). 2026-12-02 실사용 r1, 조사 7-5.
+  - 저장 위치는 결정 `content.leadAlternative`이고, 조회 응답 `Decision.leadAlternative`로 보인다. Agent 제안의 이유(`reason`)·대안(`alternatives`)과 따로 둔다.
+  - 결정 상태는 「반려」 그대로다. 가이드(G L236·L436)는 초기 분석의 결정을 「Agent 제안 → 팀장 승인 · 반려」로 정하고, 팀장이 직접 정하는 것은 등록 때의 기술 제약뿐이기 때문이다. 그래서 「정해지지 않음 + 팀장 지시」로 Planning에 전달한다.
+- POST `/api/projects/:projectId/boot/tech/:id/alternative` `{alternative,updatedAt}`★ — 반려한 결정의 팀장 대안 적기·고치기(빈 글이면 지움, 2026-12-02 실사용 r1)
+  - 초기 분석이 돌지 않을 때만 받는다: 기술 결정이 확정됐고, 초안 승인 대기이거나 분석이 실패해 멈춘 때. 그 밖에는 409 `INVALID_TRANSITION`. 반려가 아닌 결정도 409 `INVALID_TRANSITION`.
+  - 바꾸면 결정 지문(`techDecisionVersion`)이 달라져 지금 초안은 승인되지 않는다(409 `VERSION_CONFLICT`). 재분석·다시 시도가 새 결정 스냅샷을 실어 보낸다.
+  - 왜: 이미 반려·확정한 뒤에도 재분석 전에 원하는 방향을 넣을 수 있어야 한다. 돌고 있는 분석의 전제는 바꾸지 않는다.
 - POST `/api/project/inputs` `{commit,instr?}` · `/inputs/skip` · `/inputs/retry`★
   - 409 INPUT_UNCHANGED
 - POST `/api/project/inputs/recheck` `{updatedAt}`★ — 입력 이력 재작성 「복구 확인·입력 확인 다시 시도」(조정자 결정 2026-11-26)
@@ -887,6 +894,9 @@ Planning Agent(계획을 세우는 Agent)가 결과를 보고하는 API다.
   - 필수 `pipeline`(`skeleton`·`defined`, owner 결정 2026-12-01): 초안을 쓸 때 Runner가 main에서 읽은 검사 정의 상태다. 명령 미정 표식이 남았거나 정의를 읽지·해석하지 못하면 `skeleton`이다.
     - `skeleton`이면 맨 앞(첫 Task)이 「빌드·검사 정의」 Task(산출물 `.agentwbs/pipeline.yaml`, 그 Task 하나만)이고, 다른 모든 Task가 완료 후 시작(FS)으로 이어져 그 Task를 기다려야 한다. 어기면 400 `VALIDATION_FAILED`(`path: tasks`, `rule: pipelineTask`, 사람이 읽는 이유)이고 초안을 저장하지 않는다.
     - 왜: 그 상태에서는 어떤 Task 검사도 통과할 수 없다. 검사 정의를 먼저 채워야 한다.
+  - 선택 `disagreements[{target,rule,results{Claude,Codex}}]`(2026-12-02 실사용 r1, 조사 7-1): 두 Agent의 결론이 달라 `judgedRules`에 넣지 않은 분할 판단이다.
+    - 판단 기록이 아니다. 승인 보류(D-33)는 그대로이고, 보류 항목에 `opinions{Claude,Codex}`로 붙어 「서로 의견 다름」으로 보인다.
+    - 두 결론이 같으면 400 `VALIDATION_FAILED`(`rule: disagree`). 초안에 없는 대상·판단 기록이 이미 있는 규칙은 버린다.
 - POST `/planning/bootstrap/:jobId/tech`★
   - 기술 결정 제안(근거·대안)
 - POST `/planning/sessions`★ · `/:id/analyses` · `/:id/reviews`

@@ -419,6 +419,7 @@ export type Decision = {
     itemKey?: string;
     driftId?: Id;
   };
+  leadAlternative?: string;
 };
 
 export type DepType = "FS" | "SS";
@@ -2844,6 +2845,14 @@ export interface Operations {
           depType: DepType;
         })[];
         pipeline: "skeleton" | "defined";
+        disagreements?: ({
+          target: string;
+          rule: "revert" | "contract" | "refactor";
+          results: {
+            Claude: "met" | "not_met";
+            Codex: "met" | "not_met";
+          };
+        })[];
       };
       epoch: number;
       idempotencyKey: string;
@@ -6213,6 +6222,54 @@ export const PLANNING_REPORT_SCHEMAS = {
           "skeleton",
           "defined"
         ]
+      },
+      "disagreements": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "target",
+            "rule",
+            "results"
+          ],
+          "properties": {
+            "target": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "rule": {
+              "enum": [
+                "revert",
+                "contract",
+                "refactor"
+              ]
+            },
+            "results": {
+              "type": "object",
+              "required": [
+                "Claude",
+                "Codex"
+              ],
+              "properties": {
+                "Claude": {
+                  "enum": [
+                    "met",
+                    "not_met"
+                  ]
+                },
+                "Codex": {
+                  "enum": [
+                    "met",
+                    "not_met"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
       }
     },
     "additionalProperties": false

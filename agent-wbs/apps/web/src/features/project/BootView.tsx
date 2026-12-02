@@ -7,10 +7,12 @@
  *   — Runner 생존 보고 끊김·한도 도달은 변경 이벤트가 없기 때문이다.
  *   원본의 「일시정지 (Mock)」 버튼은 Mock 전용이라 만들지 않는다.
  * - 기술 결정 승인·반려는 결정 id(안정 키)로 모아 두었다가 「기술 결정 확정」 한 번에 보낸다(confirmTech).
+ *   반려를 고르면 「팀장 대안」(선택, 한 줄)을 적을 수 있다. 원본 결정 행(P L764–769)의 「조건 · 근거 · 대안」 줄과 같은 모양의 한 줄만 더한다.
+ *   이미 반려한 결정은 초안 승인 대기·분석 실패 때 대안을 적거나 고친다(setTechAlternative). 재분석 때 Planning에 지시로 전달된다.
  * - 승인·재분석은 화면이 본 초안 revision을 보낸다. 그사이 새 초안이 왔으면 409 충돌이고, 본 적 없는 새 초안을 자동으로 승인하지 않는다(UAT-PROJECT-07).
  */
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { readableRunnerLog, RUN_FAILURE_COPY, type RunFailureKind } from '@awbs/shared';
 import { Link, useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
@@ -31,7 +33,7 @@ import { ResetModal } from './ResetModal.tsx';
 import { LINK } from '../../shared/links.ts';
 import { staleTargetError } from '../../shared/api/client.ts';
 import { RESULT_COPY } from '../../shared/ui/errors.ts';
-import { draftHoldItems } from './draftHolds.ts';
+import { disagreementLines, draftHoldItems } from './draftHolds.ts';
 import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 import { failureCopy, formatElapsed, runningLine, sinceOf, waitCopy, } from './progress.ts';
 
@@ -111,7 +113,12 @@ export function BootView({ project }: { project: BootProject }) {
    */
   const [techDirty, setTechDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
-  useEditGuard(techDirty || draftDirty);
+  // 팀장 대안 편집기는 여러 행에서 동시에 열 수 있어 결정 id별로 모은다. 한 행을 닫아도 다른 행의 보호가 풀리지 않는다(PR #52 리뷰 P2-2).
+  const [altDirty, setAltDirty] = useState<Record<string, boolean>>({});
+  const onAltDirty = useCallback((id: string, dirty: boolean) => {
+    setAltDirty((cur) => (Boolean(cur[id]) === dirty ? cur : { ...cur, [id]: dirty }));
+  }, []);
+  useEditGuard(techDirty || draftDirty || Object.values(altDirty).some(Boolean));
 
   return (
     <div className="page scroll">
@@ -176,7 +183,7 @@ export function BootView({ project }: { project: BootProject }) {
           {[...b.logs].reverse().slice(0, 8).map((l, i) => <div key={`${l.at}-${String(i)}`} className="rpt-li"><span className="mono muted">{formatDateTime(l.at)}</span><span>{readableRunnerLog(l.text)}</span></div>)}
         </section>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-          {b.decisions.length > 0 && <TechPanel project={project} techStep={stepOf('tech')} onDirty={setTechDirty} />}
+          {b.decisions.length > 0 && <TechPanel project={project} techStep={stepOf('tech')} onDirty={setTechDirty} onAltDirty={onAltDirty} />}
           <DraftPanel project={project} onDirty={setDraftDirty} />
         </div>
       </div>
@@ -228,28 +235,42 @@ function BootFailure({ project, kind, stepLabel, onCancel }: { project: BootProj
 }
 
 /** UI-02C 기술 결정 확정 */
-function TechPanel({ project, techStep, onDirty }: { project: BootProject; techStep: StepStatus | undefined; onDirty: (dirty: boolean) => void }) {
+function TechPanel({ project, techStep, onDirty, onAltDirty }: { project: BootProject; techStep: StepStatus | undefined; onDirty: (dirty: boolean) => void; onAltDirty: (id: string, dirty: boolean) => void }) {
   const { client } = useApi();
   const queryClient = useQueryClient();
-  const decisions = project.bootstrap.decisions;
+  const b = project.bootstrap;
+  const decisions = b.decisions;
   const waiting = techStep === 'run';
+  // 이미 반려한 결정의 대안은 분석이 돌지 않을 때(초안 승인 대기·실패)만 고친다. 서버도 같은 조건으로 받는다.
+  const altEditable = techStep === 'done' && (b.steps.some((s) => s.key === 'approve' && s.status === 'run') || b.status === 'failed');
   /** 결정 id → 고른 값. 위치가 아니라 id로 기억한다. */
   const [picks, setPicks] = useState<Record<string, Pick>>({});
+  /** 결정 id → 반려하며 적은 팀장 대안(선택) */
+  const [alts, setAlts] = useState<Record<string, string>>({});
   const [err, setErr] = useState('');
   const pending = decisions.filter((d) => d.status === 'pending');
   const chosen = Object.fromEntries(Object.entries(picks).filter(([id]) => pending.some((d) => d.id === id)));
   const left = pending.filter((d) => !chosen[d.id]).length;
+  const altOf = (id: string, from: Record<string, string> = alts) => (from[id] ?? '').trim();
   const dirty = Object.keys(chosen).length > 0;
   useReportDirty(dirty, onDirty);
-  const { restoreOffer } = useSessionDraft<Record<string, Pick>>({
-    id: `project:boot:tech:${project.bootstrap.jobId}`, label: '기술 결정 승인 · 반려 선택', value: dirty ? chosen : null,
-    onRestore: (data) => { setPicks(data); },
+  // 이전 판은 선택만 {결정 id: 선택} 모양으로 보관했다. 그 기록도 복원한다(PR #52 리뷰 P2-1).
+  const { restoreOffer } = useSessionDraft<{ picks: Record<string, Pick>; alts: Record<string, string> } | Record<string, Pick>>({
+    id: `project:boot:tech:${b.jobId}`, label: '기술 결정 승인 · 반려 선택', value: dirty ? { picks: chosen, alts } : null,
+    onRestore: (data) => {
+      const current = 'picks' in data && typeof data.picks === 'object';
+      setPicks(current ? (data as { picks: Record<string, Pick> }).picks : data as Record<string, Pick>);
+      setAlts(current ? (data as { alts?: Record<string, string> }).alts ?? {} : {});
+    },
   });
   const refresh = () => { void invalidateTopics(queryClient, ['project']); };
 
-  interface Body { decisions: { id: string; choice: Pick; updatedAt: string }[] }
-  const build = (list: readonly Decision[], from: Record<string, Pick>): Body => ({
-    decisions: list.filter((d) => d.status === 'pending' && from[d.id]).map((d) => ({ id: d.id, choice: from[d.id] as Pick, updatedAt: d.updatedAt })),
+  interface Body { decisions: { id: string; choice: Pick; updatedAt: string; alternative?: string }[] }
+  const build = (list: readonly Decision[], from: Record<string, Pick>, alt: Record<string, string> = alts): Body => ({
+    decisions: list.filter((d) => d.status === 'pending' && from[d.id]).map((d) => {
+      const alternative = from[d.id] === 'reject' ? altOf(d.id, alt) : '';
+      return { id: d.id, choice: from[d.id] as Pick, updatedAt: d.updatedAt, ...(alternative && { alternative }) };
+    }),
   });
   const reloadProject = useProjectReload();
   const confirm = useSave<ResponseOf<'confirmTech'>, Body>({
@@ -261,13 +282,14 @@ function TechPanel({ project, techStep, onDirty }: { project: BootProject; techS
     onSuccess: (_, payload) => {
       // 보낸 선택과 지금 선택이 같을 때만 지운다(재시도 사이에 바꾼 선택은 남긴다).
       setPicks((cur) => (payload.decisions.every((d) => cur[d.id] === d.choice) ? {} : cur));
+      setAlts((cur) => (payload.decisions.every((d) => altOf(d.id, cur) === (d.alternative ?? '')) ? {} : cur));
       refresh();
     },
     successNotice: '기술 결정을 확정했습니다. 이 결정을 기준으로 WBS 초안을 작성합니다.',
     onRejected: refresh,
     // 최신을 실제로 읽은 뒤에만 선택을 버린다. 읽기에 실패하면 공통 창이 이유를 보이고 선택은 남는다(재리뷰 P2-2).
     // signal: 창을 닫아 취소됐으면 reloadProject가 던져 아래 선택 지우기까지 가지 않는다(M3-08 재리뷰).
-    onConflictReload: async ({ signal }) => { await reloadProject(signal); setPicks({}); },
+    onConflictReload: async ({ signal }) => { await reloadProject(signal); setPicks({}); setAlts({}); },
     // 다시 적용도 공통 useSave가 같은 run·결과 미확인 보관함으로 보낸다(재리뷰 P2-1).
     reapplyRequest: async ({ signal }) => {
       const latest = await reloadProject(signal);
@@ -286,7 +308,7 @@ function TechPanel({ project, techStep, onDirty }: { project: BootProject; techS
     <section className="card" aria-labelledby="tech-h">
       <div className="dp-h"><h2 id="tech-h">기술 결정 확정</h2><span className={waiting ? 'sc sc-warn' : 'sc sc-ok'}>{stL}</span></div>
       {restoreOffer}
-      <p className="fhint" style={{ margin: '0 0 8px' }}>팀장 지정 제약은 그대로 확정되고, Agent 제안은 하나씩 승인 · 반려합니다. 확정해야 WBS 초안 작성이 시작됩니다 — 초기 WBS 승인과는 별도 단계입니다.</p>
+      <p className="fhint" style={{ margin: '0 0 8px' }}>팀장 지정 제약은 그대로 확정되고, Agent 제안은 하나씩 승인 · 반려합니다. 확정해야 WBS 초안 작성이 시작됩니다 — 초기 WBS 승인과는 별도 단계입니다.{waiting && ' 반려할 때 원하는 방향을 「팀장 대안」에 적으면 초안 · 작업량 추정 · 분할 판단에 지시로 전달됩니다.'}</p>
       {decisions.map((x) => {
         const pick = chosen[x.id];
         const shown = pick ? (pick === 'approve' ? 'approved' : 'rejected') : x.status;
@@ -299,6 +321,12 @@ function TechPanel({ project, techStep, onDirty }: { project: BootProject; techS
             {x.condition && <p className="dec-p"><span className="muted">조건</span> {x.condition}</p>}
             <p className="dec-p"><span className="muted">근거</span> {x.reason}</p>
             {x.alternatives && <p className="dec-p"><span className="muted">대안</span> {x.alternatives}</p>}
+            {canPick && pick === 'reject' && (
+              <p className="dec-p"><label className="muted" htmlFor={`alt-${x.id}`}>팀장 대안</label>{' '}
+                <input id={`alt-${x.id}`} className="inp" maxLength={300} style={{ width: 'calc(100% - 60px)' }} placeholder="(선택) 원하는 방향 — 예: Node 26 사용" value={alts[x.id] ?? ''}
+                  onChange={(e) => { const v = e.target.value; setAlts((a) => ({ ...a, [x.id]: v })); }} /></p>
+            )}
+            {x.status === 'rejected' && <LeadAlternative project={project} decision={x} editable={altEditable} onDirty={onAltDirty} />}
             {canPick && (
               <div className="dec-f"><span className="sp" /><div className="seg" role="group" aria-label={`${x.tdKey} 승인 · 반려`}>
                 <button type="button" aria-pressed={pick === 'reject'} onClick={() => { setPicks((p) => ({ ...p, [x.id]: 'reject' })); setErr(''); }}>반려</button>
@@ -317,6 +345,54 @@ function TechPanel({ project, techStep, onDirty }: { project: BootProject; techS
       )}
       {confirm.conflictModal}
     </section>
+  );
+}
+
+/**
+ * 반려한 결정의 「팀장 대안」 줄. 원본 결정 행의 「근거 · 대안」 줄과 같은 모양(dec-p)이다.
+ * 고칠 수 있을 때(초안 승인 대기·분석 실패)만 「대안 적기 · 고치기」를 보인다. 저장하면 지금 초안은 바뀌기 전 결정으로 만든 것이라
+ * 승인되지 않고, 「재분석 요청」(또는 실패 시 「다시 시도」)이 대안을 실어 다시 분석한다.
+ */
+function LeadAlternative({ project, decision, editable, onDirty }: { project: BootProject; decision: Decision; editable: boolean; onDirty: (id: string, dirty: boolean) => void }) {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  const [text, setText] = useState<string | null>(null);
+  const current = decision.leadAlternative ?? '';
+  const open = text !== null && editable;
+  const reportDirty = useCallback((dirty: boolean) => { onDirty(decision.id, dirty); }, [onDirty, decision.id]);
+  useReportDirty(open && text.trim() !== current, reportDirty);
+  const refresh = () => { void invalidateTopics(queryClient, ['project']); };
+  const reloadProject = useProjectReload();
+  const save = useSave<ResponseOf<'setTechAlternative'>, { alternative: string; updatedAt: string }>({
+    target: `${decision.tdKey} 팀장 대안`,
+    failTitle: '팀장 대안을 저장하지 못했습니다',
+    mine: `${decision.tdKey} 팀장 대안: ${text ?? ''}`,
+    request: () => ({ alternative: (text ?? '').trim(), updatedAt: decision.updatedAt }),
+    run: ({ payload, idempotencyKey }) => client.call('setTechAlternative', { params: { projectId: project.id, id: decision.id }, body: payload, idempotencyKey }),
+    onSuccess: () => { setText(null); refresh(); },
+    successNotice: '팀장 대안을 저장했습니다. 지금 초안은 바뀌기 전 결정으로 만든 것이라 승인할 수 없습니다 — 「재분석 요청」으로 새 초안을 받으세요.',
+    onRejected: refresh,
+    onConflictReload: async ({ signal }) => { await reloadProject(signal); },
+    onConflictReapply: async ({ signal }) => { await reloadProject(signal); },
+  });
+  if (!open) {
+    if (!current && !editable) return null;
+    return (
+      <p className="dec-p" data-testid="lead-alt"><span className="muted">팀장 대안</span> {current || <span className="muted">(없음)</span>}
+        {editable && <> <button type="button" className="btn ghost sm" onClick={() => { setText(current); }}>{current ? '대안 고치기' : '대안 적기'}</button></>}</p>
+    );
+  }
+  return (
+    <div className="dec-p" data-testid="lead-alt-edit">
+      <label className="muted" htmlFor={`alt-edit-${decision.id}`}>팀장 대안</label>{' '}
+      <input id={`alt-edit-${decision.id}`} className="inp" maxLength={300} style={{ width: 'calc(100% - 60px)' }} placeholder="원하는 방향 — 비우고 저장하면 지웁니다" value={text}
+        onChange={(e) => { setText(e.target.value); }} />
+      <div className="dec-f"><span className="fhint">저장하면 지금 초안은 승인할 수 없고, 재분석 때 이 대안이 반영됩니다.</span><span className="sp" />
+        <button type="button" className="btn ghost sm" disabled={save.busy} onClick={() => { setText(null); }}>취소</button>
+        <BusyButton small busy={save.busy} busyLabel="저장 중…" disabled={text.trim() === current} onClick={() => { void save.save(); }}>저장</BusyButton>
+      </div>
+      {save.conflictModal}
+    </div>
   );
 }
 
@@ -389,6 +465,7 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
   };
 
   const tree = draft ? draftTree(draft) : null;
+  const split = draft ? disagreementLines(draft) : [];
   const sc = draft?.splitCheck;
   const splitC = sc ? (sc.violation ? 'sc sc-bad' : sc.suspect ? 'sc sc-warn' : 'sc sc-ok') : '';
   return (
@@ -399,6 +476,13 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
           {restoreOffer}
           <p style={{ margin: '0 0 4px' }}><b>{tree.sum}</b></p>
           <p style={{ margin: '0 0 8px' }}><span className={splitC}>분할 점검 — 통과 {sc.pass} · 의심 {sc.suspect} · 위반 {sc.violation}</span> <span className="fhint">{sc.violation ? '위반 Task는 승인 후 Task 상세에서 「Planning Agent 분할 제안」으로 나눌 수 있습니다. 승인 전에 고치려면 재분석 지시에 적으세요 (예: 6시간 넘는 Task는 나눠줘).' : '모든 Task가 분할 기준을 지킵니다.'}</span></p>
+          {split.length > 0 && (
+            // 두 Agent 결론이 갈린 판단은 기록하지 않아 승인이 보류된다(합의로 위장하지 않음). 「기록 없음」과 구분해 미리 보인다.
+            <div className="fhint" data-testid="draft-split-disagree" style={{ margin: '0 0 8px' }}>
+              <div><span className="sc sc-warn">분할 판단 — 서로 의견 다름 {split.length}건</span> 합의가 없어 기록하지 않았고, 이대로는 승인할 수 없습니다. 어느 쪽이 맞는지 재분석 지시에 적으세요.</div>
+              <ul className="ds-ul" style={{ margin: '4px 0 0' }}>{split.map((line) => <li key={line}>{line}</li>)}</ul>
+            </div>
+          )}
           <div className="dr-tree" role="tree" aria-label="WBS 초안">{tree.rows.map((t) => <div key={t.key} className={t.cls} role="treeitem" aria-selected={false}><span>{t.l}</span>{t.meta && <span className="muted">{t.meta}</span>}</div>)}</div>
           <div className="form" style={{ marginTop: 12 }}>
             <div className="frow"><label className="flabel" htmlFor="re-instr">재분석 지시</label><div className="fctl"><textarea id="re-instr" className="inp" rows={2} placeholder="수정이 필요하면 적고 「재분석 요청」 — 예: 메시지 기능을 별도 Work Package로 분리해줘" value={reInstr} onChange={(e) => { setReInstr(e.target.value); setErr(''); }} /></div></div>

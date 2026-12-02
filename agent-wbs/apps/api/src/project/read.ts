@@ -31,13 +31,14 @@ export async function decisions(db: Db, projectId: string) {
       alternatives: String(c.alternatives ?? ''), by: String(c.by ?? ''), at: new Date(String(c.at ?? row.updated_at)).toISOString(), updatedAt: row.updated_at,
       constraintId: (c.constraintId ?? null) as string | null, conditionResult: (c.conditionResult ?? null) as 'met' | 'not_met' | null,
       ...(row.content.change ? { change: row.content.change } : {}),
+      ...(typeof row.content.leadAlternative === 'string' && row.content.leadAlternative.trim() ? { leadAlternative: row.content.leadAlternative } : {}),
       ...(typeof row.content.itemKey === 'string' && typeof row.content.driftId === 'string' ? { itemKey: row.content.itemKey, driftId: row.content.driftId } : {}) };
   });
 }
 
 /** 저장 때 붙인 Task별 hash는 서버 내부 값이라 응답에서 뺀다(판단 기록 안의 subjectHash는 보인다). */
 function publicDraft(draft: StoredDraft) {
-  return { phases: draft.phases, wps: draft.wps, deps: draft.deps, tasks: draft.tasks.map((task) => {
+  return { phases: draft.phases, wps: draft.wps, deps: draft.deps, ...(draft.disagreements?.length && { disagreements: draft.disagreements }), tasks: draft.tasks.map((task) => {
     const copy: Partial<typeof task> = { ...task };
     delete copy.subjectHash;
     return copy;

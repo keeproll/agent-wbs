@@ -101,7 +101,9 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
             workloadGuide: WORKLOAD_GUIDE, ...(payload.splitSettings && { splitSettings: payload.splitSettings }),
             pipeline, ...(pipeline === 'skeleton' && { pipelineGuide: pipelineGuide() }) });
           await checkpoint.saveOutput(`draft:${job.id}`, { disagreements: built.disagreements }, isDisagreements);
-          return { params: { jobId: job.id }, body: { fence: job.fence, ...built.body, pipeline } };
+          // 결론이 갈린 판단은 기록하지 않지만(합의 위장 금지), 어느 Agent가 어떤 결론인지는 서버에 알려 화면이 「서로 의견 다름」으로 보이게 한다.
+          const split = splitOpinions(built.disagreements);
+          return { params: { jobId: job.id }, body: { fence: job.fence, ...built.body, pipeline, ...(split.length && { disagreements: split }) } };
         }, bind, (problem) => new PlanningAgentFailed('Runner', LABELS.draft ?? '', problem)), { bind, to: { params: { jobId: job.id } } });
         const saved = checkpoint.output(`draft:${job.id}`, isDisagreements);
         result = { revision: response.body.revision, disagreements: saved?.disagreements ?? [] };
@@ -124,6 +126,15 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
   return { status: 'done', result: { ...required(result) } };
 }
 
+/** 서버에 보낼 의견 불일치: 두 Agent가 모두 답했고 결론만 다른 것(reason disagree). 답 없음·형식 오류는 「의견 다름」이 아니다. */
+function splitOpinions(disagreements: readonly Disagreement[]) {
+  return disagreements.flatMap((d) => {
+    const { Claude, Codex } = d.results ?? {};
+    if (d.reason !== 'disagree' || !Claude || !Codex || !(SPLIT_RULES as readonly string[]).includes(d.rule)) return [];
+    return [{ target: d.target, rule: d.rule as (typeof SPLIT_RULES)[number], results: { Claude, Codex } }];
+  });
+}
+
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error('앞 단계 결과가 없습니다.');
   return value;
@@ -139,7 +150,7 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
   const refs = content.tasks.map((t) => t.ref);
   const subjects = content.tasks.map((t) => ({ target: t.ref, content: t }));
   // 추정은 판단 기록이 아니므로 작성자 초안을 보여 준다.
-  const estimateInput = { workloadGuide: WORKLOAD_GUIDE, ...(request.splitSettings && { splitSettings: request.splitSettings }), tasks: subjects.map((s) => ({ ref: s.target, content: s.content })) };
+  const estimateInput = { workloadGuide: WORKLOAD_GUIDE, ...(request.splitSettings && { splitSettings: request.splitSettings }), tasks: subjects.map((s) => ({ ref: s.target, content: s.content })), decisionGuide: request.decisionGuide };
   const estimates = await run.both('작업량 추정', (a) => a.estimate({ jobId: run.job.id, ...estimateInput }), estimateInput);
   let agreed;
   try { agreed = new Map(agreeEstimates(refs, estimates).map((e) => [e.ref, e])); }
@@ -155,7 +166,7 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
   });
   // 판단 대상은 초안 Task가 WBS가 됐을 때의 JudgedContent(서버 draftSource와 같은 정의)다.
   const judgeInput = { rules: SPLIT_RULES, subjects: withRelations(finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })),
-    finals.map(t => ({ target: t.ref, wp: t.wpRef, workType: t.workType, content: judgedOfDraftTask(t) })), content.deps.map(d => ({ pred: d.predRef, succ: d.succRef, type: d.depType }))) };
+    finals.map(t => ({ target: t.ref, wp: t.wpRef, workType: t.workType, content: judgedOfDraftTask(t) })), content.deps.map(d => ({ pred: d.predRef, succ: d.succRef, type: d.depType }))), decisionGuide: request.decisionGuide };
   const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, ...judgeInput }), judgeInput);
   const fp = new Map(finals.map((t) => [t.ref, judgedContentHash(judgedOfDraftTask(t))]));
   const { records, disagreements } = agreeJudgements(refs, SPLIT_RULES, verdicts,

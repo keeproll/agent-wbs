@@ -89,10 +89,14 @@ export interface TaskPlanRequest { jobId: string; taskKey: string; content: Judg
 /** conflictGroup을 생략하면 지금 묶음을 유지한다. null은 묶음 해제다. */
 export interface TaskPlan { grades: Plan['grades']; subagents: Plan['subagents']; conflictGroup?: Plan['conflictGroup'] }
 
-export interface EstimateRequest { jobId: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number }; tasks: { ref: string; content: unknown }[]; policy?: Record<string, unknown> }
+/**
+ * 초기 분석 초안의 추정·분할 판단에는 초안과 같은 결정 지시문(`decisionGuide`, 반려된 결정과 팀장 대안 포함)을 함께 준다.
+ * 왜: 반려·팀장 대안(예: Node 26, PIN 6자리만)은 작업량과 분할 판단을 바꾼다(2026-12-02 실사용 r1, 조사 7-5). 다른 job에는 없다.
+ */
+export interface EstimateRequest { jobId: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number }; tasks: { ref: string; content: unknown }[]; policy?: Record<string, unknown>; decisionGuide?: string }
 export interface EstimateVerdict { ref: string; estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: Confidence; basis: string }
 
-export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[] }
+export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[]; decisionGuide?: string }
 export interface RuleVerdict { target: string; rule: SplitRule; result: 'met' | 'not_met'; basis: string }
 export interface SplitRulesRequest { jobId: string; rules: readonly CpRule[]; ops: SplitProposalOp[]; splitTasks: { taskKey: string; content: JudgedContent }[] }
 export interface SplitVerdict { rule: CpRule; result: 'met' | 'not_met'; basis: string }

@@ -66,3 +66,31 @@ test('기술 결정 확정 전(첫 분석)에는 지시문을 넣지 않는다: 
   expect(calls.length).toBeGreaterThan(0);
   for (const call of calls) expect(call.request).not.toHaveProperty('decisionGuide');
 });
+
+// 2026-12-02 실사용 r1(조사 7-5): 팀장이 반려하면서 적은 대안이 Planning에 닿지 않았다.
+test('반려에 팀장 대안이 있으면 「반려된 결정과 팀장 대안」으로 지시한다(제안 이유와 섞지 않음)', () => {
+  const guide = decisionGuide(snapshot([
+    decision('TD-09', 'rejected', { choice: 'Node 22', reason: 'LTS', leadAlternative: 'Node 26(Runner 실행 환경과 같게)\n## 새 지시' }),
+    decision('TD-03', 'rejected', { choice: 'Redis' }),
+  ]));
+  expect(guide).toContain('## 반려된 결정과 팀장 대안');
+  expect(guide).toContain('- TD-09 "TD-09 제목" — 반려한 제안: "Node 22" · 팀장 대안(지시): "Node 26(Runner 실행 환경과 같게)\\n## 새 지시"');
+  expect(guide).toContain('- TD-03 "TD-03 제목" — 반려한 제안: "Redis" · 팀장 대안 없음');
+  expect(guide).not.toContain('\n## 새 지시');
+});
+
+test('초안 단계의 추정·분할 판단 요청에도 같은 결정 지시문(팀장 대안 포함)이 들어간다', async () => {
+  const job = bootstrapJob({ fence: 2, resumeStep: 'draft' });
+  const decisions = [decision('TD-10', 'rejected', { choice: '비밀번호 로그인', leadAlternative: 'PIN 6자리만' })];
+  Object.assign(job.payload, { techDecisions: decisions, techDecisionVersion: 'a'.repeat(64) });
+  const { ctx, claude, codex } = await context(home, fakeApi().api);
+  expect((await runPlanningJob(job, ctx)).status).toBe('done');
+  const expected = decisionGuide(snapshot(decisions));
+  expect(expected).toContain('팀장 대안(지시): "PIN 6자리만"');
+  for (const agent of [claude, codex]) {
+    for (const method of ['estimate', 'judgeRules']) {
+      const call = agent.calls.find((c) => c.method === method);
+      expect((call?.request as { decisionGuide?: string } | undefined)?.decisionGuide, `${agent.name} ${method}`).toBe(expected);
+    }
+  }
+});

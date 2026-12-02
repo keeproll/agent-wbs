@@ -10,6 +10,8 @@ import type { AgentName, CpRule, EstimateVerdict, RuleVerdict, SplitRule, SplitV
  * - 결론이 다르거나, 한쪽이 답하지 않았거나, 근거가 비었거나, 같은 규칙을 두 번 답했으면 기록하지 않는다.
  *   기록이 없으면 서버가 「기록 없음(JUDGEMENT_MISSING)」으로 승인을 보류하고 팀장 화면에 보인다.
  * - 기록하지 않은 이유는 `disagreements`로 돌려준다. job 종료 결과에 남겨 무엇이 왜 빠졌는지 추적한다.
+ *   초기 분석 초안은 그중 결론만 다른 것(disagree)을 초안과 함께 서버에 보내, 화면이 「기록 없음」과 「서로 의견 다름」을 구분한다(bootstrap.ts).
+ *   이것도 판단 기록이 아니라서 승인 보류는 그대로다.
  */
 
 export const AGENTS = ['Claude', 'Codex'] as const satisfies readonly AgentName[];

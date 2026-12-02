@@ -22,9 +22,9 @@ test('초안·독립 추정은 작업량 정의·현재 상한을 받고 판단�
   expect((await runPlanningJob(job, ctx)).status).toBe('done');
   for (const agent of [claude, codex]) {
     const estimate = agent.calls.find(c => c.method === 'estimate')?.request;
-    expect(estimate).toMatchObject({ splitSettings: { maxHours: 3, maxFiles: 5 }, workloadGuide: expect.stringContaining('세션이 실제 작업하는 시간') });
+    expect(estimate).toMatchObject({ splitSettings: { maxHours: 3, maxFiles: 5 }, workloadGuide: expect.stringContaining('세션이 실제 작업하는 시간'), decisionGuide: expect.any(String) });
     const request = agent.calls.find(c => c.method === 'judgeRules')?.request;
-    expect(request).toMatchObject({ subjects: [
+    expect(request).toMatchObject({ decisionGuide: expect.any(String), subjects: [
       { target: 'T1', relations: { successors: [{ target: 'T2', depType: 'FS' }], sameWp: ['T2'], sharedFiles: [{ target: 'T2', files: ['src/shared.ts'] }] } },
       { target: 'T2', relations: { predecessors: [{ target: 'T1', depType: 'FS' }], sameWp: ['T1'] } },
     ] });

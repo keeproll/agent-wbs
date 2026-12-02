@@ -239,7 +239,9 @@ test('원본·계획에 없는 경로를 만들지 않았다', () => {
     // 재리뷰(Codex 2026-11-29) P1: job 임대가 없는 초기화 정리의 원격 쓰기마다 부르는 서버 관문(명령 세대 대 지금 권한). contracts §3.2에 반영.
     'GET /api/runner/commands/:id/external-write',
     // M6 통합: M6-07 남은 연결 「브랜치 목록 API 없음」(coordinator 지시). 계획 문서(contracts §2.3 설계)에 아직 없어 보고서에 반영 문구를 적었다.
-    'GET /api/projects/:projectId/design/refs'];
+    'GET /api/projects/:projectId/design/refs',
+    // 2026-12-02 실사용 r1(조사 7-5): 이미 반려한 기술 결정에 재분석 전 팀장 대안을 적는다. contracts §2.2에 반영.
+    'POST /api/projects/:projectId/boot/tech/:id/alternative'];
   const known = new Set([
     'GET /health',
     'GET /health/db',

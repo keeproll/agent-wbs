@@ -117,8 +117,8 @@ async function state() {
   return response.json<{
     state: string; id: string; updatedAt: string; epoch: number; inputHead: string; constraints: { id: string; level: string }[];
     bootstrap: { jobId: string; runNo: number; status: string; steps: { key: string; status: string; note: string }[]; logs: { text: string }[];
-      fail: { reason: string } | null; revision: number | null; decisions: { id: string; tdKey: string; status: string; authority: string; level: string | null; updatedAt: string; title: string }[];
-      draft: { tasks: { ref: string; estimate: { independentEstimates?: unknown }; judgedRules?: { items: { subjectHash: string }[] } }[]; splitCheck: { pass: number; suspect: number; violation: number } } | null };
+      fail: { reason: string } | null; revision: number | null; decisions: { id: string; tdKey: string; status: string; authority: string; level: string | null; updatedAt: string; title: string; reason: string; alternatives: string; leadAlternative?: string }[];
+      draft: { tasks: { ref: string; estimate: { independentEstimates?: unknown }; judgedRules?: { items: { subjectHash: string }[] } }[]; splitCheck: { pass: number; suspect: number; violation: number }; disagreements?: unknown[] } | null };
     inputs: { v: number; commit: string; mdList: string[]; changes: { path: string; change: string }[]; result: string | null; taskCount: number }[];
     changeCommits: { sha: string; state: string; author: string; message: string; files: { path: string }[] }[];
     inputJob: { jobId: string; status: string; version: number } | null;
@@ -376,6 +376,9 @@ describe('project 기술 결정 확정(G§4.2·§4.12)', () => {
     const fixed = s.bootstrap.decisions.find((d) => d.status === 'fixed');
     const notPending = await confirm([...pending.map((d) => ({ id: d.id, choice: 'approve', updatedAt: d.updatedAt })), { id: fixed?.id, choice: 'reject', updatedAt: fixed?.updatedAt }]);
     expect(errorOf(notPending).code).toBe('INVALID_TRANSITION');
+    // 팀장 대안은 반려에만 붙는다(승인한 결정에 지시를 따로 달지 않는다).
+    const altOnApprove = await confirm(pending.map((d) => ({ id: d.id, choice: 'approve', updatedAt: d.updatedAt, alternative: '다른 방향' })));
+    expect(errorOf(altOnApprove).code).toBe('VALIDATION_FAILED');
     const wrongProject = await lead('POST', '/api/projects/00000000-0000-4000-8000-000000000000/boot/tech/confirm', { decisions: [] });
     expect(wrongProject.statusCode).toBe(404);
     expect(errorOf(wrongProject).code).toBe('PROJECT_NOT_FOUND');
@@ -386,17 +389,23 @@ describe('project 기술 결정 확정(G§4.2·§4.12)', () => {
     const s = await state();
     const pending = s.bootstrap.decisions.filter((d) => d.status === 'pending');
     const response = await lead('POST', `/api/projects/${s.id}/boot/tech/confirm`, {
-      decisions: pending.map((d, i) => ({ id: d.id, choice: i === 2 ? 'reject' : 'approve', updatedAt: d.updatedAt })) });
+      decisions: pending.map((d, i) => (i === 2 ? { id: d.id, choice: 'reject', updatedAt: d.updatedAt, alternative: '  메모리 캐시 없이 PostgreSQL만  ' } : { id: d.id, choice: 'approve', updatedAt: d.updatedAt })) });
     expect(response.statusCode, response.body).toBe(200);
     expectShape('confirmTech', 200, response.json());
     const after = await state();
     expect(after.bootstrap.decisions.map((d) => d.status)).toEqual(['fixed', 'fixed', 'approved', 'approved', 'rejected']);
+    // 반려 때 적은 팀장 대안은 Agent 제안 이유(reason)·대안(alternatives)과 따로 저장한다.
+    expect(after.bootstrap.decisions[4]).toMatchObject({ leadAlternative: '메모리 캐시 없이 PostgreSQL만', reason: pending[2]?.reason, alternatives: pending[2]?.alternatives });
+    expect(after.bootstrap.decisions.slice(0, 4).every((d) => d.leadAlternative === undefined)).toBe(true);
     expect(step(after, 'tech')).toBe('done');
     expect(await count("select count(*) n from tech_decision_events where kind in ('approve','reject')")).toBe(3);
     const design = await lead('GET', `/api/projects/${s.id}/design`);
     expect(design.json<{ version: number; pending: number }>()).toMatchObject({ version: 1, pending: 0 });
     const job = await lease('bootstrap');
     expect(job.payload).toMatchObject({ resumeStep: 'draft', runNo: 1 });
+    // 초안·추정·판단 요청의 재료(결정 스냅샷)에 팀장 대안이 실린다.
+    const sent = (job.payload.techDecisions as { status: string; content: { leadAlternative?: string } }[]).find((d) => d.status === 'rejected');
+    expect(sent?.content.leadAlternative).toBe('메모리 캐시 없이 PostgreSQL만');
   });
 });
 
@@ -420,7 +429,15 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
     expect(errorOf(bad).errors).toEqual([expect.objectContaining({ path: 'deps.1', rule: 'dependencyCycle' })]);
     const withHash = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft([task('t1', { judgedRules: { schemaVersion: 1, items: [{ ...met('revert'), subjectHash: 'f'.repeat(64) }] } as never })], []) });
     expect(withHash.statusCode).toBe(400);
-    const saved = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...notMet });
+    // 의견 불일치 보고: 기록이 없는 t2:contract만 쓰인다. 기록이 있는 t1:revert·초안에 없는 대상은 무시한다.
+    const disagreements = [
+      { target: 't2', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' } },
+      { target: 't1', rule: 'revert', results: { Claude: 'met', Codex: 'not_met' } },
+      { target: 'zz', rule: 'refactor', results: { Claude: 'not_met', Codex: 'met' } },
+    ];
+    const agreedLie = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...notMet, disagreements: [{ target: 't2', rule: 'contract', results: { Claude: 'met', Codex: 'met' } }] });
+    expect(agreedLie.statusCode).toBe(400);
+    const saved = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...notMet, disagreements });
     expect(saved.statusCode, saved.body).toBe(201);
     expect(saved.json()).toEqual({ revision: 1 });
     const s = await state();
@@ -441,6 +458,9 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
     expect(error.code).toBe('SPLIT_JUDGEMENT_REQUIRED');
     expect((error.details.items as { ref: string; rule: string; code: string }[]).map((i) => `${i.ref}:${i.rule}:${i.code}`)).toEqual([
       't1:revert:JUDGEMENT_NOT_MET', 't2:revert:JUDGEMENT_MISSING', 't2:contract:JUDGEMENT_MISSING', 't2:refactor:JUDGEMENT_MISSING']);
+    // 의견이 갈린 항목은 보류 그대로(합의 위장 없음)이고, 어느 Agent가 어떤 결론인지 함께 준다.
+    expect((error.details.items as { ref: string; rule: string; opinions?: unknown }[]).map((i) => i.opinions ?? null)).toEqual([null, null, { Claude: 'met', Codex: 'not_met' }, null]);
+    expect((await state()).bootstrap.draft?.disagreements).toEqual([{ target: 't2', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' } }]);
     expect(await count('select count(*) n from tasks')).toBe(0);
     expect(await count('select count(*) n from schedule_baselines')).toBe(0);
     expect((await state()).state).toBe('boot');
@@ -477,6 +497,26 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
     }
   });
 
+  // 2026-12-02 실사용 r1: 이미 반려한 결정에도 재분석 전에 팀장 대안을 적을 수 있어야 한다.
+  test('승인 대기 중에는 반려한 결정의 팀장 대안을 적고 고칠 수 있고, 그 뒤 지금 초안은 승인할 수 없다', async () => {
+    const s = await state();
+    const rejected = s.bootstrap.decisions.find((d) => d.status === 'rejected');
+    const approved = s.bootstrap.decisions.find((d) => d.status === 'approved');
+    if (!rejected || !approved) throw new Error('결정 없음');
+    const put = (id: string, body: object) => lead('POST', `/api/projects/${s.id}/boot/tech/${id}/alternative`, body);
+    expect(errorOf(await put(approved.id, { alternative: 'x', updatedAt: approved.updatedAt })).code).toBe('INVALID_TRANSITION');
+    expect(errorOf(await put(rejected.id, { alternative: 'x', updatedAt: '2020-01-01T00:00:00Z' })).code).toBe('VERSION_CONFLICT');
+    expect((await put(rejected.id, { alternative: 'x'.repeat(301), updatedAt: rejected.updatedAt })).statusCode).toBe(400);
+    const saved = await put(rejected.id, { alternative: 'PostgreSQL LISTEN/NOTIFY로 대신', updatedAt: rejected.updatedAt });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expectShape('setTechAlternative', 200, saved.json());
+    expect(saved.json()).toMatchObject({ id: rejected.id, status: 'rejected', leadAlternative: 'PostgreSQL LISTEN/NOTIFY로 대신' });
+    expect(await count("select count(*) n from tech_decision_events where kind='alternative'")).toBe(1);
+    // 초안은 바뀌기 전 결정으로 만든 것이라 승인하지 않는다(기존 기술 결정 지문 대조). 재분석으로 새 초안을 받는다.
+    const old = await lead('POST', '/api/project/bootstrap/approve', { revision: 1 });
+    expect(errorOf(old).code).toBe('VERSION_CONFLICT');
+  });
+
   test('재분석은 확정된 기술 결정을 유지하고 Codex 분석부터 새 회차를 시작한다', async () => {
     const response = await lead('POST', '/api/project/bootstrap/rerun', { revision: 1, instruction: '판단을 다시 받으세요' });
     expect(response.statusCode, response.body).toBe(202);
@@ -489,6 +529,12 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
     expect(errorOf(old).code).toBe('INVALID_TRANSITION');
     const job = await lease('bootstrap');
     expect(job.payload).toMatchObject({ resumeStep: 'codex', runNo: 2, instruction: '판단을 다시 받으세요' });
+    const rejected = (job.payload.techDecisions as { id: string; status: string; content: { leadAlternative?: string } }[]).find((d) => d.status === 'rejected');
+    expect(rejected?.content.leadAlternative).toBe('PostgreSQL LISTEN/NOTIFY로 대신');
+    // 분석이 도는 동안에는 고치지 않는다(돌고 있는 분석의 전제가 바뀜).
+    const now = (await state()).bootstrap.decisions.find((d) => d.status === 'rejected');
+    const busy = await lead('POST', `/api/projects/${s.id}/boot/tech/${rejected?.id ?? ''}/alternative`, { alternative: '다른 대안', updatedAt: now?.updatedAt });
+    expect(errorOf(busy).code).toBe('INVALID_TRANSITION');
   });
 
   test('PC 사양 보고가 없으면 기준 일정 v1을 계산할 수 없어 승인하지 않는다', async () => {
