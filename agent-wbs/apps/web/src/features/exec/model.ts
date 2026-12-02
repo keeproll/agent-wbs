@@ -263,7 +263,10 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
         return out(`${head} 서버가 실행 정리를 마친 뒤 자동으로 다시 시도할지 정합니다.`);
       default: {
         // limits.retry는 「최초 포함 총 n회」라 1 이하면 자동 재시도가 꺼진 것이다.
-        const why = checkFailed
+        // 재작업의 실행 실패는 재시도 횟수가 남아도 서버가 새 재작업을 만들 때 재작업 한도에 막힐 수 있다(runner/service.ts retryFailedAttempt → handover).
+        // 연속 실패가 재시도 한도보다 적으면 막은 것은 재작업 한도다(f 리뷰 1).
+        const reworkBlocked = checkFailed || (last.kind === 'rework' && attemptCounters(attempts, verifications).consecutiveFails < limits.retry);
+        const why = reworkBlocked
           ? (limits.rework <= 0 ? '자동 재작업이 꺼져 있어(설정 0회)' : `자동 재작업 한도(${String(limits.rework)}회)에 닿아`)
           : (limits.retry <= 1 ? '자동 재시도가 꺼져 있어(설정 0회)' : `자동 재시도 한도(총 ${String(limits.retry)}회)를 넘어`);
         const then = checkFailed ? '재실행은 Task 검사 실패를 고치는 재작업 시도로 이어집니다.' : '재실행은 같은 단계의 새 시도로 이어집니다.';

@@ -845,3 +845,35 @@ test('검사 정의의 상세 형식 오류는 자동 재작업 지시문에도 
     "select payload from runner_jobs where kind='attempt' and state='queued' and payload->>'taskKey'=$1", [a.key])).rows[0]?.payload;
   expect(payload).toMatchObject({ kind: 'rework', pipelineTask: true, instructions: { pipelineFailure: failure } });
 });
+
+// f 리뷰(Codex) 1: 자동 재시도는 남았지만(2회) 자동 재작업이 0회일 때 수동 재작업이 실행 실패하면,
+// retryFailedAttempt → handover가 재작업 한도에 막혀 새 실행을 만들지 않는다. 그때 기존 job이 started로 남아 deciding이 되면 버튼이 사라진다.
+test('수동 재작업이 실행 실패하고 재작업 한도에 막히면 stopped이고 팀장이 다시 요청할 수 있다', async () => {
+  const policy = (await owner.query('select auto_retry_limit,auto_rework_limit from exec_policy where singleton')).rows[0] as { auto_retry_limit: number; auto_rework_limit: number };
+  const autoRetry = async (key: string) => ((await get(`tasks/${key}/attempts`)).json().items as { kind: string; status: string; autoRetry: string | null; attemptNo: number }[])
+    .sort((x, y) => x.attemptNo - y.attemptNo).map((x) => [x.kind, x.status, x.autoRetry]);
+  const requestRework = async (key: string) => app.inject({ method:'POST',url:`/api/tasks/${key}/runs`,headers:lead(),payload:{ updatedAt:await version(key),kind:'rework' } });
+  try {
+    await owner.query('update exec_policy set auto_retry_limit=0,auto_rework_limit=0 where singleton');
+    const a = await running();
+    await owner.query(`insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,pr,ref,task,attempt,trigger,status,job,fence,fail_scope)
+      values($1,$2,1,$3,$4,1,'agent/test',$5,$6,'task','fail',$7,$8,'task')`, [project,randomUUID(),pipeline,sha,a.id,a.attempt,a.job,a.fence]);
+    expect((await report(a,'PASS',{ failure:'① Task 검사 실패' })).statusCode).toBe(201);
+    const run = await requestRework(a.key);
+    expect(run.statusCode,run.body).toBe(202);
+    const rw = await next(a);
+    expect(rw.kind).toBe('rework');
+    // 자동 재시도 2회 · 자동 재작업 0회에서 수동 재작업이 실행 실패
+    await owner.query('update exec_policy set auto_retry_limit=2,auto_rework_limit=0 where singleton');
+    const failed = await report(rw,'PASS',{ failure:'CLI 종료 코드 1' });
+    expect(failed.statusCode,failed.body).toBe(201);
+    expect(await autoRetry(a.key)).toEqual([['dev','failed','stopped'],['rework','failed','stopped']]);
+    expect((await owner.query('select state from runner_jobs where id=$1',[rw.job])).rows).toEqual([{ state:'failed' }]);
+    // 서버의 열린 요청 검사(openJob)에도 막히지 않고 팀장이 다시 요청할 수 있다.
+    const again = await requestRework(a.key);
+    expect(again.statusCode,again.body).toBe(202);
+    expect((await autoRetry(a.key)).at(-1)).toEqual(['rework','failed','requested']);
+  } finally {
+    await owner.query('update exec_policy set auto_retry_limit=$1,auto_rework_limit=$2 where singleton',[policy.auto_retry_limit,policy.auto_rework_limit]);
+  }
+});

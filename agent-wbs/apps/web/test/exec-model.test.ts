@@ -255,6 +255,20 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     expect(off.text).toContain('자동 재시도가 꺼져 있어(설정 0회) 서버가 자동으로 다시 시도하지 않습니다.');
     expect(off.action).toMatchObject({ op: 'rerun', kind: 'dev' });
   });
+  it('f 리뷰 1: 재시도가 남았는데 재작업 한도에 막혀 멈춘 재작업 실패는 재작업 한도를 이유로 적는다', () => {
+    // 자동 재시도 2회(총 3회) · 자동 재작업 0회, 수동 재작업 A-2가 실행 실패 → 서버는 재작업 한도에 막혀 멈췄다(stopped).
+    const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { autoRetry: 'stopped' });
+    const r2 = at('A-2', 'rework', 'failed', '2026-11-01T01:00:00Z', { autoRetry: 'stopped' });
+    const task = { ...T, lifecycleStatus: 'failed' } as const;
+    const n = nextStep({ ...base, task, limits: { retry: 3, rework: 0 }, flow: flowOf(task, [d1, r2], []), attempts: [d1, r2], verifications: [] });
+    expect(n.text).toBe('A-2 재작업 실패 — 실행 기록의 실패 사유를 확인하세요. 자동 재작업이 꺼져 있어(설정 0회) 서버가 자동으로 다시 시도하지 않습니다. 필요하면 재실행 지시를 적어 재실행을 요청하세요. 재실행은 같은 단계의 새 시도로 이어집니다.');
+    expect(n.action).toMatchObject({ op: 'rerun', kind: 'rework', label: '재작업 재실행 요청' });
+    // 재시도 한도까지 실패한 재작업은 재시도 한도가 이유다.
+    const r3 = at('A-3', 'rework', 'failed', '2026-11-01T02:00:00Z', { autoRetry: 'stopped' });
+    const r4 = at('A-4', 'rework', 'failed', '2026-11-01T03:00:00Z', { autoRetry: 'stopped' });
+    const all = [d1, r2, r3, r4];
+    expect(nextStep({ ...base, task, limits: { retry: 3, rework: 0 }, flow: flowOf(task, all, []), attempts: all, verifications: [] }).text).toContain('자동 재시도 한도(총 3회)를 넘어');
+  });
   it('실패 뒤 서버가 자동 재작업을 넣었거나(scheduled)·팀장 요청이 대기 중이거나·아직 판정 전이면 버튼 없음', () => {
     const task = { ...T, lifecycleStatus: 'rework' } as const;
     const step = (autoRetry: ExecAttempt['autoRetry']) => {
