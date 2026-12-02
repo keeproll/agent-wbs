@@ -23,6 +23,8 @@ export interface Disagreement<R extends string = string> {
   /** disagree: 결론이 다름 · missing: 한쪽 답 없음 · blank_basis: 근거 없음 · ambiguous: 같은 규칙을 두 번 답함 · invalid: 결론·근거의 형식이 틀림 */
   reason: 'disagree' | 'missing' | 'blank_basis' | 'ambiguous' | 'invalid';
   results?: Partial<Record<AgentName, Result>>;
+  /** disagree일 때 각 Agent의 근거. 「다시 판단」 때 상대 Agent에게 보여 준다(2026-12-02 owner 결정). */
+  bases?: Partial<Record<AgentName, string>>;
 }
 export interface JudgementMeta {
   judgedAt: string;
@@ -49,7 +51,8 @@ function agreeOne<R extends string>(target: string, rule: R, answers: Record<Age
     picked[agent] = only as { result: Result; basis: string };
   }
   if (picked.Claude.result !== picked.Codex.result) {
-    return { disagreement: { target, rule, reason: 'disagree', results: { Claude: picked.Claude.result, Codex: picked.Codex.result } } };
+    return { disagreement: { target, rule, reason: 'disagree', results: { Claude: picked.Claude.result, Codex: picked.Codex.result },
+      bases: { Claude: picked.Claude.basis.trim(), Codex: picked.Codex.basis.trim() } } };
   }
   const item: Item<R> = {
     rule, result: picked.Claude.result, agreedBy: [...AGENTS],

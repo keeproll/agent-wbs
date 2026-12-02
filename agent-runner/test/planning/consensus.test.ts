@@ -27,7 +27,7 @@ describe('규칙 5·7·9 판단 합의(D-33)', () => {
       Codex: [verdict('T1', 'revert', 'met'), verdict('T1', 'contract', 'not_met')],
     }, meta);
     expect(records.get('T1')?.items.map((i) => i.rule)).toEqual(['revert']);
-    expect(disagreements).toEqual([{ target: 'T1', rule: 'contract', reason: 'disagree', results: { Claude: 'met', Codex: 'not_met' } }]);
+    expect(disagreements).toEqual([{ target: 'T1', rule: 'contract', reason: 'disagree', results: { Claude: 'met', Codex: 'not_met' }, bases: { Claude: 'contract 근거', Codex: 'contract 근거' } }]);
   });
 
   test('한 Agent만 판단했거나 근거가 비었거나 같은 규칙을 두 번 답하면 기록하지 않는다', () => {

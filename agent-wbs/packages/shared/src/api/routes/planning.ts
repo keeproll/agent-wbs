@@ -62,6 +62,23 @@ export const planningOperations = [
   }),
   operation({
     ...planning,
+    id: 'submitRejudge',
+    method: 'POST',
+    path: '/api/planning/bootstrap/:jobId/rejudge',
+    summary: '「의견 다른 항목만 다시 판단」 결과. 합의한 판단은 judgements, 다시 갈린 항목은 disagreements. 서버가 같은 초안 내용의 새 revision으로 저장',
+    body: Body({
+      fence: c.Fence,
+      /** 다시 판단한 초안 revision(job payload의 rejudge.revision) */
+      revision: Type.Integer({ minimum: 1 }),
+      /** 합의한 판단. 대상 Task마다 하나, 물은 규칙만 */
+      judgements: List(Body({ target: Text, judgedRules: m.NewJudgedRules })),
+      disagreements: List(m.DraftDisagreement),
+    }),
+    responses: { 201: Type.Object({ revision: Type.Integer({ minimum: 1 }) }) },
+    errors: ['INVALID_TRANSITION', 'EXTERNAL_WRITE_BLOCKED', 'VERSION_CONFLICT'],
+  }),
+  operation({
+    ...planning,
     id: 'submitTechProposals',
     method: 'POST',
     path: '/api/planning/bootstrap/:jobId/tech',

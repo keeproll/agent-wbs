@@ -1,7 +1,7 @@
 import {
-  checkSplit, JUDGED_RULES, judgementOf, summarizeSplit,
+  AGENTS, checkSplit, JUDGED_RULES, judgementOf, summarizeSplit,
   independentEstimateBounds, type IndependentEstimates,
-  type Agent, type Confidence, type DependencyType, type JudgedRule, type ProposalTask, type SplitSettings, type TechDomain, type WorkType,
+  type Agent, type Confidence, type DependencyType, type JudgedRule, type LeadDecision, type ProposalTask, type SplitSettings, type TechDomain, type WorkType,
 } from '@awbs/shared';
 import type { InputError } from './errors.ts';
 import { boundJudgements, subjectHash, type Ac, type JudgedSource, type Output, type Overview } from './hash.ts';
@@ -14,7 +14,7 @@ import { ProjectError } from './errors.ts';
 
 interface Judgement { rule: JudgedRule; result: 'met' | 'not_met'; agreedBy: Agent[]; basis: string; judgedAt: string; sourceRef: string }
 export interface NewJudgedRules { schemaVersion: 1; items: Judgement[] }
-export interface StoredJudgedRules { schemaVersion: 1; items: (Judgement & { subjectHash: string })[] }
+export interface StoredJudgedRules { schemaVersion: 1; items: (Judgement & { subjectHash: string })[]; leadDecisions?: LeadDecision[] }
 
 export interface DraftTaskInput {
   ref: string;
@@ -47,7 +47,13 @@ export interface DraftInput {
 }
 export type StoredDraftTask = Omit<DraftTaskInput, 'judgedRules'> & { judgedRules?: StoredJudgedRules | undefined; subjectHash: string };
 /** 두 Agent의 결론이 갈려 판단 기록에 넣지 않은 항목(Runner 보고). 기록이 아니라 보류 사유 설명이다. */
-export interface DraftDisagreement { target: string; rule: JudgedRule; results: Record<Agent, 'met' | 'not_met'> }
+export interface DraftDisagreement {
+  target: string; rule: JudgedRule; results: Record<Agent, 'met' | 'not_met'>;
+  /** 각 Agent의 근거(다시 판단 때 상대에게 보여 줌). 2026-12-02 이전 초안에는 없다. */
+  bases?: Partial<Record<Agent, string>>;
+  /** 서버만 붙인다: 다시 판단하고도 갈린 시각. 있어야 팀장 결정을 받는다. */
+  rejudgedAt?: string;
+}
 export type StoredDraft = Omit<DraftInput, 'tasks'> & { tasks: StoredDraftTask[]; disagreements?: DraftDisagreement[] };
 
 const EMPTY_OVERVIEW: Overview = { purpose: '', background: '', scope: [], out: [], precond: '', doneCond: '' };
@@ -151,7 +157,9 @@ export function keptDisagreements(draft: StoredDraft, reported: readonly DraftDi
     const task = tasks.get(item.target);
     if (!task || kept.some((x) => x.target === item.target && x.rule === item.rule)) return;
     if (judgementOf(task.judgedRules ?? null, item.rule, task.subjectHash).state !== 'missing') return;
-    kept.push({ target: item.target, rule: item.rule, results: { Claude: item.results.Claude, Codex: item.results.Codex } });
+    // rejudgedAt은 서버가 정하는 값이라 Runner 보고에서 받지 않는다. 근거는 빈 글을 버린다.
+    const bases = Object.fromEntries(AGENTS.flatMap((agent) => (item.bases?.[agent]?.trim() ? [[agent, item.bases[agent].trim()]] : [])));
+    kept.push({ target: item.target, rule: item.rule, results: { Claude: item.results.Claude, Codex: item.results.Codex }, ...(Object.keys(bases).length && { bases }) });
   });
   return { kept, errors };
 }

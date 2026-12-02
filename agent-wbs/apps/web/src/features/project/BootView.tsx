@@ -33,7 +33,7 @@ import { ResetModal } from './ResetModal.tsx';
 import { LINK } from '../../shared/links.ts';
 import { staleTargetError } from '../../shared/api/client.ts';
 import { RESULT_COPY } from '../../shared/ui/errors.ts';
-import { disagreementLines, draftHoldItems } from './draftHolds.ts';
+import { disagreementItems, draftHoldItems, leadDecisionLines, type DisagreementItem } from './draftHolds.ts';
 import { ExternalRaw } from '../../shared/ui/ExternalRaw.tsx';
 import { failureCopy, formatElapsed, runningLine, sinceOf, waitCopy, } from './progress.ts';
 
@@ -155,7 +155,8 @@ export function BootView({ project }: { project: BootProject }) {
               const st = s.status as StepStatus;
               const [c, sl] = STEP_CHIP[st];
               const runningHere = progress.state === 'running' && progress.step?.key === s.key;
-              const copy = st === 'fail' ? failureCopy(progress) : null;
+              // 「다시 판단」 실패는 초기 분석 실패가 아니다(초안은 그대로, 승인 대기로 돌아감). 서버 메모와 다음 할 일을 그대로 보인다.
+              const copy = st === 'fail' ? (s.key === 'rejudge' ? { what: readableRunnerLog(s.note), next: '초안의 「다시 판단」을 다시 누르세요. 이미 받은 답은 다시 사지 않습니다.' } : failureCopy(progress)) : null;
               return (
                 <li key={String(s.key)} className={`bs bs-${st}`} data-step={s.key}>
                   <span className="bs-n">{i + 1}</span>
@@ -404,11 +405,15 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
   const notify = useNotice();
   const b = project.bootstrap;
   const waitApprove = b.steps.some((s) => s.key === 'approve' && s.status === 'run');
-  const draft = b.draft && waitApprove ? b.draft : null;
+  // 「의견 다른 항목만 다시 판단」 중에도 초안은 그대로 보인다(내용이 바뀌지 않으므로). 승인·재분석은 끝날 때까지 막는다.
+  const rejudging = !waitApprove && b.steps.some((s) => s.key === 'draft' && s.status === 'done') && b.steps.some((s) => s.key === 'rejudge' && (s.status === 'wait' || s.status === 'run'));
+  const draft = b.draft && (waitApprove || rejudging) ? b.draft : null;
   const [reInstr, setReInstr] = useState('');
   const [err, setErr] = useState('');
+  const [decideDirty, setDecideDirty] = useState<Record<string, boolean>>({});
+  const onDecideDirty = useCallback((id: string, d: boolean) => { setDecideDirty((cur) => (Boolean(cur[id]) === d ? cur : { ...cur, [id]: d })); }, []);
   const dirty = reInstr.trim() !== '';
-  useReportDirty(dirty, onDirty);
+  useReportDirty(dirty || Object.values(decideDirty).some(Boolean), onDirty);
   const { restoreOffer } = useSessionDraft<{ reInstr: string }>({
     id: `project:boot:rerun:${b.jobId}`, label: '재분석 지시', value: dirty ? { reInstr } : null,
     onRestore: (data) => { setReInstr(data.reInstr); },
@@ -458,6 +463,18 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
     onConflictReload: reload,
     onConflictReapply: reloadOnly,
   });
+  const rejudge = useSave<ResponseOf<'rejudgeBootstrap'>, { revision: number }>({
+    target: '의견 다른 항목 다시 판단',
+    failTitle: '다시 판단을 요청하지 못했습니다',
+    mine: `초안 r${String(b.revision ?? 0)}의 의견 다른 항목 다시 판단`,
+    request: () => ({ revision: b.revision ?? 0 }),
+    run: ({ payload, idempotencyKey }) => client.call('rejudgeBootstrap', { body: payload, idempotencyKey }),
+    onSuccess: refresh,
+    successNotice: '의견이 다른 항목만 두 Agent에게 다시 묻습니다. 초안 내용은 그대로이고, 끝나면 판단만 바뀐 새 초안이 보입니다.',
+    onRejected: refresh,
+    onConflictReload: reload,
+    onConflictReapply: reloadOnly,
+  });
   const askRerun = () => {
     if (!reInstr.trim()) { setErr('재분석 지시를 적어 주세요. 무엇을 바꿀지 적어야 Planning Agent가 반영합니다.'); return; }
     setErr('');
@@ -465,7 +482,9 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
   };
 
   const tree = draft ? draftTree(draft) : null;
-  const split = draft ? disagreementLines(draft) : [];
+  const split = draft ? disagreementItems(draft) : [];
+  const decided = draft ? leadDecisionLines(draft) : [];
+  const busy = approve.busy || rerun.busy || rejudge.busy || rejudging;
   const sc = draft?.splitCheck;
   const splitC = sc ? (sc.violation ? 'sc sc-bad' : sc.suspect ? 'sc sc-warn' : 'sc sc-ok') : '';
   return (
@@ -478,9 +497,27 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
           <p style={{ margin: '0 0 8px' }}><span className={splitC}>분할 점검 — 통과 {sc.pass} · 의심 {sc.suspect} · 위반 {sc.violation}</span> <span className="fhint">{sc.violation ? '위반 Task는 승인 후 Task 상세에서 「Planning Agent 분할 제안」으로 나눌 수 있습니다. 승인 전에 고치려면 재분석 지시에 적으세요 (예: 6시간 넘는 Task는 나눠줘).' : '모든 Task가 분할 기준을 지킵니다.'}</span></p>
           {split.length > 0 && (
             // 두 Agent 결론이 갈린 판단은 기록하지 않아 승인이 보류된다(합의로 위장하지 않음). 「기록 없음」과 구분해 미리 보인다.
+            // 2026-12-02 owner 결정: 「다시 판단」은 이 항목만 다시 묻고, 다시 판단해도 갈린 항목은 「팀장 결정」으로 정할 수 있다.
             <div className="fhint" data-testid="draft-split-disagree" style={{ margin: '0 0 8px' }}>
-              <div><span className="sc sc-warn">분할 판단 — 서로 의견 다름 {split.length}건</span> 합의가 없어 기록하지 않았고, 이대로는 승인할 수 없습니다. 어느 쪽이 맞는지 재분석 지시에 적으세요.</div>
-              <ul className="ds-ul" style={{ margin: '4px 0 0' }}>{split.map((line) => <li key={line}>{line}</li>)}</ul>
+              <div><span className="sc sc-warn">분할 판단 — 서로 의견 다름 {split.length}건</span> 합의가 없어 기록하지 않았고, 이대로는 승인할 수 없습니다. 「다시 판단」으로 이 항목만 두 Agent에게 다시 물어보세요.</div>
+              <ul className="ds-ul" style={{ margin: '4px 0 0' }}>{split.map((item) => (
+                <li key={`${item.target}:${item.rule}`}>{item.text}
+                  {item.rejudged && <> <span className="tag">다시 판단 뒤에도 갈림</span></>}
+                  {item.rejudged && !rejudging && <LeadDecide revision={b.revision ?? 0} item={item} disabled={busy} onDirty={onDecideDirty} />}
+                </li>
+              ))}</ul>
+              {rejudging ? (
+                <div className="bs-live" data-testid="draft-rejudging" style={{ marginTop: 6 }}><span className="bspin" aria-hidden="true" /><span>두 Agent가 다시 판단하고 있습니다 — 진행은 왼쪽 「의견 다른 항목 다시 판단」 단계에서 볼 수 있습니다.</span></div>
+              ) : (
+                <div className="dec-f" style={{ marginTop: 6 }}><span>의견이 갈린 {split.length}건만 두 Agent에게 상대 근거와 함께 다시 묻습니다(AI 호출 2번, 초안 내용은 그대로).{split.some((item) => item.rejudged) && ' 다시 판단해도 갈린 항목은 「팀장 결정」으로 정할 수 있습니다.'}</span><span className="sp" />
+                  <BusyButton small variant="default" busy={rejudge.busy} busyLabel="요청 중…" disabled={busy} onClick={() => { void rejudge.save(); }}>다시 판단</BusyButton></div>
+              )}
+            </div>
+          )}
+          {decided.length > 0 && (
+            <div className="fhint" data-testid="draft-lead-decided" style={{ margin: '0 0 8px' }}>
+              <div><span className="tag">팀장 결정 {decided.length}건</span> 두 Agent가 다시 판단해도 갈려 팀장이 정한 항목입니다. 승인할 때 이 결정을 판단 기록으로 씁니다.</div>
+              <ul className="ds-ul" style={{ margin: '4px 0 0' }}>{decided.map((line) => <li key={line}>{line}</li>)}</ul>
             </div>
           )}
           <div className="dr-tree" role="tree" aria-label="WBS 초안">{tree.rows.map((t) => <div key={t.key} className={t.cls} role="treeitem" aria-selected={false}><span>{t.l}</span>{t.meta && <span className="muted">{t.meta}</span>}</div>)}</div>
@@ -488,13 +525,68 @@ function DraftPanel({ project, onDirty }: { project: BootProject; onDirty: (dirt
             <div className="frow"><label className="flabel" htmlFor="re-instr">재분석 지시</label><div className="fctl"><textarea id="re-instr" className="inp" rows={2} placeholder="수정이 필요하면 적고 「재분석 요청」 — 예: 메시지 기능을 별도 Work Package로 분리해줘" value={reInstr} onChange={(e) => { setReInstr(e.target.value); setErr(''); }} /></div></div>
             {err && <div className="banner danger"><div className="banner-b">{err}</div></div>}
             <div className="form-acts"><span className="muted" style={{ marginRight: 'auto' }}>승인하면 이 초안이 WBS가 되고 기준 일정 v1이 만들어집니다. 이후 변경은 Change Proposal로 진행됩니다.</span>
-              <BusyButton variant="default" busy={rerun.busy} busyLabel="요청 중…" disabled={approve.busy} onClick={askRerun}>재분석 요청</BusyButton>
-              <BusyButton busy={approve.busy} busyLabel="승인 · 기준 일정 계산 중…" disabled={rerun.busy} onClick={() => { void approve.save(); }}>초기 WBS 승인</BusyButton>
+              <BusyButton variant="default" busy={rerun.busy} busyLabel="요청 중…" disabled={busy && !rerun.busy} onClick={askRerun}>재분석 요청</BusyButton>
+              <BusyButton busy={approve.busy} busyLabel="승인 · 기준 일정 계산 중…" disabled={busy && !approve.busy} onClick={() => { void approve.save(); }}>초기 WBS 승인</BusyButton>
             </div>
           </div>
         </>
       ) : <p className="muted" style={{ margin: 0 }}>분석이 끝나면 WBS 초안이 여기에 표시됩니다.</p>}
-      {approve.conflictModal}{rerun.conflictModal}
+      {approve.conflictModal}{rerun.conflictModal}{rejudge.conflictModal}
     </section>
+  );
+}
+
+/**
+ * 팀장 결정(2026-12-02 owner 결정, 설계 가이드 밖 규칙). 다시 판단해도 갈린 항목에만 보인다.
+ * 충족·불충족 중 하나와 사유(필수)를 적어야 저장한다. 저장하면 판단만 바뀐 새 초안 revision이 된다.
+ */
+function LeadDecide({ revision, item, disabled, onDirty }: { revision: number; item: DisagreementItem; disabled: boolean; onDirty: (id: string, dirty: boolean) => void }) {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  const reloadProject = useProjectReload();
+  const id = `${item.target}:${item.rule}`;
+  const [open, setOpen] = useState(false);
+  const [result, setResult] = useState<'met' | 'not_met' | null>(null);
+  const [reason, setReason] = useState('');
+  const [err, setErr] = useState('');
+  const report = useCallback((d: boolean) => { onDirty(id, d); }, [onDirty, id]);
+  useReportDirty(open && (result !== null || reason.trim() !== ''), report);
+  const refresh = () => { void invalidateTopics(queryClient, ['project']); };
+  const save = useSave<ResponseOf<'decideBootstrapJudgement'>, { revision: number; target: string; rule: DisagreementItem['rule']; result: 'met' | 'not_met'; reason: string }>({
+    target: '팀장 결정',
+    failTitle: '팀장 결정을 저장하지 못했습니다',
+    mine: `팀장 결정: ${result === 'met' ? '충족' : '불충족'} — ${reason}`,
+    request: () => ({ revision, target: item.target, rule: item.rule, result: result ?? 'met', reason: reason.trim() }),
+    run: ({ payload, idempotencyKey }) => client.call('decideBootstrapJudgement', { body: payload, idempotencyKey }),
+    onSuccess: () => { setOpen(false); setResult(null); setReason(''); refresh(); },
+    successNotice: '팀장 결정을 기록했습니다. 판단만 바뀐 새 초안이 만들어졌습니다.',
+    onRejected: refresh,
+    onConflictReload: async ({ signal }) => { await reloadProject(signal); },
+    onConflictReapply: async ({ signal }) => { await reloadProject(signal); },
+  });
+  const submit = () => {
+    if (!result) { setErr('충족인지 불충족인지 고르세요.'); return; }
+    if (!reason.trim()) { setErr('결정 사유를 적으세요. 사유는 판단 기록과 이력에 남습니다.'); return; }
+    setErr('');
+    void save.save();
+  };
+  if (!open) return <> <button type="button" className="btn ghost sm" disabled={disabled} onClick={() => { setOpen(true); }}>팀장 결정</button></>;
+  return (
+    <div className="addbox" data-testid="lead-decide" style={{ marginTop: 4 }}>
+      <div className="dec-f"><span className="muted">이 Task가 그 기준을</span>
+        <div className="seg" role="group" aria-label="팀장 결정">
+          <button type="button" aria-pressed={result === 'met'} onClick={() => { setResult('met'); setErr(''); }}>충족</button>
+          <button type="button" aria-pressed={result === 'not_met'} onClick={() => { setResult('not_met'); setErr(''); }}>불충족</button>
+        </div></div>
+      <label className="muted" htmlFor={`lead-why-${id}`}>결정 사유</label>{' '}
+      <input id={`lead-why-${id}`} className="inp" maxLength={300} style={{ width: 'calc(100% - 70px)' }} placeholder="필수 — 예: 계약 변경은 앞 Task에서 이미 분리됨" value={reason}
+        onChange={(e) => { setReason(e.target.value); setErr(''); }} />
+      {err && <div className="banner danger" style={{ marginTop: 4 }}><div className="banner-b">{err}</div></div>}
+      <div className="dec-f"><span className="fhint">{result === 'not_met' ? '불충족으로 정하면 이 초안은 승인할 수 없습니다 — 재분석 지시에 나누는 방법을 적으세요.' : '결정은 판단 기록과 이력에 남고, 이 Task 내용이 바뀌면 무효가 됩니다.'}</span><span className="sp" />
+        <button type="button" className="btn ghost sm" disabled={save.busy} onClick={() => { setOpen(false); setResult(null); setReason(''); setErr(''); }}>취소</button>
+        <BusyButton small busy={save.busy} busyLabel="저장 중…" disabled={disabled} onClick={submit}>결정</BusyButton>
+      </div>
+      {save.conflictModal}
+    </div>
   );
 }

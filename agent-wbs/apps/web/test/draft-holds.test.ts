@@ -55,7 +55,8 @@ describe('초기 WBS 승인 분할 판단 보류', () => {
       '「greet·greetEn vitest 단위 시험 정비 (src/greet.test.js)」 · 규칙 9 「정리와 기능 변경은 따로」 — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.',
     ]);
     expect(result?.label).toBe('승인을 막은 판단');
-    expect(result?.next).toContain('어느 쪽이 맞는지');
+    expect(result?.next).toContain('「다시 판단」');
+    expect(result?.next).toContain('「팀장 결정」');
     for (const text of [...(result?.lines ?? []), result?.next ?? '']) expect(text).not.toMatch(CODE);
     // 모양이 틀린 의견(같은 결론·모르는 값)은 의견 다름으로 보이지 않는다.
     const odd = draftHoldItems({ items: [{ ref: 'T2', rule: 'contract', code: 'JUDGEMENT_MISSING', opinions: { Claude: 'met', Codex: 'met' } }] }, draft);

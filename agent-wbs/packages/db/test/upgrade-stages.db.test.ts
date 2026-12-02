@@ -94,7 +94,9 @@ test('빈 DB와 0014·0016(master)·0017~0027·M6 중간(0029~0034) 단계 DB, M
     '0051_20261129_observation_grades_admin',
     // 재리뷰 P1: 권한 재승인 뒤 정리 명령 세대 다시 기록(0052)
     '0052_20261129_cleanup_generation',
-    '0053_20261202_independent_estimates']);
+    '0053_20261202_independent_estimates',
+    // 2026-12-02 owner 결정: 팀장 결정(leadDecisions) 판단 기록 검사(0054)
+    '0054_20261202_lead_decisions']);
   // journal 시각 = 1795740000000 + 번호(0021 이후 규칙)
   for (const e of journal.entries.slice(26)) expect(e.when, e.tag).toBe(1795740000000 + Number(e.tag.slice(0, 4)));
   const fresh = await database('fresh');
@@ -136,6 +138,8 @@ test('빈 DB와 0014·0016(master)·0017~0027·M6 중간(0029~0034) 단계 DB, M
       await pool.query('alter table merge_queue add column merged_at timestamptz');
       await pool.query('alter table flaky_tests add column last_failed_at timestamptz');
       await pool.query('alter table runner_jobs add column resource_returns integer not null default 0,add column resource_retry_at timestamptz');
+      // 0053 Agent별 원본 추정 칸도 최신 seed가 쓰므로 잠시 빌린다(main 8bba255 이후 이 단계 seed가 실패하던 것 보완).
+      await pool.query('alter table task_estimates add column independent_estimates jsonb');
       try { await seedDemo(pool, base.href); }
       finally {
         await pool.query('alter table projects drop column pipeline_observations');
@@ -143,6 +147,7 @@ test('빈 DB와 0014·0016(master)·0017~0027·M6 중간(0029~0034) 단계 DB, M
         await pool.query('alter table merge_queue drop column merged_at');
         await pool.query('alter table flaky_tests drop column last_failed_at');
         await pool.query('alter table runner_jobs drop column resource_returns,drop column resource_retry_at');
+        await pool.query('alter table task_estimates drop column independent_estimates');
         for (const table of sequenceTables) await pool.query(`alter table ${table} drop column record_no`);
       }
       await pool.query('alter table counters disable trigger counter_monotone');

@@ -241,7 +241,9 @@ test('원본·계획에 없는 경로를 만들지 않았다', () => {
     // M6 통합: M6-07 남은 연결 「브랜치 목록 API 없음」(coordinator 지시). 계획 문서(contracts §2.3 설계)에 아직 없어 보고서에 반영 문구를 적었다.
     'GET /api/projects/:projectId/design/refs',
     // 2026-12-02 실사용 r1(조사 7-5): 이미 반려한 기술 결정에 재분석 전 팀장 대안을 적는다. contracts §2.2에 반영.
-    'POST /api/projects/:projectId/boot/tech/:id/alternative'];
+    'POST /api/projects/:projectId/boot/tech/:id/alternative',
+    // owner 결정(2026-12-02, 설계 가이드 밖): 초안의 의견 다른 항목만 다시 판단·팀장 결정과 그 Runner 결과 보고. contracts §2.2·§3.3에 반영.
+    'POST /api/project/bootstrap/rejudge', 'POST /api/project/bootstrap/lead-decision', 'POST /api/planning/bootstrap/:jobId/rejudge'];
   const known = new Set([
     'GET /health',
     'GET /health/db',

@@ -102,7 +102,9 @@ export async function projectState(db: Db) {
   const draft = job ? (await db.query<{ revision: number; content: StoredDraft }>(
     "select revision,content from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1", [job.id])).rows[0] : undefined;
   if (!job) throw new Error('초기 분석 작업이 없는 boot 프로젝트');
-  const boot = await view(db, job, BOOT_STEPS);
+  // 「의견 다른 항목만 다시 판단」 단계는 팀장이 처음 요청할 때 생긴다. 있으면 초안 작성과 팀장 승인 사이에 보인다.
+  const hasRejudge = Boolean((await db.query("select 1 from planning_job_steps where job=$1 and step_key='rejudge'", [job.id])).rowCount);
+  const boot = await view(db, job, hasRejudge ? [...BOOT_STEPS.slice(0, -1), 'rejudge', 'approve'] : BOOT_STEPS);
   return {
     state: 'boot' as const, ...registered,
     bootstrap: { ...boot, progress: await bootProgress(db, { ...job, fail: boot.fail as { code?: string; reason?: string } | null }, boot.steps), decisions: await decisions(db, p.id), revision: draft?.revision ?? null,

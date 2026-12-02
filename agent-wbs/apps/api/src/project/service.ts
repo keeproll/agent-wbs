@@ -12,6 +12,7 @@ import {
 } from './db.ts';
 import { draftErrors, draftHolds, draftSplitSummary, keptDisagreements, storeDraft, type DraftDisagreement, type DraftInput, type StoredDraft } from './draft.ts';
 import { ProjectError } from './errors.ts';
+import { leadDecisionHistory } from './rejudge.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { nextMdList, type PathChange } from './inputs.ts';
@@ -24,7 +25,7 @@ import { BOOT_STEPS, INPUT_STEPS, LEAD_STEPS, RERUN_STEPS, waitingForLead, type 
 
 const STEP_LABEL: Record<string, string> = {
   check: 'GitHub 접근 · 커밋 고정', unzip: '입력 자료 checkout', repo: '작업 준비', codex: 'Codex 독립 분석', claude: 'Claude 독립 분석',
-  cross: '교차 검토 · 이견 조정', tech: '기술 결정 확정', draft: 'WBS 초안 작성', approve: '팀장 승인', diff: '이전 버전과 비교', impact: '영향 분석', cp: '변경 제안 작성',
+  cross: '교차 검토 · 이견 조정', tech: '기술 결정 확정', draft: 'WBS 초안 작성', rejudge: '의견 다른 항목 다시 판단', approve: '팀장 승인', diff: '이전 버전과 비교', impact: '영향 분석', cp: '변경 제안 작성',
 };
 const STATUS_LABEL: Record<StepStatus, string> = { wait: '대기', run: '시작', done: '완료', fail: '실패' };
 
@@ -133,7 +134,7 @@ export async function createProject(db: Db, body: Registration, epoch: number) {
 
 /* ---------------- 초기 분석·차이 분석 진행 보고 ---------------- */
 
-async function reportedJob(db: Db, jobId: string, fence: number, principal: string, kinds: readonly string[], allowDone = false) {
+export async function reportedJob(db: Db, jobId: string, fence: number, principal: string, kinds: readonly string[], allowDone = false) {
   const runnerJob = await leasedJob(db, { id: jobId }, kinds, fence, principal);
   const planningJobId = runnerJob.payload.planningJobId;
   if (typeof planningJobId !== 'string') throw new ProjectError('NOT_FOUND', { details: { resource: 'planning_job', id: jobId } });
@@ -150,9 +151,12 @@ async function reportedJob(db: Db, jobId: string, fence: number, principal: stri
 export async function reportProgress(db: Db, jobId: string, body: { fence: number; stepKey: string; status: StepStatus; note?: string }, principal: string): Promise<void> {
   const completing = body.stepKey === 'cp' && body.status === 'done';
   const job = await reportedJob(db, jobId, body.fence, principal, ['bootstrap', 'input_diff'], completing);
-  const allowed: readonly string[] = job.kind === 'bootstrap' ? BOOT_STEPS.filter((key) => !LEAD_STEPS.has(key)) : INPUT_STEPS;
-  // 초안 단계의 완료는 초안 등록(submitDraft)만 기록한다. 진행 보고로 끝내면 승인할 초안 없이 멈춘다.
-  if (!allowed.includes(body.stepKey) || job.kind === 'bootstrap' && body.stepKey === 'draft' && body.status === 'done') {
+  const allowed: readonly string[] = job.kind === 'bootstrap' ? [...BOOT_STEPS.filter((key) => !LEAD_STEPS.has(key)), 'rejudge'] : INPUT_STEPS;
+  // 초안 단계의 완료는 초안 등록(submitDraft)만, 다시 판단의 완료는 결과 등록(submitRejudge)만 기록한다. 진행 보고로 끝내면 승인할 초안 없이 멈춘다.
+  // 다시 판단 단계는 팀장이 요청해 행이 있을 때만 받는다.
+  const rejudge = body.stepKey === 'rejudge' && (await steps(db, job.id)).get('rejudge');
+  if (!allowed.includes(body.stepKey) || job.kind === 'bootstrap' && ['draft', 'rejudge'].includes(body.stepKey) && body.status === 'done'
+    || body.stepKey === 'rejudge' && !['wait', 'run'].includes(rejudge || '')) {
     throw new ProjectError('VALIDATION_FAILED', { errors: [{ path: 'stepKey', rule: 'step', message: `${job.kind === 'bootstrap' ? '초기 분석' : '차이 분석'}에서 Runner가 보고할 수 있는 단계가 아닙니다.` }] });
   }
   if (job.kind === 'input_diff' && completing) {
@@ -380,13 +384,13 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   return { revision };
 }
 
-interface DraftRow { id: string; revision: number; content: StoredDraft & { techDecisionVersion: string } }
+export interface DraftRow { id: string; revision: number; content: StoredDraft & { techDecisionVersion: string } }
 /** 승인 대기 중인 최신 초안. 초기 분석이 승인 단계가 아니면 없다. */
-async function waitingDraft(db: Db, job: PlanningJob): Promise<DraftRow | undefined> {
+export async function waitingDraft(db: Db, job: PlanningJob): Promise<DraftRow | undefined> {
   if ((await steps(db, job.id)).get('approve') !== 'run') return undefined;
   return (await db.query<DraftRow>("select id,revision,content from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1 for update", [job.id])).rows[0];
 }
-async function bootstrapForLead(db: Db) {
+export async function bootstrapForLead(db: Db) {
   const project = await requireProject(db);
   const job = await bootstrapJob(db, project.id);
   if (project.phase !== 'boot' || !job) throw new ProjectError('INVALID_TRANSITION', { message: '초기 분석 중인 프로젝트가 아닙니다.' });
@@ -465,6 +469,11 @@ export async function approveBootstrap(db: Db, revision: number) {
     }
     await db.query(`insert into task_history(project_id,at,actor,task,kind,text,before,after,ref) values($1,clock_timestamp(),$2,$3,'생성',$4,null,$5::jsonb,$6::jsonb)`,
       [project.id, LEAD, id, `초기 분석 r${String(draft.revision)}에서 식별 (입력 자료 v1) — 초기 WBS 팀장 승인으로 생성`, JSON.stringify('ready'), JSON.stringify({ revision: draft.revision, ref: t.ref })]);
+    // 팀장 결정(2026-12-02 owner 결정)은 판단 기록(task_splits.judged_rules.leadDecisions)과 함께 Task 이력에도 남긴다.
+    for (const decision of t.judgedRules?.leadDecisions ?? []) {
+      await db.query(`insert into task_history(project_id,at,actor,task,kind,text,before,after,ref) values($1,clock_timestamp(),$2,$3,'분할 판단',$4,null,$5::jsonb,$6::jsonb)`,
+        [project.id, LEAD, id, leadDecisionHistory(decision), JSON.stringify(decision), JSON.stringify({ revision: draft.revision, ref: t.ref, field: 'split.judgedRules.leadDecisions' })]);
+    }
     schedule.push({ uuid: id, id: key, wbs: `${pathOf.get(`wp:${t.wpRef}`) ?? ''}.${String(content.tasks.filter((x, i) => x.wpRef === t.wpRef && i <= ti).length)}`,
       status: 'ready', priority: t.priority, assignee: t.assigneeAgent, est: e.estHours, lo: e.loHours, hi: e.hiHours, ...(t.conflictGroup && { cg: t.conflictGroup }) });
   }

@@ -14,6 +14,8 @@ import { watchRunner } from '../src/runner/watch.ts';
 import { RunnerRepository } from '../src/runner/repository.ts';
 import { GitRepo } from './git-observe.ts';
 import { draft, met, task } from './project-fixture.ts';
+import { draftSource } from '../src/project/draft.ts';
+import { subjectHash } from '../src/project/hash.ts';
 import { snapshotHash, wbsSnapshot } from '../src/planning/job-snapshot.ts';
 import { judgedContentHash } from '../src/tasks/hash.ts';
 import { RUNNER_BLOCKS_SUBAGENTS } from '../src/policy/subagents-enabled.ts';
@@ -1200,6 +1202,194 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
     const response = await lead('POST', '/api/project/bootstrap/retry', { revision: null, runNo: 1 });
     expect(errorOf(response).code).toBe('INVALID_TRANSITION');
     expect(await count("select count(*) n from runner_jobs where kind='bootstrap'")).toBe(countBefore);
+  });
+
+  /*
+   * 「의견 다른 항목만 다시 판단」·「팀장 결정」(2026-12-02 owner 결정). 운영 r3 모양: 의견 다름 3건(규칙 7·7·5)으로 승인 보류.
+   * r3는 근거(bases) 없이 저장된 옛 초안이고, 초기 분석에 rejudge 단계 행이 없다(업그레이드 직후 그대로 써야 함).
+   */
+  /** 의견 다름(split)에 든 규칙만 판단 기록에서 빠진 초안. 나머지 규칙은 두 Agent가 충족으로 합의했다. */
+  const R3 = (split: readonly { target: string; rule: string }[] = R3_SPLIT) => {
+    const judged = (ref: string) => ({ schemaVersion: 1 as const,
+      items: (['revert', 'contract', 'refactor'] as const).filter((rule) => !split.some((d) => d.target === ref && d.rule === rule)).map((rule) => met(rule)) });
+    return draft([
+      task('t1', { title: '빌드·검사 정의', judgedRules: judged('t1') }),
+      task('t2', { title: 'Fastify 서버 골격 · health', judgedRules: judged('t2') }),
+      task('t3', { title: '선행 차단 · 순환 검사 함수', judgedRules: judged('t3') }),
+    ], [{ predRef: 't1', succRef: 't2', depType: 'FS' }, { predRef: 't1', succRef: 't3', depType: 'FS' }]);
+  };
+  const R3_SPLIT: { target: string; rule: string; results: object }[] = [
+    { target: 't1', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' } },
+    { target: 't2', rule: 'contract', results: { Claude: 'not_met', Codex: 'met' } },
+    { target: 't3', rule: 'revert', results: { Claude: 'met', Codex: 'not_met' } },
+  ];
+  async function r3(split: object[] = R3_SPLIT) {
+    const { job } = await confirmed();
+    const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...R3(split as typeof R3_SPLIT), disagreements: split });
+    expect(submitted.statusCode, submitted.body).toBe(201);
+    await finishClaim(job);
+    return submitted.json<{ revision: number }>().revision;
+  }
+  const holds = async (revision: number) => {
+    const response = await lead('POST', '/api/project/bootstrap/approve', { revision });
+    return response.statusCode === 200 ? [] : (errorOf(response).details.items as { ref: string; rule: string; code: string }[]).map((i) => `${i.ref}:${i.rule}:${i.code}`);
+  };
+  /** 초안 Task 내용 그대로의 합의 판단(Runner가 보여 준 입력 지문) */
+  const agreedFor = (ref: string, rule: 'revert' | 'contract' | 'refactor', result: 'met' | 'not_met' = 'met') => {
+    const t = R3().tasks.find((x) => x.ref === ref);
+    if (!t) throw new Error(ref);
+    return { target: ref, judgedRules: { schemaVersion: 1, items: [{ ...met(rule, subjectHash(draftSource(t))), result }] } };
+  };
+  async function rejudged(revision: number) {
+    const response = await lead('POST', '/api/project/bootstrap/rejudge', { revision });
+    expect(response.statusCode, response.body).toBe(202);
+    const job = await claim('bootstrap');
+    await progress(job.id, job.fence, 'rejudge', 'run');
+    return job;
+  }
+
+  test('운영 r3 재현: 의견 다름 3건이면 승인 보류이고, 다시 판단 없이 팀장 결정은 거부한다', async () => {
+    const revision = await r3();
+    const s = await state();
+    expect(s.bootstrap.steps.map((x) => x.key)).not.toContain('rejudge');
+    expect(await holds(revision)).toEqual(['t1:contract:JUDGEMENT_MISSING', 't2:contract:JUDGEMENT_MISSING', 't3:revert:JUDGEMENT_MISSING']);
+    const early = await lead('POST', '/api/project/bootstrap/lead-decision', { revision, target: 't1', rule: 'contract', result: 'met', reason: '계약은 이미 분리됨' });
+    expect(early.statusCode, early.body).toBe(409);
+    expect(errorOf(early)).toMatchObject({ code: 'INVALID_TRANSITION', message: expect.stringContaining('먼저 「다시 판단」') });
+    // 의견 다름이 아닌 항목(합의 기록 있음)도 팀장이 정할 수 없다.
+    const agreed = await lead('POST', '/api/project/bootstrap/lead-decision', { revision, target: 't1', rule: 'revert', result: 'not_met', reason: '바꿔 봄' });
+    expect(errorOf(agreed).code).toBe('INVALID_TRANSITION');
+    expect((await state()).bootstrap.revision).toBe(revision);
+  });
+
+  test('다시 판단: 같은 초안 내용과 갈린 항목·앞선 결론만 Runner에 주고, 합의는 기록·다시 갈림은 표시해 새 revision으로 저장한다', async () => {
+    const revision = await r3();
+    const before = (await state()).bootstrap.draft;
+    const job = await rejudged(revision);
+    expect(job.payload).toMatchObject({ resumeStep: 'rejudge', runNo: 1, rejudge: { revision, items: R3_SPLIT } });
+    const sent = job.payload.rejudge as { draft: { tasks: Record<string, unknown>[] } };
+    expect(sent.draft.tasks.map((t) => t.ref)).toEqual(['t1', 't2', 't3']);
+    expect(sent.draft.tasks.some((t) => 'judgedRules' in t || 'subjectHash' in t)).toBe(false);
+    let s = await state();
+    // 진행 표시: 다시 판단 단계가 초안 작성과 승인 사이에 보이고 Runner가 실행 중이다. 그동안 초안은 그대로이고 승인·재분석은 막힌다.
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-3)).toEqual(['draft:done', 'rejudge:run', 'approve:wait']);
+    expect(s.bootstrap.revision).toBe(revision);
+    expect(errorOf(await lead('POST', '/api/project/bootstrap/approve', { revision })).code).toBe('INVALID_TRANSITION');
+    expect(errorOf(await lead('POST', '/api/project/bootstrap/rejudge', { revision })).code).toBe('INVALID_TRANSITION');
+    // 물은 항목 밖의 판단·두 결론이 같은 「의견 다름」·보지 않은 내용의 판단은 받지 않는다.
+    const notAsked = await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [agreedFor('t1', 'refactor')], disagreements: [] });
+    expect(errorOf(notAsked)).toMatchObject({ code: 'VALIDATION_FAILED', errors: [expect.objectContaining({ rule: 'asked' })] });
+    const lie = await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [], disagreements: [{ ...R3_SPLIT[2], results: { Claude: 'met', Codex: 'met' } }] });
+    expect(errorOf(lie).code).toBe('VALIDATION_FAILED');
+    const stale = agreedFor('t1', 'contract');
+    stale.judgedRules.items[0] = { ...met('contract', 'e'.repeat(64)) };
+    expect(errorOf(await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [stale], disagreements: [] })).code).toBe('VERSION_CONFLICT');
+
+    const done = await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [agreedFor('t1', 'contract'), agreedFor('t2', 'contract')],
+      disagreements: [{ target: 't3', rule: 'revert', results: { Claude: 'met', Codex: 'not_met' }, bases: { Claude: '사용처가 없음', Codex: '공통 함수와 사용처를 같이 바꿈' }, rejudgedAt: '2020-01-01T00:00:00Z' }] });
+    expect(done.statusCode, done.body).toBe(201);
+    const next = done.json<{ revision: number }>().revision;
+    expect(next).toBe(revision + 1);
+    await finishClaim(job);
+    s = await state();
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-3)).toEqual(['draft:done', 'rejudge:done', 'approve:run']);
+    expect(s.bootstrap.status).not.toBe('failed');
+    // 내용 그대로: Task·관계가 같고, 판단만 바뀌었으며 Task 지문(subjectHash)도 그대로다.
+    const after = s.bootstrap.draft;
+    expect(after?.tasks.map((t) => ({ ...t, judgedRules: undefined }))).toEqual(before?.tasks.map((t) => ({ ...t, judgedRules: undefined })));
+    const t1 = after?.tasks.find((t) => t.ref === 't1');
+    expect(t1?.judgedRules?.items.map((i) => (i as unknown as { rule: string }).rule)).toEqual(['revert', 'refactor', 'contract']);
+    expect(new Set(t1?.judgedRules?.items.map((i) => i.subjectHash)).size).toBe(1);
+    // 다시 갈린 항목만 남고, 서버 시각의 rejudgedAt이 붙는다(Runner가 보낸 값은 쓰지 않음).
+    expect(after?.disagreements).toEqual([{ target: 't3', rule: 'revert', results: { Claude: 'met', Codex: 'not_met' },
+      bases: { Claude: '사용처가 없음', Codex: '공통 함수와 사용처를 같이 바꿈' }, rejudgedAt: expect.not.stringMatching(/^2020/) }]);
+    expect(await holds(next)).toEqual(['t3:revert:JUDGEMENT_MISSING']);
+    expect(s.bootstrap.logs.map((l) => l.text).join('\n')).toContain('합의 2건 · 다시 갈림 1건');
+  });
+
+  test('다시 판단해도 갈린 항목은 팀장 결정(사유 필수)으로 승인할 수 있고, 판단 기록과 Task 이력에 남는다', async () => {
+    const revision = await r3();
+    const job = await rejudged(revision);
+    const next = (await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [agreedFor('t1', 'contract'), agreedFor('t2', 'contract')],
+      disagreements: [{ target: 't3', rule: 'revert', results: { Claude: 'met', Codex: 'not_met' }, bases: { Codex: '공통 함수와 사용처를 같이 바꿈' } }] })).json<{ revision: number }>().revision;
+    await finishClaim(job);
+    const noReason = await lead('POST', '/api/project/bootstrap/lead-decision', { revision: next, target: 't3', rule: 'revert', result: 'met', reason: '   ' });
+    expect(noReason.statusCode).toBe(400);
+    const decided = await lead('POST', '/api/project/bootstrap/lead-decision', { revision: next, target: 't3', rule: 'revert', result: 'met', reason: '사용처는 다음 Task에서 바꿈' });
+    expect(decided.statusCode, decided.body).toBe(200);
+    expectShape('decideBootstrapJudgement', 200, decided.json());
+    const last = decided.json<{ revision: number }>().revision;
+    expect(last).toBe(next + 1);
+    const s = await state();
+    expect(s.bootstrap.draft?.disagreements).toBeUndefined();
+    const record = s.bootstrap.draft?.tasks.find((t) => t.ref === 't3')?.judgedRules as unknown as { leadDecisions: unknown[] };
+    expect(record.leadDecisions).toEqual([{ rule: 'revert', result: 'met', decidedBy: '팀장', reason: '사용처는 다음 Task에서 바꿈', decidedAt: expect.any(String),
+      subjectHash: expect.stringMatching(/^[0-9a-f]{64}$/), agents: { Claude: { result: 'met' }, Codex: { result: 'not_met', basis: '공통 함수와 사용처를 같이 바꿈' } } }]);
+    expect(s.bootstrap.logs.map((l) => l.text).join('\n')).toContain('팀장 결정 — 「선행 차단 · 순환 검사 함수」 규칙 5 「혼자 되돌릴 수 있음」: 충족 · 사유: 사용처는 다음 Task에서 바꿈 (Claude 충족 · Codex 불충족)');
+
+    // Task 내용이 바뀌면(지문 불일치) 팀장 결정도 무효다.
+    const row = (await ownerPool.query<{ id: string; content: { tasks: { ref: string; title: string }[] } }>("select id,content from wbs_drafts where status='pending'")).rows[0];
+    const changed = structuredClone(row?.content);
+    const t3 = changed?.tasks.find((t) => t.ref === 't3');
+    if (t3) t3.title = '선행 차단 · 순환 검사 함수와 사용처';
+    await ownerPool.query('update wbs_drafts set content=$2::jsonb where id=$1', [row?.id, JSON.stringify(changed)]);
+    expect(await holds(last)).toEqual(['t3:revert:JUDGEMENT_MISSING', 't3:contract:JUDGEMENT_MISSING', 't3:refactor:JUDGEMENT_MISSING']);
+    await ownerPool.query('update wbs_drafts set content=$2::jsonb where id=$1', [row?.id, JSON.stringify(row?.content)]);
+
+    const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: last });
+    expect(approved.statusCode, approved.body).toBe(200);
+    const judged = (await ownerPool.query<{ judged_rules: { items: unknown[]; leadDecisions?: { reason: string }[] } }>(
+      "select s.judged_rules from task_splits s join tasks t on t.id=s.task where t.title='선행 차단 · 순환 검사 함수'")).rows[0]?.judged_rules;
+    expect(judged?.items).toHaveLength(2);
+    expect(judged?.leadDecisions?.map((d) => d.reason)).toEqual(['사용처는 다음 Task에서 바꿈']);
+    expect(await count("select count(*) n from task_history where kind='분할 판단' and text like '초기 WBS 초안 팀장 결정 — 규칙 5 「혼자 되돌릴 수 있음」: 충족%'")).toBe(1);
+    // 승인한 Task 상세의 분할 점검도 팀장 결정을 유효한 판단으로 본다(승인 보류 없음).
+    const key = (await ownerPool.query<{ task_key: string }>("select task_key from tasks where title='선행 차단 · 순환 검사 함수'")).rows[0]?.task_key;
+    const detail = await lead('GET', `/api/tasks/${key ?? ''}`);
+    expect(detail.statusCode, detail.body).toBe(200);
+    expectShape('getTask', 200, detail.json());
+  });
+
+  test('다시 판단에서 모두 합의하면(근거 없는 옛 초안) 바로 승인할 수 있다', async () => {
+    const revision = await r3(R3_SPLIT.slice(0, 1));
+    const job = await rejudged(revision);
+    // 옛 초안의 의견 다름에는 근거가 없다. 그대로 Runner에 넘긴다.
+    expect((job.payload.rejudge as { items: unknown[] }).items).toEqual([R3_SPLIT[0]]);
+    const done = await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [agreedFor('t1', 'contract')], disagreements: [] });
+    expect(done.statusCode, done.body).toBe(201);
+    await finishClaim(job);
+    const next = done.json<{ revision: number }>().revision;
+    expect((await state()).bootstrap.draft?.disagreements).toBeUndefined();
+    // 다시 판단할 것이 없으면 요청을 받지 않는다.
+    expect(errorOf(await lead('POST', '/api/project/bootstrap/rejudge', { revision: next })).code).toBe('INVALID_TRANSITION');
+    const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: next });
+    expect(approved.statusCode, approved.body).toBe(200);
+  });
+
+  test('다시 판단 Runner가 실패하거나 사용량이 소진되면 초안은 그대로 승인 대기로 돌아가고, 다시 누르면 같은 요청으로 이어 한다', async () => {
+    const revision = await r3();
+    const job = await rejudged(revision);
+    await progress(job.id, job.fence, 'rejudge', 'fail', '의견 다른 항목 다시 판단 실패: Claude 중단');
+    expect((await runner(`/api/runner/jobs/${job.id}/finish`, { fence: job.fence, status: 'failed', error: { code: 'PLANNING_STEP_FAILED', message: 'Claude 중단' } })).statusCode).toBe(204);
+    let s = await state();
+    expect(s.bootstrap.status).not.toBe('failed');
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-2)).toEqual(['rejudge:fail', 'approve:run']);
+    expect(s.bootstrap.revision).toBe(revision);
+    expect(s.bootstrap.logs.at(-1)?.text).toContain('초안은 그대로입니다');
+    // 늦게 온 결과는 받지 않는다(이미 승인 대기로 돌아감).
+    expect(errorOf(await runner(`/api/planning/bootstrap/${job.id}/rejudge`, { fence: job.fence, revision, judgements: [], disagreements: [] })).code).toBe('LEASE_LOST');
+
+    const again = await rejudged(revision);
+    expect({ ...again.payload, rejudge: again.payload.rejudge }).toEqual(job.payload);
+    expect((await runner(`/api/runner/jobs/${again.id}/finish`, { fence: again.fence, status: 'failed', error: { code: 'USAGE_EXHAUSTED', message: '사용량 소진' } })).statusCode).toBe(204);
+    s = await state();
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-2)).toEqual(['rejudge:fail', 'approve:run']);
+    expect(s.bootstrap.logs.at(-1)?.text).toContain('사용량이 갱신된 뒤');
+    // 자동 재개 job을 만들지 않는다(팀장이 다시 누름).
+    expect(await count("select count(*) n from runner_jobs where kind='bootstrap' and state='queued'")).toBe(0);
+    // 재분석하면 다시 판단 단계도 처음 상태로 돌아간다.
+    expect((await lead('POST', '/api/project/bootstrap/rerun', { revision, instruction: '다시' })).statusCode).toBe(202);
+    expect((await state()).bootstrap.steps.find((x) => x.key === 'rejudge')?.status).toBe('wait');
   });
 });
 

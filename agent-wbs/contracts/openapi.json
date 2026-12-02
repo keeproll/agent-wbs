@@ -9850,6 +9850,270 @@
         }
       }
     },
+    "/api/project/bootstrap/rejudge": {
+      "post": {
+        "operationId": "rejudgeBootstrap",
+        "summary": "초안의 의견 다른 분할 판단만 다시 판단(초안 내용 유지, 결과는 새 초안 revision). 의견 다름이 없으면 INVALID_TRANSITION",
+        "tags": [
+          "lead"
+        ],
+        "security": [
+          {
+            "leadSession": []
+          }
+        ],
+        "x-version-rule": "revision",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OptionalIdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "초안의 의견 다른 분할 판단만 다시 판단(초안 내용 유지, 결과는 새 초안 revision). 의견 다름이 없으면 INVALID_TRANSITION",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "jobId"
+                  ],
+                  "properties": {
+                    "jobId": {
+                      "$ref": "#/components/schemas/Id"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "LEAD_UNAUTHORIZED"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "FORBIDDEN_PRINCIPAL"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, VERSION_CONFLICT"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "LEAD_UNAUTHORIZED"
+          ],
+          "403": [
+            "FORBIDDEN_PRINCIPAL"
+          ],
+          "409": [
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_TRANSITION",
+            "VERSION_CONFLICT"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
+    "/api/project/bootstrap/lead-decision": {
+      "post": {
+        "operationId": "decideBootstrapJudgement",
+        "summary": "다시 판단해도 갈린 분할 판단의 팀장 결정(사유 필수). 다시 판단하지 않은 항목은 INVALID_TRANSITION. 결과는 새 초안 revision",
+        "tags": [
+          "lead"
+        ],
+        "security": [
+          {
+            "leadSession": []
+          }
+        ],
+        "x-version-rule": "revision",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OptionalIdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/CsrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision",
+                  "target",
+                  "rule",
+                  "result",
+                  "reason"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "target": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "rule": {
+                    "enum": [
+                      "revert",
+                      "contract",
+                      "refactor"
+                    ]
+                  },
+                  "result": {
+                    "enum": [
+                      "met",
+                      "not_met"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "pattern": "\\S"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "다시 판단해도 갈린 분할 판단의 팀장 결정(사유 필수). 다시 판단하지 않은 항목은 INVALID_TRANSITION. 결과는 새 초안 revision",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "revision"
+                  ],
+                  "properties": {
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "LEAD_UNAUTHORIZED"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "FORBIDDEN_PRINCIPAL"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, VERSION_CONFLICT"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "LEAD_UNAUTHORIZED"
+          ],
+          "403": [
+            "FORBIDDEN_PRINCIPAL"
+          ],
+          "409": [
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_TRANSITION",
+            "VERSION_CONFLICT"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
     "/api/project/bootstrap/retry": {
       "post": {
         "operationId": "retryBootstrap",
@@ -27095,6 +27359,7 @@
                       "cross",
                       "tech",
                       "draft",
+                      "rejudge",
                       "approve",
                       "diff",
                       "impact",
@@ -35261,6 +35526,21 @@
                             }
                           },
                           "additionalProperties": false
+                        },
+                        "bases": {
+                          "type": "object",
+                          "properties": {
+                            "Claude": {
+                              "type": "string"
+                            },
+                            "Codex": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "rejudgedAt": {
+                          "$ref": "#/components/schemas/Timestamp"
                         }
                       },
                       "additionalProperties": false
@@ -35275,6 +35555,296 @@
         "responses": {
           "201": {
             "description": "초기 WBS 초안 등록(승인 전 WBS 미반영). 현재 실행 job만 받는다",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "revision"
+                  ],
+                  "properties": {
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "IDEMPOTENCY_KEY_REQUIRED, VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "RUNNER_UNAUTHORIZED"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "NOT_FOUND"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "EPOCH_MISMATCH, EXTERNAL_WRITE_BLOCKED, IDEMPOTENCY_CONFLICT, INVALID_TRANSITION, LEASE_LOST, VERSION_CONFLICT"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "RATE_LIMITED"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "IDEMPOTENCY_KEY_REQUIRED",
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "RUNNER_UNAUTHORIZED"
+          ],
+          "404": [
+            "NOT_FOUND"
+          ],
+          "409": [
+            "EPOCH_MISMATCH",
+            "EXTERNAL_WRITE_BLOCKED",
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_TRANSITION",
+            "LEASE_LOST",
+            "VERSION_CONFLICT"
+          ],
+          "429": [
+            "RATE_LIMITED"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
+    "/api/planning/bootstrap/{jobId}/rejudge": {
+      "post": {
+        "operationId": "submitRejudge",
+        "summary": "「의견 다른 항목만 다시 판단」 결과. 합의한 판단은 judgements, 다시 갈린 항목은 disagreements. 서버가 같은 초안 내용의 새 revision으로 저장",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "runnerToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectEpoch"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "fence",
+                  "revision",
+                  "judgements",
+                  "disagreements"
+                ],
+                "properties": {
+                  "fence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "judgements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "target",
+                        "judgedRules"
+                      ],
+                      "properties": {
+                        "target": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "judgedRules": {
+                          "type": "object",
+                          "required": [
+                            "schemaVersion",
+                            "items"
+                          ],
+                          "properties": {
+                            "schemaVersion": {
+                              "type": "number",
+                              "const": 1
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "rule",
+                                  "result",
+                                  "agreedBy",
+                                  "basis",
+                                  "judgedAt",
+                                  "sourceRef"
+                                ],
+                                "properties": {
+                                  "rule": {
+                                    "enum": [
+                                      "revert",
+                                      "contract",
+                                      "refactor"
+                                    ]
+                                  },
+                                  "result": {
+                                    "enum": [
+                                      "met",
+                                      "not_met"
+                                    ]
+                                  },
+                                  "agreedBy": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/Agent"
+                                    },
+                                    "minItems": 2,
+                                    "uniqueItems": true
+                                  },
+                                  "basis": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "\\S"
+                                  },
+                                  "judgedAt": {
+                                    "$ref": "#/components/schemas/Timestamp"
+                                  },
+                                  "sourceRef": {
+                                    "type": "string",
+                                    "pattern": "^sha256:[0-9a-f]{64}$",
+                                    "description": "판단 입력 지문: sha256:<64 lowercase hex>. 일반 규칙은 JudgedContent를 RFC 8785 JCS로 직렬화한 UTF-8의 SHA-256이다. 분할 전체 판단은 기존 splitSubjectHash(판단을 뺀 ops + splitTasks의 JCS SHA-256)다. 서버 계산과 다르면 VERSION_CONFLICT이며 판단을 저장하지 않는다."
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "maxItems": 3
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "disagreements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "target",
+                        "rule",
+                        "results"
+                      ],
+                      "properties": {
+                        "target": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "rule": {
+                          "enum": [
+                            "revert",
+                            "contract",
+                            "refactor"
+                          ]
+                        },
+                        "results": {
+                          "type": "object",
+                          "required": [
+                            "Claude",
+                            "Codex"
+                          ],
+                          "properties": {
+                            "Claude": {
+                              "enum": [
+                                "met",
+                                "not_met"
+                              ]
+                            },
+                            "Codex": {
+                              "enum": [
+                                "met",
+                                "not_met"
+                              ]
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "bases": {
+                          "type": "object",
+                          "properties": {
+                            "Claude": {
+                              "type": "string"
+                            },
+                            "Codex": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "rejudgedAt": {
+                          "$ref": "#/components/schemas/Timestamp"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "「의견 다른 항목만 다시 판단」 결과. 합의한 판단은 judgements, 다시 갈린 항목은 disagreements. 서버가 같은 초안 내용의 새 revision으로 저장",
             "headers": {
               "Idempotency-Replayed": {
                 "schema": {
@@ -38465,6 +39035,783 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "\\S"
+                        }
+                      }
+                    }
+                  },
+                  "rejudge": {
+                    "type": "object",
+                    "required": [
+                      "revision",
+                      "items",
+                      "draft"
+                    ],
+                    "properties": {
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "target",
+                            "rule",
+                            "results"
+                          ],
+                          "properties": {
+                            "target": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "\\S"
+                            },
+                            "rule": {
+                              "enum": [
+                                "revert",
+                                "contract",
+                                "refactor"
+                              ]
+                            },
+                            "results": {
+                              "type": "object",
+                              "required": [
+                                "Claude",
+                                "Codex"
+                              ],
+                              "properties": {
+                                "Claude": {
+                                  "enum": [
+                                    "met",
+                                    "not_met"
+                                  ]
+                                },
+                                "Codex": {
+                                  "enum": [
+                                    "met",
+                                    "not_met"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "bases": {
+                              "type": "object",
+                              "properties": {
+                                "Claude": {
+                                  "type": "string"
+                                },
+                                "Codex": {
+                                  "type": "string"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "rejudgedAt": {
+                              "$ref": "#/components/schemas/Timestamp"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "minItems": 1
+                      },
+                      "draft": {
+                        "type": "object",
+                        "required": [
+                          "phases",
+                          "wps",
+                          "tasks",
+                          "deps"
+                        ],
+                        "properties": {
+                          "phases": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "title"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "wps": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "phaseRef",
+                                "title"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "phaseRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "tasks": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "wpRef",
+                                "title",
+                                "workType",
+                                "primaryDomain",
+                                "relatedDomains",
+                                "priority",
+                                "assigneeAgent",
+                                "verifierAgent",
+                                "estimate",
+                                "outputs",
+                                "checklist",
+                                "grades",
+                                "subagents",
+                                "splitBasis",
+                                "conflictGroup",
+                                "designItems"
+                              ],
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "wpRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "workType": {
+                                  "$ref": "#/components/schemas/WorkType"
+                                },
+                                "primaryDomain": {
+                                  "$ref": "#/components/schemas/Domain"
+                                },
+                                "relatedDomains": {
+                                  "type": "array",
+                                  "items": {
+                                    "$ref": "#/components/schemas/Domain"
+                                  }
+                                },
+                                "priority": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 3
+                                },
+                                "assigneeAgent": {
+                                  "$ref": "#/components/schemas/Agent"
+                                },
+                                "verifierAgent": {
+                                  "$ref": "#/components/schemas/Agent"
+                                },
+                                "estimate": {
+                                  "type": "object",
+                                  "required": [
+                                    "estHours",
+                                    "loHours",
+                                    "hiHours",
+                                    "confidence",
+                                    "basis",
+                                    "agreedBy"
+                                  ],
+                                  "properties": {
+                                    "independentEstimates": {
+                                      "type": "object",
+                                      "required": [
+                                        "Claude",
+                                        "Codex"
+                                      ],
+                                      "properties": {
+                                        "Claude": {
+                                          "type": "object",
+                                          "required": [
+                                            "estHours",
+                                            "loHours",
+                                            "hiHours",
+                                            "confidence",
+                                            "basis"
+                                          ],
+                                          "properties": {
+                                            "estHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "loHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "hiHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "tokensK": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "confidence": {
+                                              "$ref": "#/components/schemas/Confidence"
+                                            },
+                                            "basis": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "pattern": "\\S"
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "Codex": {
+                                          "type": "object",
+                                          "required": [
+                                            "estHours",
+                                            "loHours",
+                                            "hiHours",
+                                            "confidence",
+                                            "basis"
+                                          ],
+                                          "properties": {
+                                            "estHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "loHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "hiHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "tokensK": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "confidence": {
+                                              "$ref": "#/components/schemas/Confidence"
+                                            },
+                                            "basis": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "pattern": "\\S"
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "estHours": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "loHours": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "hiHours": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "tokensK": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "confidence": {
+                                      "$ref": "#/components/schemas/Confidence"
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    },
+                                    "agreedBy": {
+                                      "type": "array",
+                                      "items": {
+                                        "$ref": "#/components/schemas/Agent"
+                                      },
+                                      "minItems": 1,
+                                      "uniqueItems": true
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "overview": {
+                                  "type": "object",
+                                  "required": [
+                                    "purpose",
+                                    "background",
+                                    "scope",
+                                    "out",
+                                    "precond",
+                                    "doneCond"
+                                  ],
+                                  "properties": {
+                                    "purpose": {
+                                      "type": "string"
+                                    },
+                                    "background": {
+                                      "type": "string"
+                                    },
+                                    "scope": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "out": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "precond": {
+                                      "type": "string"
+                                    },
+                                    "doneCond": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "spec": {
+                                  "type": "object",
+                                  "required": [
+                                    "req",
+                                    "work",
+                                    "steps",
+                                    "inputs",
+                                    "outputs",
+                                    "files",
+                                    "constraints",
+                                    "errors",
+                                    "docs",
+                                    "verify"
+                                  ],
+                                  "properties": {
+                                    "req": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "work": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "steps": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "inputs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "outputs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "files": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "constraints": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "errors": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "docs": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "verify": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "ac": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "given",
+                                      "when",
+                                      "then",
+                                      "method"
+                                    ],
+                                    "properties": {
+                                      "given": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "when": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "then": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "method": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "outputs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "name",
+                                      "kind",
+                                      "required",
+                                      "verify",
+                                      "delivered"
+                                    ],
+                                    "properties": {
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "kind": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "verify": {
+                                        "type": "string"
+                                      },
+                                      "delivered": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "checklist": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "content",
+                                      "required"
+                                    ],
+                                    "properties": {
+                                      "content": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "verifyMethod": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "grades": {
+                                  "type": "object",
+                                  "required": [
+                                    "dev",
+                                    "qa"
+                                  ],
+                                  "properties": {
+                                    "dev": {
+                                      "type": "object",
+                                      "required": [
+                                        "modelId",
+                                        "effort",
+                                        "reason"
+                                      ],
+                                      "properties": {
+                                        "modelId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "effort": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "reason": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "qa": {
+                                      "type": "object",
+                                      "required": [
+                                        "modelId",
+                                        "effort",
+                                        "reason"
+                                      ],
+                                      "properties": {
+                                        "modelId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "effort": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        },
+                                        "reason": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "pattern": "\\S"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "subagents": {
+                                  "type": "object",
+                                  "required": [
+                                    "dev",
+                                    "qa",
+                                    "basis"
+                                  ],
+                                  "properties": {
+                                    "dev": {
+                                      "type": "array",
+                                      "items": {
+                                        "$ref": "#/components/schemas/Id"
+                                      }
+                                    },
+                                    "qa": {
+                                      "type": "array",
+                                      "items": {
+                                        "$ref": "#/components/schemas/Id"
+                                      }
+                                    },
+                                    "basis": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "splitBasis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "judgedRules": {
+                                  "type": "object",
+                                  "required": [
+                                    "schemaVersion",
+                                    "items"
+                                  ],
+                                  "properties": {
+                                    "schemaVersion": {
+                                      "type": "number",
+                                      "const": 1
+                                    },
+                                    "items": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": [
+                                          "rule",
+                                          "result",
+                                          "agreedBy",
+                                          "basis",
+                                          "judgedAt",
+                                          "sourceRef"
+                                        ],
+                                        "properties": {
+                                          "rule": {
+                                            "enum": [
+                                              "revert",
+                                              "contract",
+                                              "refactor"
+                                            ]
+                                          },
+                                          "result": {
+                                            "enum": [
+                                              "met",
+                                              "not_met"
+                                            ]
+                                          },
+                                          "agreedBy": {
+                                            "type": "array",
+                                            "items": {
+                                              "$ref": "#/components/schemas/Agent"
+                                            },
+                                            "minItems": 2,
+                                            "uniqueItems": true
+                                          },
+                                          "basis": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "pattern": "\\S"
+                                          },
+                                          "judgedAt": {
+                                            "$ref": "#/components/schemas/Timestamp"
+                                          },
+                                          "sourceRef": {
+                                            "type": "string",
+                                            "pattern": "^sha256:[0-9a-f]{64}$",
+                                            "description": "판단 입력 지문: sha256:<64 lowercase hex>. 일반 규칙은 JudgedContent를 RFC 8785 JCS로 직렬화한 UTF-8의 SHA-256이다. 분할 전체 판단은 기존 splitSubjectHash(판단을 뺀 ops + splitTasks의 JCS SHA-256)다. 서버 계산과 다르면 VERSION_CONFLICT이며 판단을 저장하지 않는다."
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 3
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "conflictGroup": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "designItems": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "itemKey",
+                                      "change"
+                                    ],
+                                    "properties": {
+                                      "itemKey": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      },
+                                      "change": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "pattern": "\\S"
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "deps": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "predRef",
+                                "succRef",
+                                "depType"
+                              ],
+                              "properties": {
+                                "predRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "succRef": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                },
+                                "depType": {
+                                  "$ref": "#/components/schemas/DepType"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          }
                         }
                       }
                     }
@@ -46414,6 +47761,7 @@
                             "cross",
                             "tech",
                             "draft",
+                            "rejudge",
                             "approve"
                           ]
                         },
@@ -47126,6 +48474,100 @@
                                         "additionalProperties": false
                                       },
                                       "maxItems": 3
+                                    },
+                                    "leadDecisions": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "required": [
+                                          "rule",
+                                          "result",
+                                          "decidedBy",
+                                          "reason",
+                                          "decidedAt",
+                                          "subjectHash",
+                                          "agents"
+                                        ],
+                                        "properties": {
+                                          "rule": {
+                                            "enum": [
+                                              "revert",
+                                              "contract",
+                                              "refactor"
+                                            ]
+                                          },
+                                          "result": {
+                                            "enum": [
+                                              "met",
+                                              "not_met"
+                                            ]
+                                          },
+                                          "decidedBy": {
+                                            "type": "string",
+                                            "const": "팀장"
+                                          },
+                                          "reason": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 300,
+                                            "pattern": "\\S"
+                                          },
+                                          "decidedAt": {
+                                            "$ref": "#/components/schemas/Timestamp"
+                                          },
+                                          "subjectHash": {
+                                            "$ref": "#/components/schemas/Sha256"
+                                          },
+                                          "agents": {
+                                            "type": "object",
+                                            "required": [
+                                              "Claude",
+                                              "Codex"
+                                            ],
+                                            "properties": {
+                                              "Claude": {
+                                                "type": "object",
+                                                "required": [
+                                                  "result"
+                                                ],
+                                                "properties": {
+                                                  "result": {
+                                                    "enum": [
+                                                      "met",
+                                                      "not_met"
+                                                    ]
+                                                  },
+                                                  "basis": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "additionalProperties": false
+                                              },
+                                              "Codex": {
+                                                "type": "object",
+                                                "required": [
+                                                  "result"
+                                                ],
+                                                "properties": {
+                                                  "result": {
+                                                    "enum": [
+                                                      "met",
+                                                      "not_met"
+                                                    ]
+                                                  },
+                                                  "basis": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 3
                                     }
                                   },
                                   "additionalProperties": false
@@ -47240,6 +48682,21 @@
                                     }
                                   },
                                   "additionalProperties": false
+                                },
+                                "bases": {
+                                  "type": "object",
+                                  "properties": {
+                                    "Claude": {
+                                      "type": "string"
+                                    },
+                                    "Codex": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "rejudgedAt": {
+                                  "$ref": "#/components/schemas/Timestamp"
                                 }
                               },
                               "additionalProperties": false
@@ -47351,6 +48808,7 @@
                                   "cross",
                                   "tech",
                                   "draft",
+                                  "rejudge",
                                   "approve"
                                 ]
                               },
@@ -53202,6 +54660,100 @@
                                 },
                                 "subjectHash": {
                                   "$ref": "#/components/schemas/Sha256"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "maxItems": 3
+                          },
+                          "leadDecisions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "rule",
+                                "result",
+                                "decidedBy",
+                                "reason",
+                                "decidedAt",
+                                "subjectHash",
+                                "agents"
+                              ],
+                              "properties": {
+                                "rule": {
+                                  "enum": [
+                                    "revert",
+                                    "contract",
+                                    "refactor"
+                                  ]
+                                },
+                                "result": {
+                                  "enum": [
+                                    "met",
+                                    "not_met"
+                                  ]
+                                },
+                                "decidedBy": {
+                                  "type": "string",
+                                  "const": "팀장"
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 300,
+                                  "pattern": "\\S"
+                                },
+                                "decidedAt": {
+                                  "$ref": "#/components/schemas/Timestamp"
+                                },
+                                "subjectHash": {
+                                  "$ref": "#/components/schemas/Sha256"
+                                },
+                                "agents": {
+                                  "type": "object",
+                                  "required": [
+                                    "Claude",
+                                    "Codex"
+                                  ],
+                                  "properties": {
+                                    "Claude": {
+                                      "type": "object",
+                                      "required": [
+                                        "result"
+                                      ],
+                                      "properties": {
+                                        "result": {
+                                          "enum": [
+                                            "met",
+                                            "not_met"
+                                          ]
+                                        },
+                                        "basis": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    "Codex": {
+                                      "type": "object",
+                                      "required": [
+                                        "result"
+                                      ],
+                                      "properties": {
+                                        "result": {
+                                          "enum": [
+                                            "met",
+                                            "not_met"
+                                          ]
+                                        },
+                                        "basis": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
                                 }
                               },
                               "additionalProperties": false

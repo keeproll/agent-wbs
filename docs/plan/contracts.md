@@ -366,6 +366,18 @@
   - approve·rerun은 초안 revision, retry는 §1.3의 `{revision}` 또는 `{revision:null,runNo}`.
   - approve → WBS+기준 v1을 한 트랜잭션.
   - 켜진 규칙 5·7·9 판단이 유효한 충족이 아닌 Task가 있으면 409 SPLIT_JUDGEMENT_REQUIRED(D-33)
+- POST `/api/project/bootstrap/rejudge` `{revision}`★ — 「의견 다른 항목만 다시 판단」(가이드 밖 owner 결정 2026-12-02) → 202 `{jobId}`
+  - 승인 대기 초안에서, 아직 판단 기록이 없는 의견 다름(`disagreements`) 전부를 두 Agent에게 다시 묻는다. 초안 Task 내용은 바꾸지 않는다.
+  - 같은 bootstrap 작업의 `rejudge` 단계로 돈다. 진행 화면(PR #45)에 「의견 다른 항목 다시 판단」으로 보인다. 유료 호출은 Agent마다 1번(모두 2번)이다.
+  - 다시 물을 항목이 없으면 409 `INVALID_TRANSITION`, revision이 다르면 409 `VERSION_CONFLICT`.
+  - 실패·사용량 소진이면 단계만 「실패」로 두고 초안은 그대로 승인 대기다. 자동으로 다시 하지 않는다. 팀장이 다시 누르면 같은 요청이라 이미 받은 답은 다시 사지 않는다(PR #50 저장 키 규칙).
+  - 왜: 재분석은 WBS 전체를 새로 만들어 매번 다른 곳에서 의견 다름이 생겼다(운영 r2 1건 → r3 3건). 갈린 항목만 다시 물으면 합의된 판단은 그대로 둘 수 있다.
+- POST `/api/project/bootstrap/lead-decision` `{revision,target,rule,result,reason}`★ — 「팀장 결정」(가이드 밖 owner 결정 2026-12-02) → 200 `{revision}`
+  - 「다시 판단」 뒤에도 두 Agent의 결론이 갈린 항목에만 받는다. 한 번도 다시 판단하지 않은 항목은 409 `INVALID_TRANSITION`.
+  - `result`는 `met`(충족)·`not_met`(불충족), `reason`(사유)은 필수, 300자 이하. 비면 400 `VALIDATION_FAILED`(`path: reason`).
+  - 초안의 새 revision을 만든다. 같은 항목을 다시 정하면 바꾼다. 결정은 승인 때 Task 이력(`task_history`)에도 남는다.
+  - 결정은 그때 Task 내용의 지문(`subjectHash`)에 묶인다. 내용이 바뀌면 무효가 되어 다시 승인 보류다.
+  - 왜: 가이드는 규칙 5·7·9를 두 Agent가 합의해야 한다고 정한다. 그러나 다시 물어도 갈리면 초안을 승인할 길이 없다. 그래서 owner가 「팀장이 사유를 적고 정한다」는 예외를 정했다. 누가·왜 정했는지 남기려고 사유와 두 Agent의 결론을 함께 기록한다.
 - POST `/api/projects/:projectId/boot/tech/confirm` `{decisions[{id,choice,alternative?}]}`
   - 미결정이 있으면 409 DECISIONS_PENDING
   - `alternative`(팀장 대안, 선택, 300자 이하)는 반려(`reject`)에만 붙는다. 승인에 붙이면 400 `VALIDATION_FAILED`(`rule: rejectOnly`). 2026-12-02 실사용 r1, 조사 7-5.
@@ -899,6 +911,12 @@ Planning Agent(계획을 세우는 Agent)가 결과를 보고하는 API다.
   - 선택 `disagreements[{target,rule,results{Claude,Codex}}]`(2026-12-02 실사용 r1, 조사 7-1): 두 Agent의 결론이 달라 `judgedRules`에 넣지 않은 분할 판단이다.
     - 판단 기록이 아니다. 승인 보류(D-33)는 그대로이고, 보류 항목에 `opinions{Claude,Codex}`로 붙어 「서로 의견 다름」으로 보인다.
     - 두 결론이 같으면 400 `VALIDATION_FAILED`(`rule: disagree`). 초안에 없는 대상·판단 기록이 이미 있는 규칙은 버린다.
+    - 선택 `bases{Claude?,Codex?}`(2026-12-02): 두 Agent의 근거다. 「다시 판단」 때 상대 Agent에게 보여 준다. 그 전 초안에는 없다.
+- POST `/planning/bootstrap/:jobId/rejudge`★ `{fence,revision,judgements[{target,judgedRules}],disagreements[]}` → 201 `{revision}` (2026-12-02 owner 결정)
+  - 「다시 판단」 Runner 작업의 결과다. 작업 내용(`payload.rejudge`)은 `{revision, items: disagreements[], draft}`이고 `resumeStep`은 `rejudge`다.
+  - `judgements`: 다시 합의한 판단. 요청한 (Task, 규칙)만 받는다. 밖이면 400 `VALIDATION_FAILED`(`rule: asked`). 내용 지문이 초안과 다르면 409 `VERSION_CONFLICT`.
+  - `disagreements`: 다시 갈린 항목. 서버가 `rejudgedAt`(다시 판단한 시각)을 붙인다. 이 표시가 있어야 팀장 결정을 받는다.
+  - 서버는 합의된 기존 판단에 새 판단을 합쳐 초안의 새 revision을 만든다. 초안 내용은 같으므로 `subjectHash`도 그대로다. 그 사이 초안 revision이 바뀌었으면 409 `VERSION_CONFLICT`.
 - POST `/planning/bootstrap/:jobId/tech`★
   - 기술 결정 제안(근거·대안)
 - POST `/planning/sessions`★ · `/:id/analyses` · `/:id/reviews`

@@ -10,6 +10,7 @@ import { decisionGuide, pipelineGuide } from './instructions.ts';
 import { agreeEstimates, agreeJudgements, type Disagreement } from './consensus.ts';
 import { draftProblem } from './output-contract.ts';
 import { runSteps, type Step } from './steps.ts';
+import { runRejudge } from './rejudge.ts';
 import { JobRun, PlanningAgentFailed, type PlanningOutcome } from './run.ts';
 
 /*
@@ -40,6 +41,8 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
   const ws = ctx.workspace;
   // 기술 결정이 이미 확정됐는가: 초안 단계부터(confirmTech가 만든 job)·재분석(runNo ≥ 2)·확정 결정 목록이 있고 대기 결정이 없음.
   // 확정 뒤에는 기술 결정을 다시 제안하지 않는다(서버도 tech 단계가 wait일 때만 받는다).
+  // 「의견 다른 항목만 다시 판단」(2026-12-02 owner 결정): 초안 내용은 그대로 두고 갈린 (Task, 규칙)만 두 Agent에게 다시 묻는다.
+  if (resumeStep === 'rejudge') return runRejudge(run, payload, decisionGuide(decisionSnapshot));
   const techDone = runNo > 1 || resumeStep === 'draft' || (techDecisions.length > 0 && !techDecisions.some((d) => d.status === 'pending'));
   let inputPath = '';
   // 확정된 기술 결정을 따르라는 지시문. 확정 뒤(재분석·초안)에만 분석·교차 검토·초안에 함께 넘긴다(M5-04 fix4 남은 항목).
@@ -127,11 +130,11 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
 }
 
 /** 서버에 보낼 의견 불일치: 두 Agent가 모두 답했고 결론만 다른 것(reason disagree). 답 없음·형식 오류는 「의견 다름」이 아니다. */
-function splitOpinions(disagreements: readonly Disagreement[]) {
+export function splitOpinions(disagreements: readonly Disagreement[]) {
   return disagreements.flatMap((d) => {
     const { Claude, Codex } = d.results ?? {};
     if (d.reason !== 'disagree' || !Claude || !Codex || !(SPLIT_RULES as readonly string[]).includes(d.rule)) return [];
-    return [{ target: d.target, rule: d.rule as (typeof SPLIT_RULES)[number], results: { Claude, Codex } }];
+    return [{ target: d.target, rule: d.rule as (typeof SPLIT_RULES)[number], results: { Claude, Codex }, ...(d.bases && { bases: d.bases }) }];
   });
 }
 

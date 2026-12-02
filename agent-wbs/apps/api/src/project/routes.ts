@@ -7,6 +7,7 @@ import { decisions, projectState } from './read.ts';
 import { checkInputs, updateProject, type ProjectEdit } from './edit.ts';
 import { githubSettings } from './github.ts';
 import { dashboard } from './dashboard.ts';
+import { decideBootstrapJudgement, rejudgeBootstrap } from './rejudge.ts';
 import {
   analyzeInputs, approveBootstrap, confirmTech, setTechAlternative, createProject, createRepoCheck, getRepoCheck, rerunBootstrap, retryBootstrap, retryInputs, recheckInputs, skipInputs,
   type Registration,
@@ -16,10 +17,10 @@ import {
 export const ACTIONS: Record<string, string> = {
   createRepoCheck: '저장소 접근 확인', getRepoCheck: '저장소 확인 결과 조회', createProject: '프로젝트 등록', getProject: '프로젝트 조회',
   updateProject: '프로젝트 정보 편집', checkInputs: '지금 입력 확인',
-  approveBootstrap: '초기 WBS 승인', rerunBootstrap: '재분석 요청', retryBootstrap: '초기 분석 다시 시도', confirmTech: '기술 결정 확정', setTechAlternative: '팀장 대안 저장',
+  approveBootstrap: '초기 WBS 승인', rerunBootstrap: '재분석 요청', rejudgeBootstrap: '의견 다른 항목 다시 판단', decideBootstrapJudgement: '팀장 결정', retryBootstrap: '초기 분석 다시 시도', confirmTech: '기술 결정 확정', setTechAlternative: '팀장 대안 저장',
   analyzeInputs: '이 버전으로 분석', skipInputs: '분석 안 함', retryInputs: '차이 분석 다시 시도', recheckInputs: '입력 이력 복구 확인',
   reportRepoCheck: '저장소 확인 결과 보고', reportInputChanges: '입력 변경 보고', reportBootstrapProgress: '분석 진행 보고',
-  submitDraft: '초기 WBS 초안 등록', submitTechProposals: '기술 결정 제안',
+  submitDraft: '초기 WBS 초안 등록', submitRejudge: '다시 판단 결과 등록', submitTechProposals: '기술 결정 제안',
 };
 export const actionOf = (method: string, url: string) =>
   ACTIONS[OPERATIONS.find((op) => op.method === method && op.path === url)?.id ?? ''] ?? '프로젝트 처리';
@@ -73,6 +74,8 @@ export function registerProjectRoutes(app: FastifyInstance, pool: Pool): void {
     routeOf(scope, pool, 'checkInputs', (ctx) => checkInputs(ctx.client, body<{ updatedAt: string }>(ctx)), 202);
     routeOf(scope, pool, 'approveBootstrap', (ctx) => approveBootstrap(ctx.client, body<{ revision: number }>(ctx).revision));
     routeOf(scope, pool, 'rerunBootstrap', (ctx) => rerunBootstrap(ctx.client, body<{ revision: number; instruction: string }>(ctx), ctx.epoch), 202);
+    routeOf(scope, pool, 'rejudgeBootstrap', (ctx) => rejudgeBootstrap(ctx.client, body<{ revision: number }>(ctx), ctx.epoch), 202);
+    routeOf(scope, pool, 'decideBootstrapJudgement', (ctx) => decideBootstrapJudgement(ctx.client, body(ctx)));
     routeOf(scope, pool, 'retryBootstrap', (ctx) => retryBootstrap(ctx.client, body<{ revision: number } | { revision: null; runNo: number }>(ctx), ctx.epoch), 202);
     routeOf(scope, pool, 'confirmTech', async (ctx) => {
       await confirmTech(ctx.client, param(ctx, 'projectId'), body<{ decisions: { id: string; choice: 'approve' | 'reject'; updatedAt: string; alternative?: string }[] }>(ctx), ctx.epoch);

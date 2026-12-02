@@ -29,6 +29,8 @@ export const BOOT_STEPS: Record<string, readonly [string, string]> = {
   cross: ['교차 검토 · 이견 조정', '두 분석의 일치 · 이견 정리, 합의안 작성'],
   tech: ['기술 결정 확정', '팀장 지정 제약 + Agent 제안(저장소 · 통신 방식 · 메시지 형식)을 팀장이 별도로 승인 — 확정된 결정 위에서 WBS 초안 작성'],
   draft: ['WBS 초안 작성', 'Phase · Work Package · Task 명세 · 체크리스트 · 실행 등급 · 충돌 묶음'],
+  // 2026-12-02 owner 결정. 팀장이 「다시 판단」을 처음 누를 때 생기는 단계다(원본 화면에는 없음).
+  rejudge: ['의견 다른 항목 다시 판단', '초안 내용은 그대로 두고, 두 Agent의 의견이 갈린 분할 판단만 다시 물음 — 결과는 새 초안 revision'],
   approve: ['팀장 승인', '초기 WBS는 팀장이 한 번 승인 — 승인하면 기준 일정 v1 생성'],
 };
 
