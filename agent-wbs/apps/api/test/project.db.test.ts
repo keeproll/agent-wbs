@@ -1391,6 +1391,200 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
     expect((await lead('POST', '/api/project/bootstrap/rerun', { revision, instruction: '다시' })).statusCode).toBe(202);
     expect((await state()).bootstrap.steps.find((x) => x.key === 'rejudge')?.status).toBe('wait');
   });
+
+  /*
+   * 「부분 수정」(가이드 밖 owner 결정 2026-12-02). 운영 r6 모양: 「Fastify 서버 골격 · health 구현」(s1)이 GET /health 응답을
+   * 계약 없이 구현해 규칙 7(계약 먼저)을 두 Agent가 불충족으로 합의 → 승인 보류. 고치는 법은 /health 계약을 계약 Task(c1)에 넣고 s1의 선행으로 두는 것.
+   * x1은 앞서 팀장 결정으로 승인 보류를 푼 무관한 Task다(바뀌지 않으면 결정 유지). c1에도 팀장 결정이 있다(내용이 바뀌면 무효).
+   */
+  const overview = (scope: string[]) => ({ purpose: '목적', background: '', scope, out: [], precond: '', doneCond: '완료 조건' });
+  const R6_DEPS = [{ predRef: 'b1', succRef: 'c1', depType: 'FS' as const }, { predRef: 'b1', succRef: 's1', depType: 'FS' as const },
+    { predRef: 's1', succRef: 'u1', depType: 'FS' as const }, { predRef: 'b1', succRef: 'x1', depType: 'FS' as const }];
+  const allMet = { schemaVersion: 1 as const, items: [met('revert'), met('contract'), met('refactor')] };
+  const R6_TASKS = () => ({
+    b1: task('b1', { title: '빌드·검사 정의' }),
+    c1: task('c1', { title: 'OpenAPI 공통 골격', overview: overview(['공통 오류 응답']), judgedRules: { schemaVersion: 1, items: [met('revert'), met('contract')] } }),
+    s1: task('s1', { title: 'Fastify 서버 골격 · health 구현', overview: overview(['GET /health 응답 구현']),
+      judgedRules: { schemaVersion: 1, items: [met('revert'), { ...met('contract'), result: 'not_met', basis: 'GET /health 응답을 계약 없이 구현함' }, met('refactor')] } }),
+    u1: task('u1', { title: '사용자 API' }),
+    x1: task('x1', { title: '화면 목록', judgedRules: { schemaVersion: 1, items: [met('contract'), met('refactor')] } }),
+  });
+  const leadDecision = (rule: 'revert' | 'refactor', t: ReturnType<typeof task>) => ({ rule, result: 'met', decidedBy: '팀장', reason: '앞서 팀장이 정함',
+    decidedAt: '2026-12-02T01:00:00.000Z', subjectHash: subjectHash(draftSource(t)), agents: { Claude: { result: 'met' }, Codex: { result: 'not_met' } } });
+  /** r6 초안 등록 + 앞서 받은 팀장 결정(x1 규칙 5, c1 규칙 9)을 저장된 초안에 넣는다. */
+  async function r6() {
+    const { job } = await confirmed();
+    const t = R6_TASKS();
+    const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft(Object.values(t), R6_DEPS) });
+    expect(submitted.statusCode, submitted.body).toBe(201);
+    await finishClaim(job);
+    const row = (await ownerPool.query<{ id: string; content: { tasks: { ref: string; judgedRules: Record<string, unknown> }[] } }>("select id,content from wbs_drafts where status='pending'")).rows[0];
+    for (const [ref, rule] of [['x1', 'revert'], ['c1', 'refactor']] as const) {
+      const stored = row?.content.tasks.find((x) => x.ref === ref);
+      if (stored) stored.judgedRules.leadDecisions = [leadDecision(rule, t[ref])];
+    }
+    await ownerPool.query('update wbs_drafts set content=$2::jsonb where id=$1', [row?.id, JSON.stringify(row?.content)]);
+    return submitted.json<{ revision: number }>().revision;
+  }
+  const r6Holds = async (revision: number) => {
+    const response = await lead('POST', '/api/project/bootstrap/approve', { revision });
+    return response.statusCode === 200 ? [] : (errorOf(response).details.items as { ref: string; rule: string; code: string }[]).map((i) => `${i.ref}:${i.rule}:${i.code}`);
+  };
+  const judged = (t: ReturnType<typeof task>) => ({ schemaVersion: 1 as const, items: allMet.items.map((item) => ({ ...item, sourceRef: `sha256:${subjectHash(draftSource(t))}` })) });
+  /** 정석 수정: c1 범위에 /health 계약 추가(새 추정·판단), c1 → s1 선행 추가, s1은 내용 그대로라 관계만 바뀐 Task로 판단만 새로 */
+  const fixC1 = () => task('c1', { title: 'OpenAPI 공통 골격', overview: overview(['공통 오류 응답', 'GET /health 응답 계약']),
+    estimate: { estHours: 3, loHours: 2, hiHours: 4, confidence: '중', basis: '계약 한 개 추가', agreedBy: ['Claude', 'Codex'] } });
+  async function revising(revision: number, targets = ['s1', 'c1']) {
+    const response = await lead('POST', '/api/project/bootstrap/revise', { revision, targets, instruction: '/health 계약을 계약 Task에 넣고 서버 골격의 선행으로 두세요' });
+    expect(response.statusCode, response.body).toBe(202);
+    expectShape('reviseBootstrap', 202, response.json());
+    const job = await claim('bootstrap');
+    await progress(job.id, job.fence, 'revise', 'run');
+    return job;
+  }
+
+  test('운영 r6 재현: 합의된 불충족 하나로 승인 보류이고, 화면 초안에 막는 항목이 보인다', async () => {
+    const revision = await r6();
+    const s = await state();
+    expect(s.bootstrap.steps.map((x) => x.key)).not.toContain('revise');
+    expect((s.bootstrap.draft as unknown as { holds: unknown[] }).holds).toEqual([{ ref: 's1', rule: 'contract', code: 'JUDGEMENT_NOT_MET' }]);
+    expect(await r6Holds(revision)).toEqual(['s1:contract:JUDGEMENT_NOT_MET']);
+  });
+
+  test('부분 수정: 고른 Task·막는 이유만 Runner에 주고, 범위 밖 결과는 거부하며, 지정 Task만 바뀐 새 revision으로 승인할 수 있다', async () => {
+    const revision = await r6();
+    const before = (await state()).bootstrap.draft;
+    // 요청 검사: 초안에 없는 Task·빈 지시는 받지 않는다.
+    const unknown = await lead('POST', '/api/project/bootstrap/revise', { revision, targets: ['s9'], instruction: '고쳐' });
+    expect(errorOf(unknown)).toMatchObject({ code: 'VALIDATION_FAILED', errors: [expect.objectContaining({ path: 'targets.0', rule: 'reference' })] });
+    expect((await lead('POST', '/api/project/bootstrap/revise', { revision, targets: ['s1'], instruction: '   ' })).statusCode).toBe(400);
+
+    const job = await revising(revision);
+    expect(job.payload).toMatchObject({ resumeStep: 'revise', runNo: 1, revise: { revision, targets: ['s1', 'c1'], instruction: expect.stringContaining('/health'),
+      holds: [{ ref: 's1', rule: 'contract', reason: expect.stringContaining('GET /health 응답을 계약 없이 구현함') }] } });
+    const sent = (job.payload.revise as { draft: { tasks: Record<string, unknown>[]; deps: unknown[] } }).draft;
+    expect(sent.tasks.map((t) => t.ref)).toEqual(['b1', 'c1', 's1', 'u1', 'x1']);
+    expect(sent.tasks.some((t) => 'judgedRules' in t || 'subjectHash' in t)).toBe(false);
+    let s = await state();
+    // 진행 표시: 「부분 수정」 단계가 초안 작성과 승인 사이에 보이고, 그동안 초안은 그대로이며 승인·다시 요청은 막힌다.
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-3)).toEqual(['draft:done', 'revise:run', 'approve:wait']);
+    expect(s.bootstrap.revision).toBe(revision);
+    expect(errorOf(await lead('POST', '/api/project/bootstrap/approve', { revision })).code).toBe('INVALID_TRANSITION');
+    expect(errorOf(await lead('POST', '/api/project/bootstrap/revise', { revision, targets: ['s1'], instruction: '또' })).code).toBe('INVALID_TRANSITION');
+    // Runner 진행 보고로 부분 수정을 끝낼 수 없다(결과 등록만 끝낸다).
+    expect((await runner(`/api/runner/bootstrap/${job.id}/progress`, { fence: job.fence, stepKey: 'revise', status: 'done', at: AT_NOW() })).statusCode).toBe(400);
+
+    const t = R6_TASKS();
+    const s1Judged = { target: 's1', judgedRules: judged(t.s1) };
+    const submit = (body: Record<string, unknown>) => runner(`/api/planning/bootstrap/${job.id}/revise`, { fence: job.fence, revision, tasks: [fixC1()],
+      deps: [...R6_DEPS, { predRef: 'c1', succRef: 's1', depType: 'FS' }], judgements: [s1Judged], disagreements: [], ...body });
+    const scope = async (body: Record<string, unknown>, rule = 'scope') => {
+      const response = await submit(body);
+      expect(response.statusCode, JSON.stringify(body)).toBe(400);
+      expect(errorOf(response).errors.map((e) => e.rule), JSON.stringify(body)).toContain(rule);
+    };
+    // 범위 밖: 무관한 Task, 직접 연결 Task(u1)의 제목, 고른 Task에 닿지 않는 관계 빼기, 아무 데도 이어지지 않은 새 Task
+    await scope({ tasks: [fixC1(), task('x1', { title: '화면 목록 고침' })] });
+    await scope({ tasks: [fixC1(), task('u1', { title: '사용자 API 고침' })] });
+    await scope({ deps: [...R6_DEPS.filter((d) => d.succRef !== 'x1'), { predRef: 'c1', succRef: 's1', depType: 'FS' }] });
+    await scope({ tasks: [fixC1(), task('n9', { title: '외딴 새 Task' })] });
+    // 바뀌지 않은 Task를 보냄, 관계만 바뀐 Task가 아닌 Task의 판단
+    await scope({ tasks: [fixC1(), t.b1] }, 'unchanged');
+    await scope({ judgements: [s1Judged, { target: 'x1', judgedRules: judged(t.x1) }] }, 'asked');
+    // 보지 않은 내용의 판단(지문 불일치)은 받지 않는다.
+    const stale = fixC1();
+    stale.judgedRules = judged(t.c1);
+    expect(errorOf(await submit({ tasks: [stale] })).code).toBe('VERSION_CONFLICT');
+    // 직접 연결 Task는 범위·인수 조건만 고칠 수 있다(u1 인수 조건 고침은 받는다 — 아래 변이 시험).
+
+    const done = await submit({});
+    expect(done.statusCode, done.body).toBe(201);
+    const next = done.json<{ revision: number }>().revision;
+    expect(next).toBe(revision + 1);
+    await finishClaim(job);
+    s = await state();
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-3)).toEqual(['draft:done', 'revise:done', 'approve:run']);
+    const after = s.bootstrap.draft as unknown as { tasks: { ref: string; title: string; overview: { scope: string[] }; estimate: { estHours: number };
+      judgedRules?: { items: { subjectHash: string }[]; leadDecisions?: unknown[] } }[]; revised: unknown; holds: unknown[]; deps: unknown[] };
+    expect(after.revised).toEqual({ from: revision, targets: ['s1', 'c1'], changed: ['c1'], added: [], relations: ['s1'] });
+    // 지정하지 않은 Task(b1·u1·x1)는 추정·판단·팀장 결정까지 그대로다.
+    const pick = (d: typeof after | null | undefined, ref: string) => d?.tasks.find((x) => x.ref === ref);
+    for (const ref of ['b1', 'u1', 'x1']) expect(pick(after, ref), ref).toEqual(pick(before as unknown as typeof after, ref));
+    expect(pick(after, 'x1')?.judgedRules?.leadDecisions).toHaveLength(1);
+    // 바뀐 c1은 새 추정·새 판단이고, 앞 팀장 결정은 버린다(본 내용이 아니므로).
+    expect(pick(after, 'c1')?.overview.scope).toEqual(['공통 오류 응답', 'GET /health 응답 계약']);
+    expect(pick(after, 'c1')?.estimate.estHours).toBe(3);
+    expect(pick(after, 'c1')?.judgedRules?.leadDecisions).toBeUndefined();
+    // s1은 내용 그대로(지문 같음)이고 판단만 새 관계를 본 판단으로 바뀌었다.
+    expect(pick(after, 's1')?.title).toBe('Fastify 서버 골격 · health 구현');
+    expect(new Set(pick(after, 's1')?.judgedRules?.items.map((i) => i.subjectHash))).toEqual(new Set(pick(before as unknown as typeof after, 's1')?.judgedRules?.items.map((i) => i.subjectHash)));
+    expect(after.deps).toContainEqual({ predRef: 'c1', succRef: 's1', depType: 'FS' });
+    expect(after.holds).toEqual([]);
+    expect(s.bootstrap.logs.map((l) => l.text).join('\n')).toContain('바뀐 Task 1개 · 새 Task 0개 · 관계만 바뀐 Task 1개');
+    const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: next });
+    expect(approved.statusCode, approved.body).toBe(200);
+    // x1의 팀장 결정은 승인 때 이력에도 남는다.
+    expect(await count("select count(*) n from task_history where kind='분할 판단'")).toBe(1);
+  });
+
+  test('변이: 새 Task를 제안하면 같은 Work Package 끝에 넣고, 관계가 생긴 Task만 판단을 다시 받는다', async () => {
+    const revision = await r6();
+    const job = await revising(revision, ['s1']);
+    const t = R6_TASKS();
+    const s1 = task('s1', { title: 'Fastify 서버 골격 · health 구현', overview: overview(['계약대로 GET /health 구현']) });
+    const n1 = task('n1', { title: '/health 응답 계약', wpRef: 'wp1' });
+    const done = await runner(`/api/planning/bootstrap/${job.id}/revise`, { fence: job.fence, revision, tasks: [s1, n1],
+      deps: [...R6_DEPS, { predRef: 'b1', succRef: 'n1', depType: 'FS' }, { predRef: 'n1', succRef: 's1', depType: 'FS' }],
+      judgements: [{ target: 'b1', judgedRules: judged(t.b1) }], disagreements: [] });
+    expect(done.statusCode, done.body).toBe(201);
+    await finishClaim(job);
+    const after = (await state()).bootstrap.draft as unknown as { tasks: { ref: string }[]; revised: unknown; holds: unknown[] };
+    expect(after.tasks.map((x) => x.ref)).toEqual(['b1', 'c1', 's1', 'u1', 'x1', 'n1']);
+    expect(after.revised).toEqual({ from: revision, targets: ['s1'], changed: ['s1'], added: ['n1'], relations: ['b1'] });
+    expect(after.holds).toEqual([]);
+    const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: revision + 1 });
+    expect(approved.statusCode, approved.body).toBe(200);
+    expect(approved.json<{ taskCount: number }>().taskCount).toBe(6);
+  });
+
+  test('변이: 직접 연결 Task의 인수 조건만 고치면 그 Task도 바뀐 Task이고, 판단이 갈리면 의견 다름으로 남아 다시 승인 보류다', async () => {
+    const revision = await r6();
+    const job = await revising(revision);
+    const t = R6_TASKS();
+    const u1 = task('u1', { title: '사용자 API', ac: [{ given: '/health 계약', when: '호출', then: '200', method: 'test' }], judgedRules: { schemaVersion: 1, items: [met('revert'), met('refactor')] } });
+    const done = await runner(`/api/planning/bootstrap/${job.id}/revise`, { fence: job.fence, revision, tasks: [fixC1(), u1],
+      deps: [...R6_DEPS, { predRef: 'c1', succRef: 's1', depType: 'FS' }], judgements: [{ target: 's1', judgedRules: judged(t.s1) }],
+      disagreements: [{ target: 'u1', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' }, bases: { Codex: '계약 확인 없음' } }] });
+    expect(done.statusCode, done.body).toBe(201);
+    await finishClaim(job);
+    const after = (await state()).bootstrap.draft as unknown as { revised: { changed: string[] }; disagreements: unknown[] };
+    expect(after.revised.changed).toEqual(['c1', 'u1']);
+    expect(after.disagreements).toEqual([{ target: 'u1', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' }, bases: { Codex: '계약 확인 없음' } }]);
+    expect(await r6Holds(revision + 1)).toEqual(['u1:contract:JUDGEMENT_MISSING']);
+  });
+
+  test('변이: Runner가 실패하거나 사용량이 소진되면 초안은 그대로 승인 대기로 돌아가고, 재분석하면 부분 수정 단계도 처음으로 돌아간다', async () => {
+    const revision = await r6();
+    const job = await revising(revision);
+    await progress(job.id, job.fence, 'revise', 'fail', '부분 수정 실패: Claude 중단');
+    expect((await runner(`/api/runner/jobs/${job.id}/finish`, { fence: job.fence, status: 'failed', error: { code: 'PLANNING_STEP_FAILED', message: 'Claude 중단' } })).statusCode).toBe(204);
+    let s = await state();
+    expect(s.bootstrap.status).not.toBe('failed');
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-2)).toEqual(['revise:fail', 'approve:run']);
+    expect(s.bootstrap.revision).toBe(revision);
+    expect(s.bootstrap.logs.at(-1)?.text).toContain('초안은 그대로입니다');
+    expect(errorOf(await runner(`/api/planning/bootstrap/${job.id}/revise`, { fence: job.fence, revision, tasks: [fixC1()], deps: R6_DEPS, judgements: [], disagreements: [] })).code).toBe('LEASE_LOST');
+    // 같은 Task·같은 지시로 다시 요청하면 payload가 같아 Runner가 이미 받은 답을 다시 쓴다.
+    const again = await revising(revision);
+    expect(again.payload.revise).toEqual(job.payload.revise);
+    expect((await runner(`/api/runner/jobs/${again.id}/finish`, { fence: again.fence, status: 'failed', error: { code: 'USAGE_EXHAUSTED', message: '사용량 소진' } })).statusCode).toBe(204);
+    s = await state();
+    expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-2)).toEqual(['revise:fail', 'approve:run']);
+    expect(s.bootstrap.logs.at(-1)?.text).toContain('사용량이 갱신된 뒤');
+    expect(await count("select count(*) n from runner_jobs where kind='bootstrap' and state='queued'")).toBe(0);
+    expect((await lead('POST', '/api/project/bootstrap/rerun', { revision, instruction: '다시' })).statusCode).toBe(202);
+    expect((await state()).bootstrap.steps.find((x) => x.key === 'revise')?.status).toBe('wait');
+  });
 });
 
 describe('project 리뷰 지적 회귀(M2-03-REVIEW 1~8)', () => {

@@ -78,9 +78,11 @@ export async function syncPlanningJob(db: Db, runnerId: string, state: string, e
     return;
   }
   if (job.status === 'failed') return;
-  // 「의견 다른 항목만 다시 판단」이 결과 없이 끝나면 초안은 그대로 두고 승인 대기로 돌아간다(project/rejudge.ts).
-  const { rejudgeStopped } = await import('./rejudge.ts');
-  if (await rejudgeStopped(db, job, progress, state, error)) {
+  // 「의견 다른 항목만 다시 판단」·「부분 수정」이 결과 없이 끝나면 초안은 그대로 두고 승인 대기로 돌아간다(project/rejudge.ts).
+  // 어느 요청인지는 이 Runner job의 재개 단계로 가린다. 앞서 실패로 남은 다른 요청 단계를 잘못 고르지 않기 위해서다.
+  const { isLeadRequestStep, leadRequestStopped } = await import('./rejudge.ts');
+  const resumeStep = (runner.payload as { resumeStep?: unknown }).resumeStep;
+  if (isLeadRequestStep(resumeStep) && await leadRequestStopped(db, job, resumeStep, progress, state, error)) {
     await changeEvent(db, job.project_id, { kind: 'planning_job', id }, 'planning');
     return;
   }

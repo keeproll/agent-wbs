@@ -33,7 +33,7 @@ describe('초기 WBS 승인 분할 판단 보류', () => {
       '「greetEn(name) 영어 인사 함수 추가 (src/greet.js)」 · 규칙 7 「공유 계약 변경은 따로」 — Planning 판단: 이 기준을 지키지 않음. 근거: 계약 변경 없음.',
     ]);
     expect(result?.label).toBe('승인을 막은 판단');
-    expect(result?.next).toContain('재분석 지시');
+    expect(result?.next).toContain('「부분 수정」');
     expect(result?.next).toContain('분할 제안은 승인된 Task에만');
     for (const text of [...(result?.lines ?? []), result?.next ?? '']) expect(text).not.toMatch(CODE);
   });

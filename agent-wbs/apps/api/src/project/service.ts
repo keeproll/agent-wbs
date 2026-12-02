@@ -11,7 +11,7 @@ import {
   assertCleanupDone, changeEvent, enqueueJob, isUuid, LEAD, leasedJob, lockProject, nextNumber, requireProject, sameTime, systemState, touchProject, type Db,
 } from './db.ts';
 import { draftErrors, draftHolds, draftSplitSummary, keptDisagreements, storeDraft, type DraftDisagreement, type DraftInput, type StoredDraft } from './draft.ts';
-import { ProjectError } from './errors.ts';
+import { ProjectError, type InputError } from './errors.ts';
 import { leadDecisionHistory } from './rejudge.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
@@ -25,7 +25,7 @@ import { BOOT_STEPS, INPUT_STEPS, LEAD_STEPS, RERUN_STEPS, waitingForLead, type 
 
 const STEP_LABEL: Record<string, string> = {
   check: 'GitHub 접근 · 커밋 고정', unzip: '입력 자료 checkout', repo: '작업 준비', codex: 'Codex 독립 분석', claude: 'Claude 독립 분석',
-  cross: '교차 검토 · 이견 조정', tech: '기술 결정 확정', draft: 'WBS 초안 작성', rejudge: '의견 다른 항목 다시 판단', approve: '팀장 승인', diff: '이전 버전과 비교', impact: '영향 분석', cp: '변경 제안 작성',
+  cross: '교차 검토 · 이견 조정', tech: '기술 결정 확정', draft: 'WBS 초안 작성', rejudge: '의견 다른 항목 다시 판단', revise: '부분 수정', approve: '팀장 승인', diff: '이전 버전과 비교', impact: '영향 분석', cp: '변경 제안 작성',
 };
 const STATUS_LABEL: Record<StepStatus, string> = { wait: '대기', run: '시작', done: '완료', fail: '실패' };
 
@@ -151,12 +151,13 @@ export async function reportedJob(db: Db, jobId: string, fence: number, principa
 export async function reportProgress(db: Db, jobId: string, body: { fence: number; stepKey: string; status: StepStatus; note?: string }, principal: string): Promise<void> {
   const completing = body.stepKey === 'cp' && body.status === 'done';
   const job = await reportedJob(db, jobId, body.fence, principal, ['bootstrap', 'input_diff'], completing);
-  const allowed: readonly string[] = job.kind === 'bootstrap' ? [...BOOT_STEPS.filter((key) => !LEAD_STEPS.has(key)), 'rejudge'] : INPUT_STEPS;
-  // 초안 단계의 완료는 초안 등록(submitDraft)만, 다시 판단의 완료는 결과 등록(submitRejudge)만 기록한다. 진행 보고로 끝내면 승인할 초안 없이 멈춘다.
-  // 다시 판단 단계는 팀장이 요청해 행이 있을 때만 받는다.
-  const rejudge = body.stepKey === 'rejudge' && (await steps(db, job.id)).get('rejudge');
-  if (!allowed.includes(body.stepKey) || job.kind === 'bootstrap' && ['draft', 'rejudge'].includes(body.stepKey) && body.status === 'done'
-    || body.stepKey === 'rejudge' && !['wait', 'run'].includes(rejudge || '')) {
+  const allowed: readonly string[] = job.kind === 'bootstrap' ? [...BOOT_STEPS.filter((key) => !LEAD_STEPS.has(key)), 'rejudge', 'revise'] : INPUT_STEPS;
+  // 초안 단계의 완료는 초안 등록(submitDraft)만, 다시 판단·부분 수정의 완료는 결과 등록(submitRejudge·submitRevise)만 기록한다. 진행 보고로 끝내면 승인할 초안 없이 멈춘다.
+  // 다시 판단·부분 수정 단계는 팀장이 요청해 행이 있을 때만 받는다.
+  const leadRequest = ['rejudge', 'revise'].includes(body.stepKey);
+  const requested = leadRequest && (await steps(db, job.id)).get(body.stepKey);
+  if (!allowed.includes(body.stepKey) || job.kind === 'bootstrap' && ['draft', 'rejudge', 'revise'].includes(body.stepKey) && body.status === 'done'
+    || leadRequest && !['wait', 'run'].includes(requested || '')) {
     throw new ProjectError('VALIDATION_FAILED', { errors: [{ path: 'stepKey', rule: 'step', message: `${job.kind === 'bootstrap' ? '초기 분석' : '차이 분석'}에서 Runner가 보고할 수 있는 단계가 아닙니다.` }] });
   }
   if (job.kind === 'input_diff' && completing) {
@@ -341,32 +342,9 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   // 없으면 초안을 받지 않는다(보류). 이 상태로 승인하면 어떤 Task도 검사를 통과할 수 없다.
   const pipelineProblem = body.pipeline === 'skeleton' ? pipelineTaskProblem(draft) : null;
   if (pipelineProblem) errors.push({ path: 'tasks', rule: 'pipelineTask', message: pipelineProblem });
-  const subagentIds = [...new Set(draft.tasks.flatMap((task) => [...task.subagents.dev, ...task.subagents.qa]))];
-  const known = new Set(subagentIds.length ? (await db.query<{ id: string }>('select id::text from subagent_defs where id::text=any($1::text[])', [subagentIds])).rows.map((row) => row.id) : []);
-  draft.tasks.forEach((task, i) => {
-    for (const role of ['dev', 'qa'] as const) {
-      task.subagents[role].forEach((id, j) => {
-        if (!known.has(id)) errors.push({ path: `tasks.${String(i)}.subagents.${role}.${String(j)}`, rule: 'reference', message: '없는 하위 Agent 정의입니다.' });
-      });
-    }
-  });
-  // 하위 Agent 사용이 꺼져 있으면 정의를 넘기지 않았으므로(B-4) 지정도 받지 않는다. Runner 초안 검사(빈 허용 목록)와 같은 판단이다.
-  if (!await subagentDesignationAllowed(db)) {
-    draft.tasks.forEach((task, i) => {
-      for (const role of ['dev', 'qa'] as const) {
-        if (task.subagents[role].length) errors.push({ path: `tasks.${String(i)}.subagents.${role}`, rule: 'disabled', message: '하위 Agent 사용이 꺼져 있거나 Runner가 하위 Agent를 막고 있습니다. 하위 Agent를 지정하지 마세요.' });
-      }
-    });
-  }
+  errors.push(...await subagentErrors(db, draft.tasks));
   if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
-  // 최대 Effort 상한(B-5): 넘는 등급은 상한 단계로 맞추고 근거(reason)에 이유를 남긴다. 팀장은 초안 검토 화면에서 그 근거를 본다.
-  const capped: string[] = [];
-  for (const task of draft.tasks) {
-    for (const role of ['dev', 'qa'] as const) {
-      const result = capPlanningGrade(role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role]);
-      if (result.from) { task.grades[role] = result.grade; capped.push(`${task.ref} ${role} ${result.from}→${result.grade.effort}`); }
-    }
-  }
+  const capped = capDraftGrades(draft.tasks);
   const plain = storeDraft(draft);
   const split = keptDisagreements(plain, body.disagreements);
   if (split.errors.length) throw new ProjectError('VALIDATION_FAILED', { errors: split.errors });
@@ -382,6 +360,41 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   if (capped.length) await log(db, job, `최대 Effort 상한 ${effortCap()}에 맞춘 등급 ${String(capped.length)}개 — ${capped.join(', ')}`);
   await changeEvent(db, job.project_id, { kind: 'draft', revision }, 'planning');
   return { revision };
+}
+
+/** 초안 Task의 하위 Agent 지정 검사. 초안 등록과 「부분 수정」이 같은 규칙을 쓴다. */
+export async function subagentErrors(db: Db, tasks: readonly DraftInput['tasks'][number][], path = (i: number) => `tasks.${String(i)}`): Promise<InputError[]> {
+  const errors: InputError[] = [];
+  const subagentIds = [...new Set(tasks.flatMap((task) => [...task.subagents.dev, ...task.subagents.qa]))];
+  const known = new Set(subagentIds.length ? (await db.query<{ id: string }>('select id::text from subagent_defs where id::text=any($1::text[])', [subagentIds])).rows.map((row) => row.id) : []);
+  tasks.forEach((task, i) => {
+    for (const role of ['dev', 'qa'] as const) {
+      task.subagents[role].forEach((id, j) => {
+        if (!known.has(id)) errors.push({ path: `${path(i)}.subagents.${role}.${String(j)}`, rule: 'reference', message: '없는 하위 Agent 정의입니다.' });
+      });
+    }
+  });
+  // 하위 Agent 사용이 꺼져 있으면 정의를 넘기지 않았으므로(B-4) 지정도 받지 않는다. Runner 초안 검사(빈 허용 목록)와 같은 판단이다.
+  if (!await subagentDesignationAllowed(db)) {
+    tasks.forEach((task, i) => {
+      for (const role of ['dev', 'qa'] as const) {
+        if (task.subagents[role].length) errors.push({ path: `${path(i)}.subagents.${role}`, rule: 'disabled', message: '하위 Agent 사용이 꺼져 있거나 Runner가 하위 Agent를 막고 있습니다. 하위 Agent를 지정하지 마세요.' });
+      }
+    });
+  }
+  return errors;
+}
+
+/** 최대 Effort 상한(B-5): 넘는 등급은 상한 단계로 맞추고 근거(reason)에 이유를 남긴다. 팀장은 초안 검토 화면에서 그 근거를 본다. 맞춘 등급 목록을 돌려준다. */
+export function capDraftGrades(tasks: DraftInput['tasks']): string[] {
+  const capped: string[] = [];
+  for (const task of tasks) {
+    for (const role of ['dev', 'qa'] as const) {
+      const result = capPlanningGrade(role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role]);
+      if (result.from) { task.grades[role] = result.grade; capped.push(`${task.ref} ${role} ${result.from}→${result.grade.effort}`); }
+    }
+  }
+  return capped;
 }
 
 export interface DraftRow { id: string; revision: number; content: StoredDraft & { techDecisionVersion: string } }

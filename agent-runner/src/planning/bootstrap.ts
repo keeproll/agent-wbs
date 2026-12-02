@@ -11,6 +11,7 @@ import { agreeEstimates, agreeJudgements, type Disagreement } from './consensus.
 import { draftProblem } from './output-contract.ts';
 import { runSteps, type Step } from './steps.ts';
 import { runRejudge } from './rejudge.ts';
+import { runRevise } from './revise.ts';
 import { JobRun, PlanningAgentFailed, type PlanningOutcome } from './run.ts';
 
 /*
@@ -43,6 +44,8 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
   // 확정 뒤에는 기술 결정을 다시 제안하지 않는다(서버도 tech 단계가 wait일 때만 받는다).
   // 「의견 다른 항목만 다시 판단」(2026-12-02 owner 결정): 초안 내용은 그대로 두고 갈린 (Task, 규칙)만 두 Agent에게 다시 묻는다.
   if (resumeStep === 'rejudge') return runRejudge(run, payload, decisionGuide(decisionSnapshot));
+  // 「부분 수정」(2026-12-02 owner 결정): 팀장이 고른 Task만 작성자가 고치고, 바뀐 Task만 두 Agent의 추정·판단을 다시 받는다.
+  if (resumeStep === 'revise') return runRevise(run, payload, decisionGuide(decisionSnapshot));
   const techDone = runNo > 1 || resumeStep === 'draft' || (techDecisions.length > 0 && !techDecisions.some((d) => d.status === 'pending'));
   let inputPath = '';
   // 확정된 기술 결정을 따르라는 지시문. 확정 뒤(재분석·초안)에만 분석·교차 검토·초안에 함께 넘긴다(M5-04 fix4 남은 항목).

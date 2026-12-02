@@ -1,5 +1,6 @@
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import type { ReviseContent } from '../../src/planning/agents.ts';
 import type { Agent } from '../../src/api/generated/client.ts';
 import { CP_RULES, SPLIT_RULES, type DraftContent, type EstimateVerdict, type ProposalContent, type RuleVerdict, type SplitContent, type SplitVerdict } from '../../src/planning/agents.ts';
 import { PlanningCheckpoints } from '../../src/planning/checkpoint.ts';
@@ -115,6 +116,8 @@ const REQUESTS: Record<PlanningMethod, unknown> = {
   // 생성기의 Id는 'x'다. 초안의 하위 Agent는 요청에 준 정의 id만 쓰므로 그 id를 정의로 준다(Schema로는 요청마다 다른 목록을 적을 수 없다).
   draft: { subagentDefs: [{ id: 'x', defKey: 'x', version: 1, agent: 'Claude', role: 'dev' }] },
   proposeChanges: { wbs }, proposeSplit: { wbs },
+  // 부분 수정은 요청의 초안·고른 Task와 대조한다. 초안이 없는 요청이면 대조하지 않는다(revise.ts reviseProblem).
+  reviseDraft: {},
 };
 const DOWNSTREAM: Record<PlanningMethod, (value: unknown, request: unknown) => void> = {
   analyze: (v) => { expect(isAnalysis(v)).toBe(true); expect(isAnalysisPair(pair(v))).toBe(true); },
@@ -123,6 +126,11 @@ const DOWNSTREAM: Record<PlanningMethod, (value: unknown, request: unknown) => v
     const draft = v as DraftContent;
     expect(draftProblem(draft, request as never)).toBeNull();
     for (const task of draft.tasks) judgedOfDraftTask(task);
+  },
+  reviseDraft: (v) => {
+    const revised = v as ReviseContent;
+    for (const task of revised.tasks) judgedOfDraftTask(task);
+    expect(revised.depsRemove.every((d) => typeof d.predRef === 'string')).toBe(true);
   },
   proposeChanges: (v) => { expect(changeSubjects(plainOps((v as ProposalContent).ops), wbs)).not.toHaveProperty('problem'); },
   proposeSplit: (v) => {

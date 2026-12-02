@@ -243,7 +243,9 @@ test('원본·계획에 없는 경로를 만들지 않았다', () => {
     // 2026-12-02 실사용 r1(조사 7-5): 이미 반려한 기술 결정에 재분석 전 팀장 대안을 적는다. contracts §2.2에 반영.
     'POST /api/projects/:projectId/boot/tech/:id/alternative',
     // owner 결정(2026-12-02, 설계 가이드 밖): 초안의 의견 다른 항목만 다시 판단·팀장 결정과 그 Runner 결과 보고. contracts §2.2·§3.3에 반영.
-    'POST /api/project/bootstrap/rejudge', 'POST /api/project/bootstrap/lead-decision', 'POST /api/planning/bootstrap/:jobId/rejudge'];
+    'POST /api/project/bootstrap/rejudge', 'POST /api/project/bootstrap/lead-decision', 'POST /api/planning/bootstrap/:jobId/rejudge',
+    // owner 결정(2026-12-02, 설계 가이드 밖): 승인 전 초안 부분 수정과 그 Runner 결과 보고. contracts §2.2·§3.3에 반영.
+    'POST /api/project/bootstrap/revise', 'POST /api/planning/bootstrap/:jobId/revise'];
   const known = new Set([
     'GET /health',
     'GET /health/db',

@@ -393,6 +393,7 @@
 - **복원 리허설** — 사고 전에 백업을 새 DB에 되살려 앱이 뜨고 데이터가 같은지 미리 해 보는 시험(`agent-wbs/deploy/restore-rehearsal.sh`). → docs/ops/M8-06-real-env-record.md
 - **봉인 형식 v1** — sealed의 바이트 배치와 계산식(X25519 → HKDF-SHA256 → AES-256-GCM)을 정한 이 프로젝트 전용 형식. 서버와 Runner가 공용 고정 벡터로 확인한다. → contracts §6.1
 - **부분 unique** — 조건을 만족하는 행들 사이에서만 겹치지 않게 하는 DB 제약. → data-model §2.5-1
+- **부분 수정** — 승인 전 초기 WBS 초안에서 팀장이 고른 Task(와 바로 이어진 Task)만 Planning이 고치게 하는 것. 바뀐 Task만 추정·분할 판단을 다시 받고, 나머지 Task의 추정·판단·팀장 결정은 그대로 둔다. 가이드 밖 owner 결정(2026-12-02). → contracts §2.2
 - **분할** — Task 하나를 여러 Task로 나누는 것. 분할 기준 10규칙과 순서 보장 판정이 있다. → data-model §2.3-2
 
 ## ㅅ
@@ -418,6 +419,7 @@
 - **유료 호출 장부** — Runner가 유료 AI(Claude·Codex) 실행을 허가할 때마다 번호를 매겨 적는 파일(`AWBS_HOME/paid-calls.json`). 한도가 숫자든 「한도 없음」이든 모든 호출을 기록하고, 재시작·초기화로 지우지 않는다. → agent-runner README 「유료 호출 상한」
 - **유료 호출 한도(`AWBS_CALL_LIMIT`)** — Runner가 장부 기준으로 허락하는 유료 호출 누적 횟수. 없음·0은 AI 실행 꺼짐, 숫자는 그 횟수까지, `unlimited`는 「한도 없음」(횟수로 멈추지 않음, owner 2026-12-01)이다. → docs/ops/operations.md
 - **이력 재작성(입력)** — 서버가 마지막으로 받은 입력 커밋이 새 main의 조상이 아니게 된 상태(강제 push 등). 서버는 입력 변경을 받지 않고 경고 `input_history_rewritten`을 연다. owner가 정상 merge·복원 커밋으로 연결을 되돌리고 팀장이 「복구 확인·입력 확인 다시 시도」를 누르면 Runner가 다시 관측하고, 서버가 유효 보고를 받으며 경고를 닫는다. → contracts §2.2 `inputs/recheck`
+- **이웃 Task(부분 수정)** — 「부분 수정」에서 팀장이 고른 Task와 선행 관계로 바로 이어진 Task. 범위·명세·인수 조건(AC)만 함께 고칠 수 있다. → contracts §2.2
 - **인계(handover)** — 논리 잠금을 다음 job(예: dev→QA)에 끊김 없이 넘기는 것. → data-model §2.5-1
 - **인수** — owner가 받아들일 수 있는 상태인지 실제 환경에서 확인하는 단계(M8). → milestones §3 M8
 - **일시 장애** — 통신 실패·5xx·속도 제한처럼 잠시 뒤 다시 하면 나을 수 있는 실패. 시작 점검의 deploy key 조회는 최대 3번 다시 하고, 그래도 안 되면 경고만 남긴다. → contracts §3.1

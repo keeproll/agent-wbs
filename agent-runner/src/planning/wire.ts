@@ -43,6 +43,29 @@ const REPORTS: Record<string, { params: readonly string[]; body: (b: Rec) => str
     }
     return null;
   } },
+  // 「부분 수정」 결과(2026-12-02 owner 결정). 바뀐·새 Task는 합의 추정과 판단 기록, 관계만 바뀐 Task는 판단 기록만 보낸다.
+  submitRevise: { params: ['jobId'], body: (b) => {
+    if (!(typeof b.revision === 'number' && Number.isSafeInteger(b.revision) && b.revision >= 1)) return 'revision이 없습니다';
+    if (!Array.isArray(b.tasks) || !Array.isArray(b.deps) || !Array.isArray(b.judgements) || !Array.isArray(b.disagreements)) return 'tasks·deps·judgements·disagreements 목록이 없습니다';
+    for (const [i, task] of b.tasks.entries()) {
+      if (!isRecord(task) || !isText(task.ref)) return `tasks[${String(i)}].ref가 없습니다`;
+      const problem = agreedEstimateProblem({ ...(isRecord(task.estimate) ? task.estimate : {}), ref: task.ref });
+      if (problem) return `tasks[${String(i)}].estimate: ${problem}`;
+      const judged = recordProblem(task.judgedRules, false);
+      if (judged) return `tasks[${String(i)}].judgedRules: ${judged}`;
+    }
+    for (const [i, j] of b.judgements.entries()) {
+      if (!isRecord(j) || !isText(j.target)) return `judgements[${String(i)}].target이 없습니다`;
+      const problem = recordProblem(j.judgedRules, false);
+      if (problem) return `judgements[${String(i)}]: ${problem}`;
+    }
+    for (const [i, d] of b.disagreements.entries()) {
+      const results = isRecord(d) ? d.results : undefined;
+      if (!isRecord(d) || !isText(d.target) || !isText(d.rule) || !isRecord(results) || !['met', 'not_met'].includes(String(results.Claude))
+        || !['met', 'not_met'].includes(String(results.Codex)) || results.Claude === results.Codex) return `disagreements[${String(i)}] 형식이 다릅니다`;
+    }
+    return null;
+  } },
   submitDraft: { params: ['jobId'], body: (b) => {
     for (const name of ['phases', 'wps', 'tasks'] as const) if (!nonEmpty(b[name])) return `${name} 목록이 없습니다`;
     if (!Array.isArray(b.deps)) return 'deps 목록이 없습니다';

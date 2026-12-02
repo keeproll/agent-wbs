@@ -46,7 +46,7 @@ export function openDisagreements(draft: StoredDraft): DraftDisagreement[] {
   });
 }
 
-async function leadDraft(db: Db, revision: number) {
+export async function leadDraft(db: Db, revision: number) {
   const { project, job } = await bootstrapForLead(db);
   const draft = await waitingDraft(db, job);
   if (!draft) throw new ProjectError('INVALID_TRANSITION', { message: '승인 대기 중인 초안이 없습니다. 초기 분석이 끝나기를 기다리세요.' });
@@ -58,7 +58,7 @@ async function leadDraft(db: Db, revision: number) {
 }
 
 /** 판단만 바꾼 같은 내용의 초안을 새 revision으로 저장한다. 앞 revision은 superseded가 된다. */
-async function saveRevision(db: Db, job: PlanningJob, content: DraftRow['content']): Promise<number> {
+export async function saveRevision(db: Db, job: PlanningJob, content: DraftRow['content']): Promise<number> {
   const revision = (await db.query<{ next: number }>('select coalesce(max(revision),0)+1 as next from wbs_drafts where job=$1', [job.id])).rows[0]?.next ?? 1;
   await db.query("update wbs_drafts set status='superseded' where job=$1 and status='pending'", [job.id]);
   await db.query("insert into wbs_drafts(project_id,job,revision,content,split_check,status) values($1,$2,$3,$4::jsonb,$5::jsonb,'pending')",
@@ -67,7 +67,7 @@ async function saveRevision(db: Db, job: PlanningJob, content: DraftRow['content
 }
 
 /** Runner에 보여 줄 초안: 판단 기록·서버 지문을 뺀 Task 내용과 관계. Runner가 판단 대상 내용과 관계 정보를 이 값으로 만든다. */
-function payloadDraft(draft: StoredDraft) {
+export function payloadDraft(draft: StoredDraft) {
   return {
     phases: draft.phases, wps: draft.wps, deps: draft.deps,
     tasks: draft.tasks.map((task) => {
@@ -170,23 +170,32 @@ export async function submitRejudge(db: Db, jobId: string, body: RejudgeBody, pr
   return { revision };
 }
 
+/** 팀장이 요청해 승인 대기 초안 위에서 도는 단계(초안은 그대로 두고 결과만 새 revision으로 받는다) */
+const LEAD_REQUEST = {
+  rejudge: { label: '다시 판단', again: '「다시 판단」' },
+  revise: { label: '부분 수정', again: '같은 Task·같은 지시로 「부분 수정」' },
+} as const;
+export type LeadRequestStep = keyof typeof LEAD_REQUEST;
+export const isLeadRequestStep = (key: unknown): key is LeadRequestStep => key === 'rejudge' || key === 'revise';
+
 /**
- * 다시 판단 Runner job이 결과 없이 끝났다(실패·취소·사용량 소진·결과 없이 완료). 초안은 그대로 두고 승인 대기로 돌아간다.
- * 왜 초기 분석 전체를 실패로 두지 않나: 초안은 멀쩡하고, 팀장은 「다시 판단」을 다시 누르거나 재분석·승인 판단을 이어 갈 수 있다.
- * project/jobs.ts syncPlanningJob이 부른다. 처리했으면 true.
+ * 「다시 판단」·「부분 수정」 Runner job이 결과 없이 끝났다(실패·취소·사용량 소진·결과 없이 완료). 초안은 그대로 두고 승인 대기로 돌아간다.
+ * 왜 초기 분석 전체를 실패로 두지 않나: 초안은 멀쩡하고, 팀장은 같은 요청을 다시 하거나 재분석·승인 판단을 이어 갈 수 있다.
+ * project/jobs.ts syncPlanningJob이 Runner job의 재개 단계(resumeStep)로 부른다. 처리했으면 true.
  */
-export async function rejudgeStopped(db: Db, job: PlanningJob, progress: ReadonlyMap<string, string>, state: string, error?: { code: string; message: string }): Promise<boolean> {
-  // 다시 판단 중 = rejudge 단계가 대기·진행·방금 실패이고 아직 승인 대기로 돌아가지 않았다.
-  if (job.kind !== 'bootstrap' || !['wait', 'run', 'fail'].includes(progress.get('rejudge') ?? '')) return false;
+export async function leadRequestStopped(db: Db, job: PlanningJob, step: LeadRequestStep, progress: ReadonlyMap<string, string>, state: string, error?: { code: string; message: string }): Promise<boolean> {
+  // 요청 처리 중 = 그 단계가 대기·진행·방금 실패이고 아직 승인 대기로 돌아가지 않았다.
+  if (job.kind !== 'bootstrap' || !['wait', 'run', 'fail'].includes(progress.get(step) ?? '')) return false;
   if (progress.get('approve') === 'run' || progress.get('draft') !== 'done') return false;
   // reconcile은 끊긴 job을 대신할 새 job이 이어 한다(M2-05). 여기서 되돌리지 않는다.
   if (state === 'reconcile') return true;
+  const { label, again } = LEAD_REQUEST[step];
   const usage = error?.code === 'USAGE_EXHAUSTED';
-  const reason = usage ? 'AI 구독 사용량이 소진되어 멈췄습니다' : error?.message ?? (state === 'done' ? 'Runner가 다시 판단 결과를 보내지 않고 끝났습니다' : `Runner 작업이 ${state} 상태로 멈췄습니다`);
-  await setStep(db, job.id, 'rejudge', 'fail', reason);
+  const reason = usage ? 'AI 구독 사용량이 소진되어 멈췄습니다' : error?.message ?? (state === 'done' ? `Runner가 ${label} 결과를 보내지 않고 끝났습니다` : `Runner 작업이 ${state} 상태로 멈췄습니다`);
+  await setStep(db, job.id, step, 'fail', reason);
   await setStep(db, job.id, 'approve', 'run');
   await db.query("update planning_jobs set status='running',fail=null where id=$1", [job.id]);
-  await log(db, job, `다시 판단 멈춤 — ${reason}. 초안은 그대로입니다. ${usage ? '사용량이 갱신된 뒤 ' : ''}「다시 판단」을 다시 누르면 이미 받은 답은 다시 사지 않고 이어 합니다.`);
+  await log(db, job, `${label} 멈춤 — ${reason}. 초안은 그대로입니다. ${usage ? '사용량이 갱신된 뒤 ' : ''}${again}을 다시 누르면 이미 받은 답은 다시 사지 않고 이어 합니다.`);
   return true;
 }
 

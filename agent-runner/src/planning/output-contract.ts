@@ -1,5 +1,6 @@
 import type { ErrorObject } from 'ajv';
-import type { DraftContent, DraftRequest, PlanningAgent, ProposalContent, ProposalRequest, SplitContent, SplitRequest } from './agents.ts';
+import type { DraftContent, DraftRequest, PlanningAgent, ProposalContent, ProposalRequest, ReviseContent, SplitContent, SplitRequest } from './agents.ts';
+import { reviseProblem } from './revise.ts';
 import { estimateProblem } from './consensus.ts';
 import { isAnalysis, isCross, normalizeCross } from './guards.ts';
 import { changeSubjects } from './input-diff.ts';
@@ -22,7 +23,7 @@ export type PlanningMethod = Exclude<keyof PlanningAgent, 'name'>;
 
 /** 화면 문구에 쓰는 질문 이름. 메서드 이름(코드값)을 화면에 내지 않는다. */
 export const QUESTION_LABELS: Record<PlanningMethod, string> = {
-  analyze: '분석', crossReview: '교차 검토', draft: 'WBS 초안', proposeChanges: '변경 제안', proposeSplit: '분할 제안',
+  analyze: '분석', crossReview: '교차 검토', draft: 'WBS 초안', reviseDraft: '초안 부분 수정', proposeChanges: '변경 제안', proposeSplit: '분할 제안',
   planTask: '등급·하위 Agent 계획', estimate: '작업량 추정', judgeRules: '분할 규칙 판단', judgeSplit: '분할 판단',
 };
 
@@ -107,6 +108,7 @@ export function outputProblem(method: PlanningMethod, value: unknown, request: u
       return null;
     }
     case 'draft': return draftProblem(value as DraftContent, request as DraftRequest);
+    case 'reviseDraft': return reviseProblem(value as ReviseContent, request);
     case 'proposeChanges': return changesProblem(value as ProposalContent, request as ProposalRequest);
     case 'proposeSplit': return splitProblem(value as SplitContent) ?? changesProblem(value as SplitContent, request as SplitRequest);
     default: return null;
@@ -118,7 +120,7 @@ export const FIELD_LABELS: Record<string, string> = {
   ac: '인수 조건', after: '바꿀 값', agreedBy: '합의 주체', alternatives: '대안', area: '영역', assignee: '담당 Agent', assigneeAgent: '담당 Agent',
   background: '배경', basis: '근거', before: '이전 값', change: '변경 내용', checklist: '체크리스트', choice: '선택', claude: 'Claude 의견', claudeOps: 'Claude 변경안',
   codex: 'Codex 의견', codexOps: 'Codex 변경안', conditionJudgements: '조건부 선호 판단', conf: '신뢰도', confidence: '신뢰도', conflictGroup: '충돌 묶음',
-  constraintId: '기술 제약 번호', constraints: '제약', content: '내용', decisions: '기술 결정', delivered: '전달 여부', depType: '선후 관계 종류', deps: '선후 관계',
+  constraintId: '기술 제약 번호', constraints: '제약', content: '내용', decisions: '기술 결정', delivered: '전달 여부', depType: '선후 관계 종류', deps: '선후 관계', depsAdd: '더하거나 바꿀 선후 관계', depsRemove: '뺄 선후 관계',
   design: '설계', designItems: '설계 항목', dev: '개발', docs: '문서', domain: '주 영역', doneCond: '완료 조건', effort: '노력 수준', errors: '오류 처리',
   est: '예상 시간', estHours: '예상 시간', field: '바꿀 항목', files: '파일', given: '전제', grades: '등급', hi: '비관 시간', hiHours: '비관 시간',
   inputs: '입력', itemKey: '설계 항목 키', items: '항목', judgedAt: '판단 시각', judgedRules: '판단 기록', kind: '종류', lo: '낙관 시간', loHours: '낙관 시간',

@@ -208,6 +208,142 @@ export type ClaimedJob = {
         })[];
       };
     };
+    revise?: {
+      revision: number;
+      targets: (string)[];
+      instruction: string;
+      holds: ({
+        ref: string;
+        rule: "revert" | "contract" | "refactor";
+        reason: string;
+      })[];
+      draft: {
+        phases: ({
+          ref: string;
+          title: string;
+        })[];
+        wps: ({
+          ref: string;
+          phaseRef: string;
+          title: string;
+        })[];
+        tasks: ({
+          ref: string;
+          wpRef: string;
+          title: string;
+          workType: WorkType;
+          primaryDomain: Domain;
+          relatedDomains: (Domain)[];
+          priority: number;
+          assigneeAgent: Agent;
+          verifierAgent: Agent;
+          estimate: {
+            independentEstimates?: {
+              Claude: {
+                estHours: number;
+                loHours: number;
+                hiHours: number;
+                tokensK?: number;
+                confidence: Confidence;
+                basis: string;
+              };
+              Codex: {
+                estHours: number;
+                loHours: number;
+                hiHours: number;
+                tokensK?: number;
+                confidence: Confidence;
+                basis: string;
+              };
+            };
+            estHours: number;
+            loHours: number;
+            hiHours: number;
+            tokensK?: number;
+            confidence: Confidence;
+            basis: string;
+            agreedBy: (Agent)[];
+          };
+          overview?: {
+            purpose: string;
+            background: string;
+            scope: (string)[];
+            out: (string)[];
+            precond: string;
+            doneCond: string;
+          };
+          spec?: {
+            req: (string)[];
+            work: (string)[];
+            steps: (string)[];
+            inputs: (string)[];
+            outputs: (string)[];
+            files: (string)[];
+            constraints: (string)[];
+            errors: (string)[];
+            docs: (string)[];
+            verify: (string)[];
+          };
+          ac?: ({
+            given: string;
+            when: string;
+            then: string;
+            method: string;
+          })[];
+          outputs: ({
+            name: string;
+            kind: string;
+            required: boolean;
+            verify: string;
+            delivered: boolean;
+          })[];
+          checklist: ({
+            content: string;
+            required: boolean;
+            verifyMethod?: string | null;
+          })[];
+          grades: {
+            dev: {
+              modelId: string;
+              effort: string;
+              reason: string;
+            };
+            qa: {
+              modelId: string;
+              effort: string;
+              reason: string;
+            };
+          };
+          subagents: {
+            dev: (Id)[];
+            qa: (Id)[];
+            basis: string;
+          };
+          splitBasis: string;
+          judgedRules?: {
+            schemaVersion: 1;
+            items: ({
+              rule: "revert" | "contract" | "refactor";
+              result: "met" | "not_met";
+              agreedBy: (Agent)[];
+              basis: string;
+              judgedAt: Timestamp;
+              sourceRef: string;
+            })[];
+          };
+          conflictGroup: string | null;
+          designItems: ({
+            itemKey: string;
+            change: string;
+          })[];
+        })[];
+        deps: ({
+          predRef: string;
+          succRef: string;
+          depType: DepType;
+        })[];
+      };
+    };
   };
 } | {
   id: Id;
@@ -1737,7 +1873,7 @@ export interface Operations {
       };
       body: {
         fence: number;
-        stepKey: "check" | "unzip" | "repo" | "codex" | "claude" | "cross" | "tech" | "draft" | "rejudge" | "approve" | "diff" | "impact" | "cp";
+        stepKey: "check" | "unzip" | "repo" | "codex" | "claude" | "cross" | "tech" | "draft" | "rejudge" | "revise" | "approve" | "diff" | "impact" | "cp";
         status: StepStatus;
         at: Timestamp;
         note?: string;
@@ -3056,6 +3192,167 @@ export interface Operations {
       };
     };
   };
+  /** 「부분 수정」 결과(2026-12-02 owner 결정). 바뀐 Task·새 Task(합의 추정·판단 포함)와 고친 뒤 관계 전체. 서버가 수정 범위를 검사하고 새 초안 revision으로 저장 */
+  submitRevise: {
+    request: {
+      params: {
+        jobId: Id;
+      };
+      body: {
+        fence: number;
+        revision: number;
+        tasks: ({
+          ref: string;
+          wpRef: string;
+          title: string;
+          workType: WorkType;
+          primaryDomain: Domain;
+          relatedDomains: (Domain)[];
+          priority: number;
+          assigneeAgent: Agent;
+          verifierAgent: Agent;
+          estimate: {
+            independentEstimates?: {
+              Claude: {
+                estHours: number;
+                loHours: number;
+                hiHours: number;
+                tokensK?: number;
+                confidence: Confidence;
+                basis: string;
+              };
+              Codex: {
+                estHours: number;
+                loHours: number;
+                hiHours: number;
+                tokensK?: number;
+                confidence: Confidence;
+                basis: string;
+              };
+            };
+            estHours: number;
+            loHours: number;
+            hiHours: number;
+            tokensK?: number;
+            confidence: Confidence;
+            basis: string;
+            agreedBy: (Agent)[];
+          };
+          overview?: {
+            purpose: string;
+            background: string;
+            scope: (string)[];
+            out: (string)[];
+            precond: string;
+            doneCond: string;
+          };
+          spec?: {
+            req: (string)[];
+            work: (string)[];
+            steps: (string)[];
+            inputs: (string)[];
+            outputs: (string)[];
+            files: (string)[];
+            constraints: (string)[];
+            errors: (string)[];
+            docs: (string)[];
+            verify: (string)[];
+          };
+          ac?: ({
+            given: string;
+            when: string;
+            then: string;
+            method: string;
+          })[];
+          outputs: ({
+            name: string;
+            kind: string;
+            required: boolean;
+            verify: string;
+            delivered: boolean;
+          })[];
+          checklist: ({
+            content: string;
+            required: boolean;
+            verifyMethod?: string | null;
+          })[];
+          grades: {
+            dev: {
+              modelId: string;
+              effort: string;
+              reason: string;
+            };
+            qa: {
+              modelId: string;
+              effort: string;
+              reason: string;
+            };
+          };
+          subagents: {
+            dev: (Id)[];
+            qa: (Id)[];
+            basis: string;
+          };
+          splitBasis: string;
+          judgedRules?: {
+            schemaVersion: 1;
+            items: ({
+              rule: "revert" | "contract" | "refactor";
+              result: "met" | "not_met";
+              agreedBy: (Agent)[];
+              basis: string;
+              judgedAt: Timestamp;
+              sourceRef: string;
+            })[];
+          };
+          conflictGroup: string | null;
+          designItems: ({
+            itemKey: string;
+            change: string;
+          })[];
+        })[];
+        deps: ({
+          predRef: string;
+          succRef: string;
+          depType: DepType;
+        })[];
+        judgements: ({
+          target: string;
+          judgedRules: {
+            schemaVersion: 1;
+            items: ({
+              rule: "revert" | "contract" | "refactor";
+              result: "met" | "not_met";
+              agreedBy: (Agent)[];
+              basis: string;
+              judgedAt: Timestamp;
+              sourceRef: string;
+            })[];
+          };
+        })[];
+        disagreements: ({
+          target: string;
+          rule: "revert" | "contract" | "refactor";
+          results: {
+            Claude: "met" | "not_met";
+            Codex: "met" | "not_met";
+          };
+          bases?: {
+            Claude?: string;
+            Codex?: string;
+          };
+          rejudgedAt?: Timestamp;
+        })[];
+      };
+      epoch: number;
+      idempotencyKey: string;
+    };
+    responses: {
+      201: {
+        revision: number;
+      };
+    };
+  };
   /** 기술 결정 제안(근거·대안)과 조건부 선호별 조건 충족 판단. 등록한 조건부 제약마다 판단이 정확히 하나 필요 */
   submitTechProposals: {
     request: {
@@ -3382,6 +3679,7 @@ export const OPERATIONS = {
   requestReplan: { method: 'POST', path: '/api/planning/replans', content: 'json', statuses: { 201: true, 202: true } },
   submitDraft: { method: 'POST', path: '/api/planning/bootstrap/{jobId}/draft', content: 'json', statuses: { 201: true } },
   submitRejudge: { method: 'POST', path: '/api/planning/bootstrap/{jobId}/rejudge', content: 'json', statuses: { 201: true } },
+  submitRevise: { method: 'POST', path: '/api/planning/bootstrap/{jobId}/revise', content: 'json', statuses: { 201: true } },
   submitTechProposals: { method: 'POST', path: '/api/planning/bootstrap/{jobId}/tech', content: 'json', statuses: { 201: false } },
   createPlanningSession: { method: 'POST', path: '/api/planning/sessions', content: 'json', statuses: { 201: true } },
   submitPlanningAnalysis: { method: 'POST', path: '/api/planning/sessions/{id}/analyses', content: 'json', statuses: { 201: false } },

@@ -1,7 +1,7 @@
 import { iso, systemState, type Db } from './db.ts';
 import { substantive } from './ledger.ts';
 import { inputHead, splitSettings } from './service.ts';
-import { draftSplitSummary, type StoredDraft } from './draft.ts';
+import { draftHolds, draftSplitSummary, type StoredDraft } from './draft.ts';
 import { jobView, type PlanningJob } from './jobs.ts';
 import { BOOT_STEPS, INPUT_STEPS } from './steps.ts';
 import { bootProgress } from './progress.ts';
@@ -38,7 +38,7 @@ export async function decisions(db: Db, projectId: string) {
 
 /** 저장 때 붙인 Task별 hash는 서버 내부 값이라 응답에서 뺀다(판단 기록 안의 subjectHash는 보인다). */
 function publicDraft(draft: StoredDraft) {
-  return { phases: draft.phases, wps: draft.wps, deps: draft.deps, ...(draft.disagreements?.length && { disagreements: draft.disagreements }), tasks: draft.tasks.map((task) => {
+  return { phases: draft.phases, wps: draft.wps, deps: draft.deps, ...(draft.disagreements?.length && { disagreements: draft.disagreements }), ...(draft.revised && { revised: draft.revised }), tasks: draft.tasks.map((task) => {
     const copy: Partial<typeof task> = { ...task };
     delete copy.subjectHash;
     return copy;
@@ -103,13 +103,19 @@ export async function projectState(db: Db) {
     "select revision,content from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1", [job.id])).rows[0] : undefined;
   if (!job) throw new Error('초기 분석 작업이 없는 boot 프로젝트');
   // 「의견 다른 항목만 다시 판단」 단계는 팀장이 처음 요청할 때 생긴다. 있으면 초안 작성과 팀장 승인 사이에 보인다.
-  const hasRejudge = Boolean((await db.query("select 1 from planning_job_steps where job=$1 and step_key='rejudge'", [job.id])).rowCount);
-  const boot = await view(db, job, hasRejudge ? [...BOOT_STEPS.slice(0, -1), 'rejudge', 'approve'] : BOOT_STEPS);
+  // 「부분 수정」 단계도 같다(2026-12-02 owner 결정).
+  const requested = new Set((await db.query<{ step_key: string }>("select step_key from planning_job_steps where job=$1 and step_key in ('rejudge','revise')", [job.id])).rows.map((r) => r.step_key));
+  const boot = await view(db, job, [...BOOT_STEPS.slice(0, -1), ...(['rejudge', 'revise'] as const).filter((k) => requested.has(k)), 'approve']);
   return {
     state: 'boot' as const, ...registered,
     bootstrap: { ...boot, progress: await bootProgress(db, { ...job, fail: boot.fail as { code?: string; reason?: string } | null }, boot.steps), decisions: await decisions(db, p.id), revision: draft?.revision ?? null,
       // 분할 점검 요약은 읽을 때 지금 규칙·설정으로 다시 센다. 저장된 split_check는 등록 당시 값이라
       // 점검 규칙을 고친 뒤(예: 제목 속 파일 경로의 /) 이미 있던 초안에 낡은 의심이 남는다(2026-11-30 운영 r1).
-      draft: draft ? { ...publicDraft(draft.content), splitCheck: draftSplitSummary(draft.content, await splitSettings(db)) } : null },
+      // holds: 지금 승인을 막는 (Task, 규칙). 「부분 수정」이 기본으로 고를 Task다(2026-12-02 owner 결정).
+      draft: draft ? await (async () => {
+        const settings = await splitSettings(db);
+        return { ...publicDraft(draft.content), splitCheck: draftSplitSummary(draft.content, settings),
+          holds: draftHolds(draft.content, settings).map(({ ref, rule, code }) => ({ ref, rule, code })) };
+      })() : null },
   };
 }
