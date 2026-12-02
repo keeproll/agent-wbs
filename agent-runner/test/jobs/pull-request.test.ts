@@ -2,7 +2,7 @@
 // 실제 M4 GitHub 계층(createGitHubClient)을 fake GitHub 서버에 붙여 시험한다.
 // fix2(Codex 통합 리뷰 P2·P3): 외부 쓰기 직전마다 소유·중단을 확인하고, push 전에 M4 쓰기 관문을 거친다.
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiError } from '../../src/api/client.ts';
 import { bindTaskCheck, ExternalWriteBlockedError, openPullRequest, PushedThenStoppedError, serverWriteGuard } from '../../src/jobs/task-check.ts';
 import { createGitHubClient, DeployKeyError, GitHubError, type WriteOperation } from '../../src/github/client.ts';
@@ -11,6 +11,7 @@ import type { PushGate } from '../../src/git/repository.ts';
 import { Secret } from '../../src/security/secret.ts';
 import { commit, file, fixture } from '../ci/int-fixture.ts';
 import { startFakeGitHub, type FakeGitHub } from '../fakes/github/server.ts';
+import { TestCollectionError } from '../../src/ci/collect-tests.ts';
 
 const BRANCH = 'agent/TASK-0001-h1';
 let fake: FakeGitHub;
@@ -98,6 +99,31 @@ async function newWork(f: Awaited<ReturnType<typeof fixture>>) {
   await file(join(work, 'review-new'), 'new');
   return commit(work);
 }
+
+test('① 실패 보고는 실패 단계의 마지막 stderr를 가리고 끝 4000자까지 보낸다', async () => {
+  const f = await fixture(BRANCH);
+  try {
+    await newWork(f);
+    const api = vi.fn(async (operation: string, request: unknown) => {
+      expect(request).toBeDefined();
+      return { status: 200, body: operation === 'startCiRun' ? { id: 'ci-run' } : undefined };
+    });
+    const check = bindTaskCheck({ repo: f.repo, github: null, worktree: () => ({ id: 'review-work', branch: 'agent/review-work' }),
+      execution: { heavy: f.deps.heavy, command: async () => ({ code: 0, stdout: '', stderr: '' }) } as never,
+      runner: { outbox: { enqueue: async () => ({ request: { idempotencyKey: 'fake' } }) } } as never, api: api as never,
+      launch: () => ({ file: 'fake', args: [], cwd: f.root, env: {}, stdin: '' }),
+      collectTests: async () => { throw new TestCollectionError(`${'x'.repeat(5000)}\nTOKEN=fake-secret-value 마지막 수집 실패`); },
+      observeMainPipeline: async () => undefined });
+    await check({ job: fixtureJob(f), output: { attemptId: 'attempt' }, epoch: 1, signal: new AbortController().signal, messages: [] } as never);
+    const updates = api.mock.calls.filter(([operation]) => operation === 'updateCiRun');
+    expect(updates.at(-1)).toEqual(['updateCiRun', expect.objectContaining({ body: expect.objectContaining({
+      status: 'fail', failScope: 'baseline', logExcerpt: expect.stringContaining('TOKEN=[REDACTED] 마지막 수집 실패'),
+    }) })]);
+    expect(JSON.stringify(updates)).not.toContain('fake-secret-value');
+    const request = updates.at(-1)?.[1] as { body: { logExcerpt: string } };
+    expect(request.body.logExcerpt).toHaveLength(4000);
+  } finally { await f.close(); }
+});
 const fixtureJob = (f: Awaited<ReturnType<typeof fixture>>) => ({ ...job, payload: { ...job.payload, branch: f.request.branch } });
 
 // Codex 리뷰 P2-1 재현(abort-during-import)의 반대 단언.

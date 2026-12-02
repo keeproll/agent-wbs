@@ -1,9 +1,9 @@
 // 조정자 결정 2: ① 시험 목록 수집 기본 구현. 형식이 맞지 않으면 추측하지 않고 「수집 불가」.
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { createTestCollector, listCommand, parsePlaywrightList, parseVitestList, type CollectExecute } from '../../src/ci/collect-tests.ts';
+import { createTestCollector, listCommand, parsePlaywrightList, parseVitestList, TestCollectionError, type CollectExecute } from '../../src/ci/collect-tests.ts';
 import { createRunCommand, probeEnv } from '../../src/readiness/command.ts';
 
 const roots: string[] = [];
@@ -21,6 +21,53 @@ test.each([
 ] as const)('목록 명령: %s (--json은 맨 끝)', async (_name, scripts, argv, expected) => {
   expect((await listCommand(argv, await project(scripts))).argv).toEqual(expected);
 });
+
+test.each(['--dir', '-C'])('하위 폴더 %s: pnpm이 하위 프로젝트를 쓰고 실행 cwd는 루트에 둔다', async option => {
+  const cwd = await project({ 'test:unit': 'jest' });
+  const src = join(cwd, 'src');
+  await mkdir(src);
+  await writeFile(join(src, 'package.json'), JSON.stringify({ scripts: { 'test:unit': 'vitest run' } }));
+  const execute = vi.fn<CollectExecute>(async () => ({ code: 0, stdout: JSON.stringify([{ name: 'a', file: join(src, 't.test.ts') }]), stderr: '' }));
+  const argv = ['pnpm', option, 'src', 'run', 'test:unit'];
+  expect(await createTestCollector(execute)(argv, cwd)).toEqual(['t.test.ts::a']);
+  expect(execute).toHaveBeenCalledWith(['pnpm', '--dir', 'src', 'exec', 'vitest', 'list', '--json'], cwd, undefined);
+  expect((await listCommand(['pnpm', option, './src', 'test:unit'], cwd)).argv).toContain('list');
+});
+
+test.each([
+  [null, '실행 시간 초과'], [125, '내부 실행 중단'], [126, '실행할 수 없음'], [127, '명령 없음'], [143, '종료 신호'],
+  [2, 'awbs-agent-exec: --home 폴더 오류'], [1, 'sudo: 계정 전환 실패'],
+] as const)('목록 실행 환경 오류(%s)는 Task 형식 오류로 분류하지 않는다', async (code, stderr) => {
+  const cwd = await project({ test: 'vitest run' });
+  const error = await createTestCollector(async () => ({ code, stdout: '', stderr }))(['pnpm', 'test'], cwd).catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(TestCollectionError);
+  expect((error as Error).message).toContain(stderr);
+});
+
+test.each(['../x', 'src/../src', '/tmp', '', 'C:\\outside', '..\\outside'])('하위 폴더 %j는 수집 전에 거부한다', async dir => {
+  await expect(listCommand(['pnpm', '--dir', dir, 'run', 'test'], await project({ test: 'vitest' }))).rejects.toThrow('pnpm 폴더');
+});
+
+test('하위 폴더가 작업 폴더 밖으로 향하는 링크면 거부한다', async () => {
+  const cwd = await project({});
+  const outside = await project({ test: 'vitest' });
+  await symlink(outside, join(cwd, 'src'));
+  await expect(listCommand(['pnpm', '-C', 'src', 'test'], cwd)).rejects.toThrow('작업 폴더 밖');
+});
+
+test('실제 vitest: 시험 파일 0건 + --passWithNoTests는 성공한 빈 목록이다', async () => {
+  const cwd = await project({ test: 'vitest run --passWithNoTests' });
+  const runner = resolve(import.meta.dirname, '../..');
+  const run = createRunCommand({ env: probeEnv(process.env), timeoutMs: 60_000 });
+  const execute: CollectExecute = async argv => {
+    const result = await run(process.execPath, [join(runner, 'node_modules/vitest/vitest.mjs'), ...argv.slice(3, -1), '--root', cwd, '--json']);
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim()).toBe('[]');
+    return result;
+  };
+  expect(await createTestCollector(execute)(['pnpm', 'test'], cwd)).toEqual([]);
+}, 60_000);
 
 test.each([
   ['pnpm이 아님', { test: 'vitest' }, ['npm', 'test']],
@@ -56,6 +103,13 @@ test('수집기는 같은 실행기로 목록 명령을 돌리고, 0이 아닌 �
   expect(execute).toHaveBeenCalledWith(['pnpm', 'exec', 'vitest', 'list', '--json'], cwd, undefined);
   execute.mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'x' });
   await expect(createTestCollector(execute)(['pnpm', 'test'], cwd)).rejects.toThrow('종료 코드 1');
+  execute.mockResolvedValueOnce({ code: 1, stdout: '', stderr: `${'x'.repeat(5000)}\nTOKEN=fake-secret-value 마지막 오류` });
+  const error = await createTestCollector(execute)(['pnpm', 'test'], cwd).catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(Error);
+  const message = (error as Error).message;
+  expect(message).toContain('TOKEN=[REDACTED] 마지막 오류');
+  expect(message).not.toContain('fake-secret-value');
+  expect(message.length).toBeLessThan(4100);
   execute.mockResolvedValueOnce({ code: 0, stdout: JSON.stringify([{ name: 'a', file: 't.ts' }, { name: 'a', file: 't.ts' }]), stderr: '' });
   await expect(createTestCollector(execute)(['pnpm', 'test'], cwd)).rejects.toThrow('두 번');
 });

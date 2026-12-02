@@ -4,7 +4,8 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { buildLaunch } from '../../src/cli/args.ts';
-import { agentControl, dedicatedUserIsolation, type DedicatedUserConfig } from '../../src/cli/dedicated-user.ts';
+import { agentControl, dedicatedCommand, dedicatedUserIsolation, type DedicatedUserConfig } from '../../src/cli/dedicated-user.ts';
+import { createTestCollector } from '../../src/ci/collect-tests.ts';
 
 /**
  * 실행 래퍼(scripts/isolation/awbs-agent-exec.sh)를 실제 bash로 돌린다. 실제 계정·sudo는 쓰지 않는다.
@@ -254,6 +255,27 @@ describe.skipIf(!usable)('awbs-agent-exec 실행 래퍼(bash, 실제 실행)', (
     expect(r.code, r.stderr).toBe(0);
     got = recorded();
     expect(got.args).toEqual(['list']);
+  });
+
+  test.each(['--dir', '-C'])('ci-run 수집기 %s: 루트 HOME을 쓰고 pnpm에 하위 프로젝트를 넘긴다', async option => {
+    const src = join(worktree, 'src');
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, 'package.json'), JSON.stringify({ scripts: { 'test:unit': 'vitest run' } }));
+    const pnpm = join(area, 'cli', 'pnpm', '1.0.0', 'bin', 'pnpm');
+    const originalPnpm = readFileSync(pnpm, 'utf8');
+    // pnpm 자리의 시험 도구는 래퍼가 넘긴 cwd·HOME·인자를 검사한 뒤 목록만 낸다.
+    writeExec(pnpm, `#!/bin/bash\n[[ $PWD == '${worktree}' && $HOME == '${worktree}/.awbs-home' ]] || exit 90\n[[ $* == '--dir src exec vitest list --json' ]] || exit 91\nprintf '%s' '[{"name":"one","file":"${src}/test/a.test.ts"}]'\n`);
+    try {
+      const collect = createTestCollector(async (argv, cwd) => {
+        const launch = dedicatedCommand({ user: me, root: area, exec, sudo },
+          { file: argv[0] ?? '', args: argv.slice(1), cwd, env: {}, stdin: '' }, realpathSync);
+        const result = spawnSync(launch.file, launch.args, { env: launch.env, encoding: 'utf8' });
+        expect(result.status, result.stderr).toBe(0);
+        return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+      });
+      expect(await collect(['pnpm', option, 'src', 'run', 'test:unit'], worktree)).toEqual(['test/a.test.ts::one']);
+      expect(existsSync(join(src, '.awbs-home'))).toBe(false);
+    } finally { writeExec(pnpm, originalPnpm); }
   });
 
   test.each([

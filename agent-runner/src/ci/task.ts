@@ -3,6 +3,7 @@ import type { GitRepository, RejectedPath, TaskReviewChange } from '../git/repos
 import type { CommandResult } from '../readiness/command.ts';
 import type { HeavySemaphore } from '../resources/heavy.ts';
 import { createRedactor, type Redact } from '../security/redact.ts';
+import { TestCollectionError } from './collect-tests.ts';
 import { parsePipeline, PIPELINE_PATH, stepList, TASK_STEPS, undefinedMessage, undefinedSteps, unreadableMessage, type Pipeline } from './pipeline.ts';
 
 export interface TaskCheckStep {
@@ -26,6 +27,8 @@ export interface TaskCheckResult {
   note?: string;
   /** 「빌드·검사 정의」 Task의 새 정의가 쓸 수 없는 상태(해석 실패·명령 미정)다. Task 탓 실패라 Agent가 같은 흐름에서 고친다. */
   definitionProblem?: string;
+  /** 수집기의 형식·목록 오류다. 실행 환경 예외와 구분해 Task 재작업으로 보고한다. */
+  testCollectionProblem?: string;
   rejectedPaths: RejectedPath[];
   flakyCandidates: string[];
   testReview: {
@@ -56,6 +59,12 @@ export interface TaskCheckOptions {
 
 interface Snapshot { id: string; path: string; sha: string }
 const message = (error: unknown) => error instanceof Error ? error.message : '검사를 실행하지 못했습니다.';
+
+/** 마지막 실패 시도의 stderr만 비밀값을 가린 뒤 끝 4000자까지 보고한다. */
+export function taskFailureExcerpt(result: Pick<TaskCheckResult, 'steps' | 'failStep'>): string {
+  const stderr = result.steps.find(step => step.name === result.failStep)?.attempts.at(-1)?.stderr ?? '';
+  return createRedactor()(stderr).slice(-4000);
+}
 
 /** M7-06이 부를 ① 경로다. pass는 기계 검사 결과이며 QA의 명시적 확인을 대신하지 않는다. */
 export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, collectTests, basis, pipelineTask = false, redact = createRedactor(), signal }: TaskCheckOptions): Promise<TaskCheckResult> {
@@ -193,7 +202,14 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
       current.status = 'pass';
       current.attempts.push({ code: 0, stdout: JSON.stringify(identifiers), stderr: '' });
       return true;
-    } catch (error) { fail(current.name, error); return false; }
+    } catch (error) {
+      if (error instanceof TestCollectionError && phase === 'after') {
+        result.testCollectionProblem = message(error);
+        if (pipelineTask) result.definitionProblem = message(error);
+      }
+      fail(current.name, error);
+      return false;
+    }
     finally { current.durationMs = Math.max(0, Math.round(performance.now() - started)); }
   };
   let preparing = 'runner:baseline-install';

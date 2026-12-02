@@ -1,7 +1,7 @@
 import type { ApiClient } from '../api/client.ts';
 import type { Runner } from '../api/runner.ts';
 import type { Launch } from '../cli/isolation.ts';
-import { runTaskCheck, type TaskCheckOptions, type TaskCheckResult } from '../ci/task.ts';
+import { runTaskCheck, taskFailureExcerpt, type TaskCheckOptions, type TaskCheckResult } from '../ci/task.ts';
 import { createTestCollector } from '../ci/collect-tests.ts';
 import { GitHubError, type GitHubClient } from '../github/client.ts';
 import { pushGate, serverWriteGuard, type OwnershipGuard } from '../github/write-gate.ts';
@@ -165,8 +165,10 @@ export function bindTaskCheck(d: TaskCheckDeps) {
       ...(pullRequest && { pr: pullRequest.number, prHead: pullRequest.head }),
       baseSha: result.baseSha, headSha: result.headSha, pipelineSha: result.pipelineSha } }, signal);
     await reportEvent(d, 'updateCiRun', { epoch, params: { id: run.body.id }, body: { fence: job.fence, status: 'run' } }, signal);
+    const logExcerpt = taskFailureExcerpt(result);
     await reportEvent(d, 'updateCiRun', { epoch, params: { id: run.body.id }, body: { fence: job.fence, status: result.status,
       steps: result.steps.map(({ name, status, durationMs }) => ({ name, status, durationMs })),
+      ...(logExcerpt && { logExcerpt }),
       ...(result.failScope && { failScope: result.failScope }), ...(result.note && { note: result.note }) } }, signal);
     // GitHub가 연결되지 않았으면 push하지 않는다. 관문(원격·배포 키 확인)을 거칠 수 없는 외부 쓰기는 하지 않는다.
     // PR도 없으므로 서버는 'PR 정보가 필요합니다'로 통합을 보류한다.
