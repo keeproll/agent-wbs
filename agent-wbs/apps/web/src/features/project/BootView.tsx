@@ -12,7 +12,7 @@
  * - 승인·재분석은 화면이 본 초안 revision을 보낸다. 그사이 새 초안이 왔으면 409 충돌이고, 본 적 없는 새 초안을 자동으로 승인하지 않는다(UAT-PROJECT-07).
  */
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { readableRunnerLog, RUN_FAILURE_COPY, type RunFailureKind } from '@awbs/shared';
 import { Link, useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
@@ -112,8 +112,12 @@ export function BootView({ project }: { project: BootProject }) {
    */
   const [techDirty, setTechDirty] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
-  const [altDirty, setAltDirty] = useState(false);
-  useEditGuard(techDirty || draftDirty || altDirty);
+  // 팀장 대안 편집기는 여러 행에서 동시에 열 수 있어 결정 id별로 모은다. 한 행을 닫아도 다른 행의 보호가 풀리지 않는다(PR #52 리뷰 P2-2).
+  const [altDirty, setAltDirty] = useState<Record<string, boolean>>({});
+  const onAltDirty = useCallback((id: string, dirty: boolean) => {
+    setAltDirty((cur) => (Boolean(cur[id]) === dirty ? cur : { ...cur, [id]: dirty }));
+  }, []);
+  useEditGuard(techDirty || draftDirty || Object.values(altDirty).some(Boolean));
 
   return (
     <div className="page scroll">
@@ -178,7 +182,7 @@ export function BootView({ project }: { project: BootProject }) {
           {[...b.logs].reverse().slice(0, 8).map((l, i) => <div key={`${l.at}-${String(i)}`} className="rpt-li"><span className="mono muted">{formatDateTime(l.at)}</span><span>{readableRunnerLog(l.text)}</span></div>)}
         </section>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-          {b.decisions.length > 0 && <TechPanel project={project} techStep={stepOf('tech')} onDirty={setTechDirty} onAltDirty={setAltDirty} />}
+          {b.decisions.length > 0 && <TechPanel project={project} techStep={stepOf('tech')} onDirty={setTechDirty} onAltDirty={onAltDirty} />}
           <DraftPanel project={project} onDirty={setDraftDirty} />
         </div>
       </div>
@@ -230,7 +234,7 @@ function BootFailure({ project, kind, stepLabel, onCancel }: { project: BootProj
 }
 
 /** UI-02C 기술 결정 확정 */
-function TechPanel({ project, techStep, onDirty, onAltDirty }: { project: BootProject; techStep: StepStatus | undefined; onDirty: (dirty: boolean) => void; onAltDirty: (dirty: boolean) => void }) {
+function TechPanel({ project, techStep, onDirty, onAltDirty }: { project: BootProject; techStep: StepStatus | undefined; onDirty: (dirty: boolean) => void; onAltDirty: (id: string, dirty: boolean) => void }) {
   const { client } = useApi();
   const queryClient = useQueryClient();
   const b = project.bootstrap;
@@ -249,9 +253,14 @@ function TechPanel({ project, techStep, onDirty, onAltDirty }: { project: BootPr
   const altOf = (id: string, from: Record<string, string> = alts) => (from[id] ?? '').trim();
   const dirty = Object.keys(chosen).length > 0;
   useReportDirty(dirty, onDirty);
-  const { restoreOffer } = useSessionDraft<{ picks: Record<string, Pick>; alts: Record<string, string> }>({
+  // 이전 판은 선택만 {결정 id: 선택} 모양으로 보관했다. 그 기록도 복원한다(PR #52 리뷰 P2-1).
+  const { restoreOffer } = useSessionDraft<{ picks: Record<string, Pick>; alts: Record<string, string> } | Record<string, Pick>>({
     id: `project:boot:tech:${b.jobId}`, label: '기술 결정 승인 · 반려 선택', value: dirty ? { picks: chosen, alts } : null,
-    onRestore: (data) => { setPicks(data.picks); setAlts(data.alts); },
+    onRestore: (data) => {
+      const current = 'picks' in data && typeof data.picks === 'object';
+      setPicks(current ? (data as { picks: Record<string, Pick> }).picks : data as Record<string, Pick>);
+      setAlts(current ? (data as { alts?: Record<string, string> }).alts ?? {} : {});
+    },
   });
   const refresh = () => { void invalidateTopics(queryClient, ['project']); };
 
@@ -343,13 +352,14 @@ function TechPanel({ project, techStep, onDirty, onAltDirty }: { project: BootPr
  * 고칠 수 있을 때(초안 승인 대기·분석 실패)만 「대안 적기 · 고치기」를 보인다. 저장하면 지금 초안은 바뀌기 전 결정으로 만든 것이라
  * 승인되지 않고, 「재분석 요청」(또는 실패 시 「다시 시도」)이 대안을 실어 다시 분석한다.
  */
-function LeadAlternative({ project, decision, editable, onDirty }: { project: BootProject; decision: Decision; editable: boolean; onDirty: (dirty: boolean) => void }) {
+function LeadAlternative({ project, decision, editable, onDirty }: { project: BootProject; decision: Decision; editable: boolean; onDirty: (id: string, dirty: boolean) => void }) {
   const { client } = useApi();
   const queryClient = useQueryClient();
   const [text, setText] = useState<string | null>(null);
   const current = decision.leadAlternative ?? '';
   const open = text !== null && editable;
-  useReportDirty(open && text.trim() !== current, onDirty);
+  const reportDirty = useCallback((dirty: boolean) => { onDirty(decision.id, dirty); }, [onDirty, decision.id]);
+  useReportDirty(open && text.trim() !== current, reportDirty);
   const refresh = () => { void invalidateTopics(queryClient, ['project']); };
   const reloadProject = useProjectReload();
   const save = useSave<ResponseOf<'setTechAlternative'>, { alternative: string; updatedAt: string }>({

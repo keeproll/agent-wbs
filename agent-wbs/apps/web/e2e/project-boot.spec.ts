@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { errorBody, fakeApi, hold, json, RUNNER, type FakeApi } from './support/fake-api.ts';
 import { NODES, TASKS } from './support/wbs-fixture.ts';
-import { activeProject, bootProject, DECISIONS, PREVIEW, PROJECT_ID, steps, T0 } from './support/project-fixtures.ts';
+import { activeProject, bootProject, DECISIONS, JOB_ID, PREVIEW, PROJECT_ID, steps, T0 } from './support/project-fixtures.ts';
 
 async function openBoot(page: Page, project: ReturnType<typeof bootProject>): Promise<FakeApi> {
   const api = await fakeApi(page, { project });
@@ -341,4 +341,39 @@ test('M3-08 재리뷰 P2: 최신 불러오기 중 Esc로 닫으면 늦은 응답
   await expect(changed).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-td="TD-03"]').getByRole('button', { name: '승인', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('최신 내용을 불러왔습니다. 내 변경은 적용되지 않았습니다.')).toHaveCount(0);
+});
+
+// PR #52 Codex 리뷰 P2-1: 이전 판에서 보관한 선택(모양 {결정 id: 선택})을 복원해도 화면이 깨지지 않는다.
+test('이전 판에서 보관한 기술 결정 선택도 복원된다', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await fakeApi(page, { project: bootProject({ steps: steps('tech'), decisions: DECISIONS }) });
+  await page.addInitScript(({ jobId }) => {
+    window.name = 'awbs-tab:review-tab';
+    sessionStorage.setItem('awbs.tab', 'review-tab');
+    sessionStorage.setItem(`awbs.draft:project:boot:tech:${jobId}`, JSON.stringify({
+      tabId: 'review-tab', savedAt: Date.now(), path: '/project', label: '기술 결정 승인 · 반려 선택', data: { d3: 'reject', d5: 'approve' },
+    }));
+  }, { jobId: JOB_ID });
+  await page.goto('/project');
+  const offer = page.getByRole('region', { name: /기술 결정 승인 · 반려 선택 — 저장하지 못한 초안/ });
+  await offer.getByRole('button', { name: '복원', exact: true }).click();
+  await expect(page.getByRole('region', { name: '기술 결정 확정', exact: true })).toBeVisible();
+  await expect(page.locator('[data-td="TD-03"]').getByRole('button', { name: '반려', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(errors).toEqual([]);
+});
+
+// PR #52 Codex 리뷰 P2-2: 대안 두 행을 고치다 한 행만 닫아도 나머지 행의 저장 안 한 입력을 지킨다.
+test('대안을 두 행에서 고치다가 한 행만 닫아도 나머지 입력을 보호한다', async ({ page }) => {
+  const rejected = DECISIONS.map((d) => ({ ...d, status: d.status === 'pending' ? 'rejected' : d.status }));
+  await openBoot(page, bootProject({ steps: steps('approve'), decisions: rejected, draft: true }));
+  const one = page.locator('[data-td="TD-03"]');
+  const two = page.locator('[data-td="TD-05"]');
+  await one.getByRole('button', { name: '대안 적기', exact: true }).click();
+  await one.getByLabel('팀장 대안').fill('첫째 대안 보존');
+  await two.getByRole('button', { name: '대안 적기', exact: true }).click();
+  await two.getByLabel('팀장 대안').fill('둘째 대안 취소');
+  await two.getByRole('button', { name: '취소', exact: true }).click();
+  await page.getByRole('navigation').getByRole('link', { name: '설정', exact: true }).click();
+  await expect(page.getByRole('alertdialog', { name: '편집 내용 버리기' })).toBeVisible();
 });
