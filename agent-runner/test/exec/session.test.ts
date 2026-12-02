@@ -41,6 +41,9 @@ test.each(['Codex', 'Claude'] as const)('검사 정의 Task의 %s 개발·재작
     const instructions = JSON.parse(t.fake.calls().at(-1)?.stdin.split('\n')[0] ?? '') as Record<string, unknown>;
     expect(instructions.pipelineFormatGuide).toBe(PIPELINE_FORMAT_GUIDE);
     expect(String(instructions.pipelineFormatGuide)).toContain(PIPELINE_SKELETON);
+    expect(String(instructions.pipelineFormatGuide)).toContain('task의 unit·contract 명령은 pnpm [--dir <폴더>] [run] <스크립트>');
+    expect(String(instructions.pipelineFormatGuide)).toContain('시험이 아직 없으면 --passWithNoTests');
+    expect(String(instructions.pipelineFormatGuide)).toContain('Runner가 시험 목록을 수집해 시험 삭제를 잡는다');
     if (kind === 'rework') expect(instructions.pipelineFailure).toBe(failure);
   }
   await t.exec.run({ ...job, payload: { ...job.payload, agent } });

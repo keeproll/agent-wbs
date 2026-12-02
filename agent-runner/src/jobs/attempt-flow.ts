@@ -5,7 +5,7 @@ import type { Runner } from '../api/runner.ts';
 import type { ClaimedJob } from '../api/generated/client.ts';
 import type { AttemptJob, AttemptOutput, Execution } from '../exec/session.ts';
 import type { Message, ReportId } from '../state/state.ts';
-import type { TaskCheckResult } from '../ci/task.ts';
+import { taskFailureExcerpt, type TaskCheckResult } from '../ci/task.ts';
 
 type ResultReport = ApiRequest<'reportAttemptResult'>['body'];
 export type AttemptReport = Omit<ResultReport, 'fence'> & {
@@ -132,11 +132,14 @@ export class AttemptFlow {
           stopped.throwIfAborted();
           if (check.status !== 'pass') {
             const step = check.steps.find(step => step.name === check.failStep);
+            const detail = [check.failStep, taskFailureExcerpt(check)].filter(Boolean).join(': ');
+            const environmentProblem = [check.note ?? '①의 기준 또는 실행 환경을 확인해야 합니다.', detail].filter(Boolean).join(' — ');
             // 검사 정의가 기본 틀이라 실행하지 못했으면 그 문장을 그대로 남긴다(사람이 읽는 이유).
-            if (check.failScope !== 'task') throw new Error(check.note ?? '①의 기준 또는 실행 환경을 확인해야 합니다.');
-            if (!(check.rejectedPaths.length || check.definitionProblem || step?.attempts.some(a => a.code !== null && a.code !== 0))) throw new Error('①의 기준 또는 실행 환경을 확인해야 합니다.');
+            if (check.failScope !== 'task') throw new Error(environmentProblem);
+            const collectionProblem = check.failStep?.startsWith('runner:test-collection-') ? check.testCollectionProblem : undefined;
+            if (!(check.rejectedPaths.length || check.definitionProblem || collectionProblem || step?.attempts.some(a => a.code !== null && a.code !== 0))) throw new Error(environmentProblem);
             await reportEvent(d, 'reportAttemptResult', { epoch, params: { attemptId: output.attemptId }, body: {
-              fence: job.fence, summary: '① Task 검사 실패', failure: check.definitionProblem ? `① 실패: ${check.definitionProblem}` : `① 실패: ${check.failStep ?? '미보고'}`,
+              fence: job.fence, summary: '① Task 검사 실패', failure: `① 실패: ${check.definitionProblem ?? collectionProblem ?? check.failStep ?? '미보고'}`,
               changedFiles: [], evidence: [], ...pullRequest,
             } }, stopped);
             return;

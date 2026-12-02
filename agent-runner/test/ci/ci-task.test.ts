@@ -8,6 +8,7 @@ import { HeavySemaphore } from '../../src/resources/heavy.ts';
 import type { CommandResult } from '../../src/readiness/command.ts';
 import { parsePipeline, pipelineState, PIPELINE_SKELETON, UNDEFINED_COMMAND, undefinedMessage, undefinedSteps } from '../../src/ci/pipeline.ts';
 import { runTaskCheck } from '../../src/ci/task.ts';
+import { TestCollectionError } from '../../src/ci/collect-tests.ts';
 import { RunnerApp } from '../../src/app.ts';
 import type { ApiClient } from '../../src/api/client.ts';
 import { State } from '../../src/state/state.ts';
@@ -559,6 +560,26 @@ test('「빌드·검사 정의」 Task는 head의 새 정의로 실행하고, �
   expect(execute.mock.calls.map(([argv]) => argv)).toEqual(definition.stages.task.map((step) => step.argv));
   expect(result.steps.filter((s) => s.status === 'skip').map((s) => s.name)).toEqual(['runner:baseline-install', 'runner:test-collection-before']);
   expect(result.testReview.collection.before).toEqual([]);
+});
+
+test.each([true, false])('목록 수집 오류는 Task 탓으로 기록하고 정의 Task(%s)는 고칠 정의 문제로 남긴다', async pipelineTask => {
+  if (pipelineTask) {
+    await skeletonMain();
+    await file(join(work, '.agentwbs/pipeline.yaml'), JSON.stringify(definition));
+    commit(work);
+  } else collectTests.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+  const error = new TestCollectionError('test:unit 스크립트가 vitest·playwright 형식이 아닙니다.');
+  collectTests.mockRejectedValueOnce(error);
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask });
+  expect(result).toMatchObject({ status: 'fail', failScope: 'task', failStep: 'runner:test-collection-after', testCollectionProblem: error.message });
+  expect(result.definitionProblem).toBe(pipelineTask ? error.message : undefined);
+});
+
+test('정의 Task라도 기준의 목록 수집 오류는 Task 탓으로 바꾸지 않는다', async () => {
+  collectTests.mockRejectedValueOnce(new TestCollectionError('기준 스크립트 문제'));
+  const result = await runTaskCheck({ repo, worktreeId: 'task-1', branch: 'agent/TASK-1-h1', heavy, execute, collectTests, pipelineTask: true });
+  expect(result).toMatchObject({ failScope: 'baseline', failStep: 'runner:test-collection-before' });
+  expect(result.definitionProblem).toBeUndefined();
 });
 
 test.each([
