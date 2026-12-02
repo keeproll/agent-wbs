@@ -4,6 +4,7 @@ import type { WireProposalOp } from '@awbs/shared/api';
 import { TaskError } from '../tasks/errors.ts';
 import { judgementJobKey, stripJudgements } from './content.ts';
 import type { Evaluation } from './evaluate.ts';
+import { wbsSnapshot } from './job-snapshot.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** 아직 끝나지 않은 job 상태. 이 상태의 판단 job이 있으면 같은 조합으로 다시 만들지 않는다. */
@@ -25,6 +26,7 @@ export async function requestJudgement(client: PoolClient, cp: { id: string; pro
     [`${key}:%`, OPEN])).rows[0];
   if (existing?.open) return null;
   const payload = {
+    wbs: await wbsSnapshot(client, cp.project_id),
     tasks: [],
     policy: { judgedRules: JUDGED_RULES.filter((rule) => ev.loaded.settings.enabled[rule]) },
     planning: null,

@@ -33956,6 +33956,90 @@
                         "taskKey": {
                           "$ref": "#/components/schemas/TaskKey"
                         },
+                        "independentEstimates": {
+                          "type": "object",
+                          "required": [
+                            "Claude",
+                            "Codex"
+                          ],
+                          "properties": {
+                            "Claude": {
+                              "type": "object",
+                              "required": [
+                                "estHours",
+                                "loHours",
+                                "hiHours",
+                                "confidence",
+                                "basis"
+                              ],
+                              "properties": {
+                                "estHours": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "loHours": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "hiHours": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "tokensK": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "confidence": {
+                                  "$ref": "#/components/schemas/Confidence"
+                                },
+                                "basis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "Codex": {
+                              "type": "object",
+                              "required": [
+                                "estHours",
+                                "loHours",
+                                "hiHours",
+                                "confidence",
+                                "basis"
+                              ],
+                              "properties": {
+                                "estHours": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "loHours": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "hiHours": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "tokensK": {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                "confidence": {
+                                  "$ref": "#/components/schemas/Confidence"
+                                },
+                                "basis": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "\\S"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          },
+                          "additionalProperties": false
+                        },
                         "estHours": {
                           "type": "number",
                           "minimum": 0
@@ -34426,6 +34510,90 @@
                             "agreedBy"
                           ],
                           "properties": {
+                            "independentEstimates": {
+                              "type": "object",
+                              "required": [
+                                "Claude",
+                                "Codex"
+                              ],
+                              "properties": {
+                                "Claude": {
+                                  "type": "object",
+                                  "required": [
+                                    "estHours",
+                                    "loHours",
+                                    "hiHours",
+                                    "confidence",
+                                    "basis"
+                                  ],
+                                  "properties": {
+                                    "estHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "loHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "hiHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "tokensK": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "confidence": {
+                                      "$ref": "#/components/schemas/Confidence"
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "Codex": {
+                                  "type": "object",
+                                  "required": [
+                                    "estHours",
+                                    "loHours",
+                                    "hiHours",
+                                    "confidence",
+                                    "basis"
+                                  ],
+                                  "properties": {
+                                    "estHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "loHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "hiHours": {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "tokensK": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "confidence": {
+                                      "$ref": "#/components/schemas/Confidence"
+                                    },
+                                    "basis": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "pattern": "\\S"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                }
+                              },
+                              "additionalProperties": false
+                            },
                             "estHours": {
                               "type": "number",
                               "minimum": 0
@@ -37923,6 +38091,25 @@
                   "subagentDefs"
                 ],
                 "properties": {
+                  "splitSettings": {
+                    "type": "object",
+                    "required": [
+                      "maxHours",
+                      "maxFiles"
+                    ],
+                    "properties": {
+                      "maxHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "maxFiles": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "planningJobId": {
                     "$ref": "#/components/schemas/Id"
                   },
@@ -38308,6 +38495,108 @@
                   "planning"
                 ],
                 "properties": {
+                  "wbs": {
+                    "type": "object",
+                    "required": [
+                      "phases",
+                      "tasks",
+                      "dependencies"
+                    ],
+                    "properties": {
+                      "phases": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "wps"
+                          ],
+                          "properties": {
+                            "id": {
+                              "$ref": "#/components/schemas/Id"
+                            },
+                            "wps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "id",
+                                  "tasks"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "$ref": "#/components/schemas/Id"
+                                  },
+                                  "tasks": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/TaskKey"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "tasks": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "taskKey",
+                            "workType",
+                            "wp",
+                            "status",
+                            "subjectHash",
+                            "content"
+                          ],
+                          "properties": {
+                            "taskKey": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "workType": {
+                              "$ref": "#/components/schemas/WorkType"
+                            },
+                            "wp": {
+                              "$ref": "#/components/schemas/Id"
+                            },
+                            "status": {
+                              "$ref": "#/components/schemas/TaskStatus"
+                            },
+                            "subjectHash": {
+                              "$ref": "#/components/schemas/Sha256"
+                            },
+                            "content": {
+                              "$ref": "#/components/schemas/JudgedContent"
+                            }
+                          }
+                        }
+                      },
+                      "dependencies": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "pred",
+                            "succ",
+                            "type"
+                          ],
+                          "properties": {
+                            "pred": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "succ": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "type": {
+                              "$ref": "#/components/schemas/DepType"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
                   "tasks": {
                     "type": "array",
                     "items": {
@@ -38579,6 +38868,108 @@
                   "planning"
                 ],
                 "properties": {
+                  "wbs": {
+                    "type": "object",
+                    "required": [
+                      "phases",
+                      "tasks",
+                      "dependencies"
+                    ],
+                    "properties": {
+                      "phases": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "wps"
+                          ],
+                          "properties": {
+                            "id": {
+                              "$ref": "#/components/schemas/Id"
+                            },
+                            "wps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "id",
+                                  "tasks"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "$ref": "#/components/schemas/Id"
+                                  },
+                                  "tasks": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/TaskKey"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "tasks": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "taskKey",
+                            "workType",
+                            "wp",
+                            "status",
+                            "subjectHash",
+                            "content"
+                          ],
+                          "properties": {
+                            "taskKey": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "workType": {
+                              "$ref": "#/components/schemas/WorkType"
+                            },
+                            "wp": {
+                              "$ref": "#/components/schemas/Id"
+                            },
+                            "status": {
+                              "$ref": "#/components/schemas/TaskStatus"
+                            },
+                            "subjectHash": {
+                              "$ref": "#/components/schemas/Sha256"
+                            },
+                            "content": {
+                              "$ref": "#/components/schemas/JudgedContent"
+                            }
+                          }
+                        }
+                      },
+                      "dependencies": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "pred",
+                            "succ",
+                            "type"
+                          ],
+                          "properties": {
+                            "pred": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "succ": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "type": {
+                              "$ref": "#/components/schemas/DepType"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
                   "tasks": {
                     "type": "array",
                     "items": {
@@ -38687,6 +39078,108 @@
                   "planning"
                 ],
                 "properties": {
+                  "wbs": {
+                    "type": "object",
+                    "required": [
+                      "phases",
+                      "tasks",
+                      "dependencies"
+                    ],
+                    "properties": {
+                      "phases": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "wps"
+                          ],
+                          "properties": {
+                            "id": {
+                              "$ref": "#/components/schemas/Id"
+                            },
+                            "wps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "id",
+                                  "tasks"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "$ref": "#/components/schemas/Id"
+                                  },
+                                  "tasks": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/TaskKey"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "tasks": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "taskKey",
+                            "workType",
+                            "wp",
+                            "status",
+                            "subjectHash",
+                            "content"
+                          ],
+                          "properties": {
+                            "taskKey": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "workType": {
+                              "$ref": "#/components/schemas/WorkType"
+                            },
+                            "wp": {
+                              "$ref": "#/components/schemas/Id"
+                            },
+                            "status": {
+                              "$ref": "#/components/schemas/TaskStatus"
+                            },
+                            "subjectHash": {
+                              "$ref": "#/components/schemas/Sha256"
+                            },
+                            "content": {
+                              "$ref": "#/components/schemas/JudgedContent"
+                            }
+                          }
+                        }
+                      },
+                      "dependencies": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "pred",
+                            "succ",
+                            "type"
+                          ],
+                          "properties": {
+                            "pred": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "succ": {
+                              "$ref": "#/components/schemas/TaskKey"
+                            },
+                            "type": {
+                              "$ref": "#/components/schemas/DepType"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
                   "tasks": {
                     "type": "array",
                     "items": {
@@ -40554,6 +41047,25 @@
           },
           "gradeChange": {
             "$ref": "#/components/schemas/Uuid"
+          },
+          "splitSettings": {
+            "type": "object",
+            "required": [
+              "maxHours",
+              "maxFiles"
+            ],
+            "properties": {
+              "maxHours": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "maxFiles": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              }
+            },
+            "additionalProperties": false
           }
         },
         "title": "EstimatePolicy",
@@ -45925,6 +46437,90 @@
                                     "agreedBy"
                                   ],
                                   "properties": {
+                                    "independentEstimates": {
+                                      "type": "object",
+                                      "required": [
+                                        "Claude",
+                                        "Codex"
+                                      ],
+                                      "properties": {
+                                        "Claude": {
+                                          "type": "object",
+                                          "required": [
+                                            "estHours",
+                                            "loHours",
+                                            "hiHours",
+                                            "confidence",
+                                            "basis"
+                                          ],
+                                          "properties": {
+                                            "estHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "loHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "hiHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "tokensK": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "confidence": {
+                                              "$ref": "#/components/schemas/Confidence"
+                                            },
+                                            "basis": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "pattern": "\\S"
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "Codex": {
+                                          "type": "object",
+                                          "required": [
+                                            "estHours",
+                                            "loHours",
+                                            "hiHours",
+                                            "confidence",
+                                            "basis"
+                                          ],
+                                          "properties": {
+                                            "estHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "loHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "hiHours": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "tokensK": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "confidence": {
+                                              "$ref": "#/components/schemas/Confidence"
+                                            },
+                                            "basis": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "pattern": "\\S"
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
                                     "estHours": {
                                       "type": "number",
                                       "minimum": 0
@@ -52459,6 +53055,97 @@
           },
           "at": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "independentEstimates": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "Claude",
+                  "Codex"
+                ],
+                "properties": {
+                  "Claude": {
+                    "type": "object",
+                    "required": [
+                      "estHours",
+                      "loHours",
+                      "hiHours",
+                      "confidence",
+                      "basis"
+                    ],
+                    "properties": {
+                      "estHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "loHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "hiHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "tokensK": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "confidence": {
+                        "$ref": "#/components/schemas/Confidence"
+                      },
+                      "basis": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "Codex": {
+                    "type": "object",
+                    "required": [
+                      "estHours",
+                      "loHours",
+                      "hiHours",
+                      "confidence",
+                      "basis"
+                    ],
+                    "properties": {
+                      "estHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "loHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "hiHours": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "tokensK": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "confidence": {
+                        "$ref": "#/components/schemas/Confidence"
+                      },
+                      "basis": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "TaskEstimate"

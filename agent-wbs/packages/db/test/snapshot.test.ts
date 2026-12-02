@@ -92,7 +92,10 @@ test('0021·0022 snapshot이 단계별 구조와 연결을 보존하고 다음 g
   const devices = snapshot('0050');
   expect(devices.prevId).toBe(ownerPin.id);
   expect(devices.tables).toHaveProperty('public.remembered_devices');
-  expect(await generateMigration(devices, generateDrizzleJson(schema, devices.id))).toEqual([]);
+  const estimates = snapshot('0053');
+  expect(estimates.prevId).toBe(devices.id);
+  expect(await generateMigration(devices, estimates)).toEqual(['ALTER TABLE "task_estimates" ADD COLUMN "independent_estimates" jsonb;']);
+  expect(await generateMigration(estimates, generateDrizzleJson(schema, estimates.id))).toEqual([]);
   expect(mail.tables['public.mail_outbox']?.columns).toHaveProperty('retried');
   expect(mail.tables['public.mail_settings']?.columns).toHaveProperty('settings_version');
   expect(design.tables['public.mail_outbox']).toEqual(mail.tables['public.mail_outbox']);

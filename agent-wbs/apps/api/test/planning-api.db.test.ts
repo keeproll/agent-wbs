@@ -78,6 +78,24 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await pool.end(); await ownerPool.end(); });
 
 describe('planning 추정·재조정', () => {
+  test('두 Agent의 원래 추정은 저장·조회되고 뒤집힌 원본 범위는 거부한다', async () => {
+    const key = await task();
+    const independentEstimates = {
+      Claude: { loHours: 1, estHours: 1.5, hiHours: 2.5, confidence: '상', basis: '구현과 검증' },
+      Codex: { loHours: 2, estHours: 3, hiHours: 5, confidence: '상', basis: '관련 시험 포함' },
+    };
+    const response = await runner('/api/planning/estimates', { jobId: await job('estimate'), fence: 1,
+      items: [{ ...estimateItem(key, 2.3), loHours: 1, hiHours: 5, independentEstimates }] });
+    expect(response.statusCode, response.body).toBe(200);
+    const got = await call('GET', `/api/tasks/${key}`);
+    expectShape('getTask', 200, got.json());
+    expect(got.json<{ estimate: { independentEstimates: unknown } }>().estimate.independentEstimates).toEqual(independentEstimates);
+    const bad = await runner('/api/planning/estimates', { jobId: await job('estimate'), fence: 1,
+      items: [{ ...estimateItem(key, 2.3), independentEstimates: { ...independentEstimates, Codex: { ...independentEstimates.Codex, estHours: 6 } } }] });
+    expect(bad.statusCode).toBe(400);
+    expect((await ownerPool.query('select 1 from task_estimates where task=$1', [await idOf(key)])).rowCount).toBe(1);
+  });
+
   test('추정은 추가 전용으로 쌓이고 이력을 남기며, 기준이 없으면 재조정을 같은 요청에서 기록한다(자동 재조정 끔 = pending)', async () => {
     const a = await task();
     const response = await runner('/api/planning/estimates', { jobId: await job('estimate'), fence: 1, items: [estimateItem(a, 3)] });

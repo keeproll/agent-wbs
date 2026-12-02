@@ -1,5 +1,5 @@
 import type { PoolClient } from '@awbs/db';
-import { blockedTasks, completionGate, type Dependency as DomainDependency, type TaskStatus } from '@awbs/shared';
+import { blockedTasks, completionGate, type Dependency as DomainDependency, type TaskStatus, type IndependentEstimates } from '@awbs/shared';
 import { gateInputs } from '../execution/gate.ts';
 import { specBody, type Ac, type Design, type Output, type Overview } from './hash.ts';
 import { taskSchedules } from '../planning/schedule.ts';
@@ -139,8 +139,8 @@ export async function taskDetail(client: PoolClient, taskKey: string, withSchedu
     client.query<{ role: 'dev' | 'qa'; model_id: string; effort: string; reason: string; locked: boolean }>('select role,model_id,effort,reason,locked from task_grades where task=$1', [task.id]),
     client.query<{ role: 'dev' | 'qa'; def_key: string }>('select s.role,d.def_key from task_subagents s join subagent_defs d on d.id=s.subagent_id where s.task=$1 order by d.def_key', [task.id]),
     client.query<{ basis: string; judged_rules: unknown; exceptions: unknown }>('select basis,judged_rules,exceptions from task_splits where task=$1', [task.id]),
-    client.query<{ estHours: number; loHours: number; hiHours: number; tokensK: number | null; confidence: string; basis: string; agreedBy: string; at: string }>(
-      `select est::float8 "estHours",lo::float8 "loHours",hi::float8 "hiHours",tokens_k::float8 "tokensK",confidence,basis,agreed_by "agreedBy",${iso('created_at')} at
+    client.query<{ estHours: number; loHours: number; hiHours: number; tokensK: number | null; confidence: string; basis: string; agreedBy: string; at: string; independentEstimates: IndependentEstimates | null }>(
+      `select est::float8 "estHours",lo::float8 "loHours",hi::float8 "hiHours",tokens_k::float8 "tokensK",confidence,basis,agreed_by "agreedBy",independent_estimates "independentEstimates",${iso('created_at')} at
        from task_estimates where task=$1 order by record_no desc limit 1`, [task.id]),
     client.query<{ fixStart: string | null; actStart: string | null; actEnd: string | null; actualHours: number }>(
       `select to_char(fix_start,'YYYY-MM-DD') "fixStart",${iso('act_start')} "actStart",${iso('act_end')} "actEnd",

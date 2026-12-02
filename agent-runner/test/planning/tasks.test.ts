@@ -123,8 +123,13 @@ describe('추정 job(estimate)', () => {
     expect(bodyOf(fake.calls, 'submitEstimates')).toEqual({
       jobId: '77777777-7777-4777-8777-777777777777', fence: 5,
       items: [
-        { taskKey: 'TASK-0001', estHours: 3, loHours: 1, hiHours: 6, confidence: '하', basis: 'Claude: C\nCodex: X', agreedBy: ['Claude', 'Codex'] },
-        { taskKey: 'TASK-0002', estHours: 2, loHours: 1, hiHours: 3, confidence: '중', basis: 'Claude: Claude 근거\nCodex: Codex 근거', agreedBy: ['Claude', 'Codex'] },
+        { taskKey: 'TASK-0001', estHours: 3, loHours: 1, hiHours: 6, confidence: '하', basis: 'Claude: C\nCodex: X', agreedBy: ['Claude', 'Codex'], independentEstimates: {
+          Claude: claude.estimates['TASK-0001'], Codex: codex.estimates['TASK-0001'],
+        } },
+        { taskKey: 'TASK-0002', estHours: 2, loHours: 1, hiHours: 3, confidence: '중', basis: 'Claude: Claude 근거\nCodex: Codex 근거', agreedBy: ['Claude', 'Codex'], independentEstimates: {
+          Claude: { estHours: 2, loHours: 1, hiHours: 3, confidence: '중', basis: 'Claude 근거' },
+          Codex: { estHours: 2, loHours: 1, hiHours: 3, confidence: '중', basis: 'Codex 근거' },
+        } },
       ],
     });
   });

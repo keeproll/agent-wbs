@@ -44,9 +44,10 @@ test('judgeRules 요청 본문에 규칙 5·7·9 정의와 met/not_met의 뜻이
   const { request, prompt } = await ask(['revert', 'contract', 'refactor']);
   expect(request).toEqual({
     jobId: 'job-1', rules: ['revert', 'contract', 'refactor'], subjects: [{ target: 'T1', content: { title: '작업' } }],
-    ruleGuide: GUIDE,
+    ruleGuide: { ...GUIDE, rules: [expect.objectContaining(GUIDE.rules[0] ?? {}), ...GUIDE.rules.slice(1)] },
   });
   expect(prompt).toContain('ruleGuide가 있으면 그 정의대로 판단하세요');
+  expect(JSON.stringify(request)).toContain('선행·후행 관계가 있다는 사실만으로 불충족은 아닙니다');
 });
 
 test('출력 계약의 result에도 met = 기준을 지킨다는 뜻을 적는다', async () => {

@@ -186,6 +186,8 @@ export const ClaimedJob = Type.Union(
     Job('repo_check', { repoCheckId: c.Id, url: c.RepoUrl }),
     Job('github_check', { mode: c.GithubMode }),
     Job('bootstrap', {
+      // shortcut: 이미 발급한 job에는 설정이 없다. 다음 계약 일괄 재발급 때 필수로 바꾼다.
+      splitSettings: Opt(m.SplitLimits),
       ...planningRun, ...tech, commit, previousCommit: Nullable(commit), instruction: Type.String(), resumeStep: Nullable(Type.String()),
       techConstraints: List(Type.Object({ id: c.Id, name: Text, level: AnyOf('must', 'ban', 'cond'), condition: Nullable(Type.String()) })),
       subagentDefs: List(Type.Object({ id: c.Id, defKey: Text, version: c.PositiveInt4, agent: c.Agent, role: Text })),
@@ -199,6 +201,7 @@ export const ClaimedJob = Type.Union(
       resumeStep: Nullable(Type.String()),
     }),
     Job('planning', {
+      wbs: Opt(WbsSnapshot),
       tasks: JudgedTasks,
       policy: c.Json,
       proposal: JudgedProposal,
@@ -206,6 +209,7 @@ export const ClaimedJob = Type.Union(
       ...usageResume,
     }),
     Job('planning', {
+      wbs: Opt(WbsSnapshot),
       tasks: JudgedTasks,
       policy: c.Json,
       proposal: Type.Null(),
@@ -214,6 +218,7 @@ export const ClaimedJob = Type.Union(
     }),
     // 기존 Task 재판단은 CP·세션 없이 대상 Task가 있어야 한다.
     Job('planning', {
+      wbs: Opt(WbsSnapshot),
       tasks: Type.Array(JudgedTasks.items, { minItems: 1 }),
       policy: c.Json,
       proposal: Type.Null(),

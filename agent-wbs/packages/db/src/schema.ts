@@ -554,6 +554,7 @@ export const taskEstimates = pgTable(
     confidence: text().notNull(),
     basis: text().notNull(),
     agreed_by: text().notNull(),
+    independent_estimates: jsonb(),
   },
   (t) => [
     ...textChecks('task_estimates', t),

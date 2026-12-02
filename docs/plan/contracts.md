@@ -821,6 +821,12 @@ Runner 앱의 수신 담당·기본값·유료 호출 한도는 [Runner README](
 
 **판단 payload** (Planning에게 판단을 맡길 때 보내는 내용)
 
+- 새 `bootstrap` job은 현재 분할 상한 `splitSettings{maxHours,maxFiles}`를 포함한다. 새 `estimate` job은 `policy.splitSettings`에 같은 값을 포함한다. 이미 발급한 job과의 호환을 위해 계약에서는 선택 항목이다.
+- Runner는 초안 작성과 독립 추정에 작업량 정의도 전달한다. 작업량은 Agent 세션이 실제 작업하는 시간이다(G§6.2). 해당 Task의 구현·인수 조건 테스트 작성·검증을 포함하고 사람 승인·다른 Task 실행 대기는 제외한다.
+- 새 CP 판단 `planning` job은 `wbs{phases,tasks,dependencies}`를 함께 받는다. Runner는 초안·CP·기존 Task 판단 요청에 직접 선행·후행, 같은 작업 묶음, 공통 파일, 같은 충돌 묶음과 상대 Task 내용을 보조 정보로 붙인다. CP는 변경 후 관계를 보여 준다. 옛 job에 스냅샷이 없으면 관계를 확인할 수 없다고 표시한다.
+- 「혼자 되돌릴 수 있음」은 해당 Task 완료 후 후행 사용처 변경을 적용하기 전에, 해당 Task의 변경 범위만 되돌릴 때 평가한다. 별도 선행 Task로 분리한 공통 부분은 유지하고 사용처 변경을 되돌린다. 이미 존재하는 다른 Task는 깨뜨리면 안 된다. 선행·후행이 있다는 사실만으로 불충족으로 단정하지 않는다. 이는 계약 먼저 나누라는 G§5.2-1 규칙 5·7의 적용 기준이다.
+- 관계 보조 정보도 Runner의 호출 저장점 지문에 포함한다. `subjectHash/sourceRef`의 기존 `JudgedContent` 계산 범위는 아래 계약 그대로다. 이미 저장된 Task 판단을 관계 변경만으로 무효화하는 계약 확장은 이번 변경에 포함하지 않는다.
+- 초안과 `submitEstimates`의 `estimate.independentEstimates` 또는 각 보고 항목의 `independentEstimates`는 Agent별 원래 추정을 보존한다. 초안 조회와 `getTask.estimate`로 돌려준다. 화면은 원래 추정의 불확실성과 범위 통합으로만 새로 생긴 불확실성을 구분한다. 기존 범위 통합 공식과 규칙10 판정은 유지한다.
 - `content`·`before`·`after`는 data-model §2.3-1의 `JudgedContent`(**`doneCond` 포함**)이고 hash 계산 범위와 같다.
 - `subjectHash`는 `after`(재판단은 `content`)의 hash.
 - 기존 Task는 `before` 필수, 새 Task(`NEW-n`)는 null.

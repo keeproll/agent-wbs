@@ -60,6 +60,8 @@ type DraftBody = Omit<ApiRequest<'submitDraft'>['body'], 'fence'>;
 /** 작성자의 초안. 판단 기록은 두 Agent의 독립 판단으로 채우므로 받지 않는다. */
 export type DraftContent = Omit<DraftBody, 'tasks' | 'pipeline'> & { tasks: Omit<DraftBody['tasks'][number], 'judgedRules' | 'estimate'>[] };
 export interface DraftRequest {
+  workloadGuide?: string;
+  splitSettings?: { maxHours: number; maxFiles: number };
   jobId: string; instruction: string; inputPath: string; commit: string; cross: CrossReview; analyses: Record<AgentName, Analysis>;
   techConstraints: TechConstraint[];
   /** 팀장이 확정한 결정 스냅샷(fixed·approved·rejected 구별). 반려된 제안(rejected의 tdKey)은 사용 기술로 쓰지 않는다. */
@@ -87,7 +89,7 @@ export interface TaskPlanRequest { jobId: string; taskKey: string; content: Judg
 /** conflictGroup을 생략하면 지금 묶음을 유지한다. null은 묶음 해제다. */
 export interface TaskPlan { grades: Plan['grades']; subagents: Plan['subagents']; conflictGroup?: Plan['conflictGroup'] }
 
-export interface EstimateRequest { jobId: string; tasks: { ref: string; content: unknown }[]; policy?: Record<string, unknown> }
+export interface EstimateRequest { jobId: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number }; tasks: { ref: string; content: unknown }[]; policy?: Record<string, unknown> }
 export interface EstimateVerdict { ref: string; estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: Confidence; basis: string }
 
 export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[] }

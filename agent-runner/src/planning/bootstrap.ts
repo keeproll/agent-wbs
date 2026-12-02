@@ -3,6 +3,8 @@ import { SPLIT_RULES, type AgentName, type Analysis } from './agents.ts';
 import { isAnalysis, isCross, isDisagreements } from './guards.ts';
 import { bindingProblem, bound, boundRef, judgedContentHash, withoutJudged } from './binding.ts';
 import { judgedOfDraftTask } from './judged.ts';
+import { withRelations } from './relations.ts';
+import { WORKLOAD_GUIDE } from './workload-guide.ts';
 import type { BootstrapPayload } from './payload.ts';
 import { decisionGuide, pipelineGuide } from './instructions.ts';
 import { agreeEstimates, agreeJudgements, type Disagreement } from './consensus.ts';
@@ -96,6 +98,7 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
           const pipeline = await ws.pipelineState();
           // 확정 결정 스냅샷(계약 3)과 허용된 하위 Agent 정의(계약 4)를 넘긴다. 교차 검토의 tech는 팀장이 정하기 전의 「제안」일 뿐이다.
           const built = await buildDraft(run, { ...base(), cross: required(checkpoint.output('cross', isCross)), analyses: analyses(), decisions: decisionSnapshot, decisionGuide: guide ?? decisionGuide(decisionSnapshot), subagentDefs,
+            workloadGuide: WORKLOAD_GUIDE, ...(payload.splitSettings && { splitSettings: payload.splitSettings }),
             pipeline, ...(pipeline === 'skeleton' && { pipelineGuide: pipelineGuide() }) });
           await checkpoint.saveOutput(`draft:${job.id}`, { disagreements: built.disagreements }, isDisagreements);
           return { params: { jobId: job.id }, body: { fence: job.fence, ...built.body, pipeline } };
@@ -136,7 +139,7 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
   const refs = content.tasks.map((t) => t.ref);
   const subjects = content.tasks.map((t) => ({ target: t.ref, content: t }));
   // 추정은 판단 기록이 아니므로 작성자 초안을 보여 준다.
-  const estimateInput = { tasks: subjects.map((s) => ({ ref: s.target, content: s.content })) };
+  const estimateInput = { workloadGuide: WORKLOAD_GUIDE, ...(request.splitSettings && { splitSettings: request.splitSettings }), tasks: subjects.map((s) => ({ ref: s.target, content: s.content })) };
   const estimates = await run.both('작업량 추정', (a) => a.estimate({ jobId: run.job.id, ...estimateInput }), estimateInput);
   let agreed;
   try { agreed = new Map(agreeEstimates(refs, estimates).map((e) => [e.ref, e])); }
@@ -146,11 +149,13 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
     const estimate = agreed.get(task.ref);
     if (!estimate) throw new Error(`${task.ref} 추정이 없습니다.`);
     const values = { estHours: estimate.estHours, loHours: estimate.loHours, hiHours: estimate.hiHours, confidence: estimate.confidence, basis: estimate.basis, agreedBy: estimate.agreedBy,
+      ...(estimate.independentEstimates && { independentEstimates: estimate.independentEstimates }),
       ...(estimate.tokensK !== undefined && { tokensK: estimate.tokensK }) };
     return { ...task, estimate: values };
   });
   // 판단 대상은 초안 Task가 WBS가 됐을 때의 JudgedContent(서버 draftSource와 같은 정의)다.
-  const judgeInput = { rules: SPLIT_RULES, subjects: finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })) };
+  const judgeInput = { rules: SPLIT_RULES, subjects: withRelations(finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })),
+    finals.map(t => ({ target: t.ref, wp: t.wpRef, workType: t.workType, content: judgedOfDraftTask(t) })), content.deps.map(d => ({ pred: d.predRef, succ: d.succRef, type: d.depType }))) };
   const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, ...judgeInput }), judgeInput);
   const fp = new Map(finals.map((t) => [t.ref, judgedContentHash(judgedOfDraftTask(t))]));
   const { records, disagreements } = agreeJudgements(refs, SPLIT_RULES, verdicts,

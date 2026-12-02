@@ -118,7 +118,7 @@ async function state() {
     state: string; id: string; updatedAt: string; epoch: number; inputHead: string; constraints: { id: string; level: string }[];
     bootstrap: { jobId: string; runNo: number; status: string; steps: { key: string; status: string; note: string }[]; logs: { text: string }[];
       fail: { reason: string } | null; revision: number | null; decisions: { id: string; tdKey: string; status: string; authority: string; level: string | null; updatedAt: string; title: string }[];
-      draft: { tasks: { ref: string; judgedRules?: { items: { subjectHash: string }[] } }[]; splitCheck: { pass: number; suspect: number; violation: number } } | null };
+      draft: { tasks: { ref: string; estimate: { independentEstimates?: unknown }; judgedRules?: { items: { subjectHash: string }[] } }[]; splitCheck: { pass: number; suspect: number; violation: number } } | null };
     inputs: { v: number; commit: string; mdList: string[]; changes: { path: string; change: string }[]; result: string | null; taskCount: number }[];
     changeCommits: { sha: string; state: string; author: string; message: string; files: { path: string }[] }[];
     inputJob: { jobId: string; status: string; version: number } | null;
@@ -401,6 +401,10 @@ describe('project 기술 결정 확정(G§4.2·§4.12)', () => {
 });
 
 describe('project 초기 WBS 초안과 승인(D-33)', () => {
+  const independentEstimates = {
+    Claude: { estHours: 2, loHours: 1, hiHours: 3, confidence: '중' as const, basis: '구현과 검증' },
+    Codex: { estHours: 2, loHours: 1.5, hiHours: 3, confidence: '상' as const, basis: '계약 시험 포함' },
+  };
   const current = async () => {
     const row = (await ownerPool.query<{ id: string; fence: number }>("select id,fence from runner_jobs where kind='bootstrap' and state='leased'")).rows[0];
     if (!row) throw new Error('임대 job 없음');
@@ -491,8 +495,12 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
     const job = await current();
     for (const key of ['codex', 'claude', 'cross']) await progress(job.id, job.fence, key);
     const deps = [{ predRef: 't1', succRef: 't2', depType: 'FS' as const }, { predRef: 't1', succRef: 't3', depType: 'SS' as const }];
-    const saved = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft([task('t1'), task('t2'), task('t3', { conflictGroup: 'auth' })], deps) });
+    const first = task('t1');
+    first.estimate.independentEstimates = independentEstimates;
+    const saved = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft([first, task('t2'), task('t3', { conflictGroup: 'auth' })], deps) });
     expect(saved.json()).toEqual({ revision: 2 });
+    const stored = await state();
+    expect(stored.bootstrap.draft?.tasks[0]?.estimate.independentEstimates).toEqual(independentEstimates);
     await finishJob(job.id);
     await ownerPool.query('alter table runner_hosts rename to runner_hosts_hidden');
     await ownerPool.query('create table runner_hosts (like runner_hosts_hidden including all)');
@@ -515,6 +523,7 @@ describe('project 초기 WBS 초안과 승인(D-33)', () => {
     const ok = results.find((r) => r.statusCode === 200);
     expectShape('approveBootstrap', 200, ok?.json());
     expect(ok?.json()).toEqual({ baselineVersion: 1, taskCount: 3 });
+    expect((await ownerPool.query<{ independent_estimates: unknown }>('select e.independent_estimates from task_estimates e join tasks t on t.id=e.task where t.task_key=$1', ['TASK-0001'])).rows[0]?.independent_estimates).toEqual(independentEstimates);
     const tasks = (await ownerPool.query<{ task_key: string; status: string; approved: boolean; title: string; conflict_group: string | null; src: number }>(
       `select t.task_key,t.status,t.planning_approved_at is not null approved,t.title,t.conflict_group,v.v src
        from tasks t join input_versions v on v.id=t.src_input_version order by t.task_key`)).rows;
@@ -682,6 +691,7 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
     const first = await claim('bootstrap');
     const constraints = (await ownerPool.query('select id,name,level,condition from tech_constraints order by created_at,id')).rows;
     expect(first.payload).toEqual({
+      splitSettings: { maxHours: 4, maxFiles: 8 },
       planningJobId: (await state()).bootstrap.jobId, runNo: 1, version: 1, commit: SHA1, previousCommit: null,
       instruction: '계약 먼저', resumeStep: null, techConstraints: constraints, subagentDefs: await allowedSubagentDefs(),
       techDecisions: [], techDecisionVersion: snapshotHash([]),

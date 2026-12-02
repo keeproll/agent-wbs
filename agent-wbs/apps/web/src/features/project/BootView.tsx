@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react';
 import { readableRunnerLog, RUN_FAILURE_COPY, type RunFailureKind } from '@awbs/shared';
 import { Link, useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
+import { estimateComparison } from '../../shared/estimate-comparison.ts';
 import type { ResponseOf } from '../../shared/api/contract.ts';
 import { invalidateTopics, useApiQuery } from '../../shared/api/queries.ts';
 import { formatDateTime } from '../../shared/format.ts';
@@ -68,7 +69,7 @@ export function draftTree(draft: Draft) {
         const e = t.estimate;
         const preds = draft.deps.filter((d) => d.succRef === t.ref).map((d) => num.get(d.predRef) ?? d.predRef);
         rows.push({ key: t.ref, cls: 'dr-t', l: `${num.get(t.ref) ?? ''} ${t.title}`,
-          meta: `${TYPE_LABEL[t.workType] ?? t.workType} / ${t.primaryDomain} · ${t.assigneeAgent} 개발 · ${t.verifierAgent} 검증 · ${fmtH(e.estHours)} (${fmtH(e.loHours)}~${fmtH(e.hiHours)})${preds.length ? ` · 선행 ${preds.join(', ')}` : ''}` });
+          meta: `${TYPE_LABEL[t.workType] ?? t.workType} / ${t.primaryDomain} · ${t.assigneeAgent} 개발 · ${t.verifierAgent} 검증 · ${fmtH(e.estHours)} (${fmtH(e.loHours)}~${fmtH(e.hiHours)})${preds.length ? ` · 선행 ${preds.join(', ')}` : ''} · ${estimateComparison(e)}` });
       }
     });
   });
