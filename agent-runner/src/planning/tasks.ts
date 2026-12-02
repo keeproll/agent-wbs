@@ -59,9 +59,9 @@ async function rejudgeTasks(run: JobRun<Job<'planning'>>): Promise<PlanningOutco
       const conflictGroup = plan.conflictGroup !== undefined ? plan.conflictGroup : currentGroup ? { name: currentGroup, reason: '기존 충돌 묶음 유지' } : null;
       const shown = shownFor(conflictGroup);
       const wbs = run.job.payload.wbs;
-      const subjects = withRelations([{ target: task.taskKey, content: shown }],
+      const relationInput = withRelations([{ target: task.taskKey, content: shown }],
         wbs?.tasks.map(t => ({ target: t.taskKey, wp: t.wp, workType: t.workType, content: t.taskKey === task.taskKey ? shown : t.content })) ?? [], wbs?.dependencies ?? []);
-      const verdicts = rules.length ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, subjects })) : { Claude: [], Codex: [] };
+      const verdicts = rules.length ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, ...relationInput })) : { Claude: [], Codex: [] };
       // 서버 계약(srv4 fix3): subjectHash와 sourceRef 지문 모두 「변경 후 내용」(새 충돌 묶음 반영)의 서버 계산값이어야 한다.
       const shownHash = judgedContentHash(shown);
       const judged = agreeJudgements([task.taskKey], rules, verdicts, { judgedAt: run.iso(), sourceRef: run.job.id, subjectHash: () => shownHash,
@@ -108,9 +108,10 @@ async function judgeProposal(run: JobRun<Job<'planning'>>, proposal: NonNullable
   const meta = { judgedAt: run.iso(), sourceRef: run.job.id };
   // 판단 대상은 「변경 후」 내용이다. hash도 작업 payload의 값을 그대로 돌려보낸다(서버가 지금 내용과 대조).
   const plainSubjects = targets.map((t) => ({ target: t.target, content: t.after }));
-  const subjects = run.job.payload.wbs ? proposalRelations(plainSubjects, run.job.payload.wbs, proposal.ops) : plainSubjects;
+  const relationInput = run.job.payload.wbs ? proposalRelations(plainSubjects, run.job.payload.wbs, proposal.ops) : { subjects: plainSubjects };
+  const { subjects } = relationInput;
   const verdicts = rules.length && subjects.length
-    ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, subjects }))
+    ? await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, rules, ...relationInput }))
     : { Claude: [], Codex: [] };
   const judged = agreeJudgements(subjects.map((s) => s.target), rules, verdicts, { ...meta, subjectHash: (target) => hashOf.get(target) ?? '',
     sourceRefFor: (target) => boundRef(judgedContentHash(afterOf.get(target) as JudgedContent)) });

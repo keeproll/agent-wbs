@@ -29,6 +29,7 @@ async function ask(rules: string[]) {
 const GUIDE = {
   question: '각 Task가 아래 분할 기준을 지키는지 판단하세요. 규칙 이름(revert·contract·refactor)은 식별자일 뿐이며, 「되돌리는 작업인가」「계약을 바꾸는 작업인가」「리팩터링 작업인가」라는 질문이 아닙니다.',
   basisStyle: 'basis에는 규칙 키(revert·contract·refactor)나 met·not_met 같은 코드값 대신 화면의 규칙 이름(예: 「혼자 되돌릴 수 있음」)과 「충족」「불충족」을 쓰세요. 명령 이름(git revert 등)과 파일 경로는 그대로 써도 됩니다.',
+  relations: 'subjects의 relations.tasks에는 상대 Task의 target 참조가 있습니다. relationTasks 공통 표에서 target을 찾으세요. contentRef가 있으면 그 값과 target이 같은 subjects의 content를 읽고, content가 있으면 그 본문을 읽으세요. 작업 묶음·유형·상태도 공통 표에서 확인하세요. 관계 정보가 없는 옛 요청은 관계가 없다고 단정하지 마세요.',
   result: {
     met: '이 Task가 그 기준을 지킨다 — 나눌 필요가 없다',
     not_met: '이 Task가 그 기준을 지키지 않는다 — 「위반 예 → 나누는 방법」처럼 나눠야 한다',

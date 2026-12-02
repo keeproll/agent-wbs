@@ -4,11 +4,13 @@ import type { WbsSnapshot } from './payload.ts';
 import { applyContentChanges, effectiveGroup, judgedOfNewTask, type SplitContext } from './judged.ts';
 
 export interface RelationTask { target: string; wp: string; workType: string; content: JudgedContent; status?: string }
+export type RelationTaskRow = Omit<RelationTask, 'content'> & ({ content: JudgedContent } | { contentRef: string });
 export interface RelationDep { pred: string; succ: string; type: 'FS' | 'SS' }
 
 /** 관계는 판단 보조 정보다. 동일 묶음·파일이나 선행 관계만으로 불충족을 단정하지 않는다(G§5.2-1). */
 export function withRelations(subjects: { target: string; content: JudgedContent }[], tasks: RelationTask[], deps: RelationDep[]) {
-  return subjects.map(subject => {
+  const relatedTargets = new Set<string>();
+  const relatedSubjects = subjects.map(subject => {
     const self = tasks.find(t => t.target === subject.target);
     const predecessors = deps.filter(d => d.succ === subject.target).map(d => ({ target: d.pred, depType: d.type }));
     const successors = deps.filter(d => d.pred === subject.target).map(d => ({ target: d.succ, depType: d.type }));
@@ -20,8 +22,15 @@ export function withRelations(subjects: { target: string; content: JudgedContent
       return files.length ? [{ target: t.target, files }] : [];
     });
     const related = new Set([...predecessors, ...successors, ...sharedFiles].map(t => t.target).concat(sameWp, sameConflictGroup));
-    return { ...subject, relations: { available: self !== undefined, predecessors, successors, sameWp, sameConflictGroup, sharedFiles, tasks: others.filter(t => related.has(t.target)) } };
+    const refs = others.filter(t => related.has(t.target)).map(t => t.target);
+    refs.forEach(target => relatedTargets.add(target));
+    return { ...subject, relations: { available: self !== undefined, predecessors, successors, sameWp, sameConflictGroup, sharedFiles, tasks: refs } };
   });
+  // 대상 본문은 subjects에서 참조하고, 대상 밖 본문도 공통 표에 한 번만 넣는다.
+  const subjectTargets = new Set(subjects.map(s => s.target));
+  const relationTasks: RelationTaskRow[] = tasks.filter(t => relatedTargets.has(t.target)).map(({ content, ...row }) =>
+    subjectTargets.has(row.target) ? { ...row, contentRef: row.target } : { ...row, content });
+  return { subjects: relatedSubjects, relationTasks };
 }
 
 /** CP 판단에는 변경 후 그래프를 쓴다. 취소·의존 관계 추가/삭제도 같은 입력에 반영한다. */

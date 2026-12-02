@@ -1,6 +1,7 @@
 import type { ApiRequest } from '../api/client.ts';
 import type { Agent, Confidence, JudgedContent, PlanningProposalOp, PlanningSplitProposalOp } from '../api/generated/client.ts';
 import type { InputDiff } from '../git/inputs.ts';
+import type { RelationTaskRow } from './relations.ts';
 import type { DecisionSnapshot, SubagentDef, TechConstraint, WbsSnapshot } from './payload.ts';
 
 /*
@@ -96,7 +97,7 @@ export interface TaskPlan { grades: Plan['grades']; subagents: Plan['subagents']
 export interface EstimateRequest { jobId: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number }; tasks: { ref: string; content: unknown }[]; policy?: Record<string, unknown>; decisionGuide?: string }
 export interface EstimateVerdict { ref: string; estHours: number; loHours: number; hiHours: number; tokensK?: number; confidence: Confidence; basis: string }
 
-export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[]; decisionGuide?: string }
+export interface RulesRequest { jobId: string; rules: readonly SplitRule[]; subjects: { target: string; content: unknown }[]; relationTasks?: RelationTaskRow[]; decisionGuide?: string }
 export interface RuleVerdict { target: string; rule: SplitRule; result: 'met' | 'not_met'; basis: string }
 export interface SplitRulesRequest { jobId: string; rules: readonly CpRule[]; ops: SplitProposalOp[]; splitTasks: { taskKey: string; content: JudgedContent }[] }
 export interface SplitVerdict { rule: CpRule; result: 'met' | 'not_met'; basis: string }

@@ -52,10 +52,11 @@ test('관계 정보는 충돌 묶음·상대 계약 내용도 포함하며 상�
   ];
   const subject = [{ target: 'A', content: tasks[0]?.content ?? content }];
   const before = withRelations(subject, tasks, []);
-  expect(before[0]?.relations).toMatchObject({ sameWp: [], sameConflictGroup: ['B'], tasks: [{ target: 'B', content: { title: '공유 계약' } }] });
+  expect(before.subjects[0]?.relations).toMatchObject({ sameWp: [], sameConflictGroup: ['B'], tasks: ['B'] });
+  expect(before.relationTasks).toMatchObject([{ target: 'B', content: { title: '공유 계약' } }]);
   tasks[1] = { ...tasks[1] as typeof tasks[number], content: { ...content, title: '계약 변경됨', conflictGroup: '공통' } };
   expect(fingerprint(withRelations(subject, tasks, []))).not.toBe(fingerprint(before));
-  expect(withRelations(subject, [], [])[0]?.relations.available).toBe(false);
+  expect(withRelations(subject, [], []).subjects[0]?.relations.available).toBe(false);
 });
 
 test('변경 제안 판단은 추가·삭제한 선행 관계와 취소 Task를 변경 후 그래프에 반영한다', () => {
@@ -65,10 +66,10 @@ test('변경 제안 판단은 추가·삭제한 선행 관계와 취소 Task를 
   const target = { ...first, taskKey: 'TASK-0002' };
   const snapshot = { ...base, tasks: [first, target], dependencies: [{ pred: first.taskKey, succ: target.taskKey, type: 'FS' as const }] };
   const subjects = [{ target: target.taskKey, content: target.content }];
-  expect(proposalRelations(subjects, snapshot, [{ op: 'dep-remove', pred: first.taskKey, succ: target.taskKey }, { op: 'dep-add', pred: first.taskKey, succ: target.taskKey, type: 'SS' }])[0]?.relations.predecessors).toEqual([{ target: first.taskKey, depType: 'SS' }]);
-  expect(proposalRelations(subjects, snapshot, [{ op: 'remove', task: 'TASK-0001' }])[0]?.relations.tasks.map(t => t.target)).not.toContain('TASK-0001');
-  expect(proposalRelations(subjects, snapshot, [{ op: 'dep-remove', pred: 'TASK-0001', succ: target.taskKey }])[0]?.relations.predecessors).toEqual([]);
+  expect(proposalRelations(subjects, snapshot, [{ op: 'dep-remove', pred: first.taskKey, succ: target.taskKey }, { op: 'dep-add', pred: first.taskKey, succ: target.taskKey, type: 'SS' }]).subjects[0]?.relations.predecessors).toEqual([{ target: first.taskKey, depType: 'SS' }]);
+  expect(proposalRelations(subjects, snapshot, [{ op: 'remove', task: 'TASK-0001' }]).subjects[0]?.relations.tasks).not.toContain('TASK-0001');
+  expect(proposalRelations(subjects, snapshot, [{ op: 'dep-remove', pred: 'TASK-0001', succ: target.taskKey }]).subjects[0]?.relations.predecessors).toEqual([]);
   const after = { ...target.content, conflictGroup: '상속 묶음' };
   const inherited = proposalRelations([{ target: 'NEW-1', content: after }, { target: 'NEW-2', content: after }], snapshot, [addOp('NEW-1'), addOp('NEW-2')]);
-  expect(inherited[0]?.relations.sameConflictGroup).toEqual(['NEW-2']);
+  expect(inherited.subjects[0]?.relations.sameConflictGroup).toEqual(['NEW-2']);
 });

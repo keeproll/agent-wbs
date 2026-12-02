@@ -165,7 +165,7 @@ async function buildDraft(run: JobRun<BootJob>, request: Parameters<import('./ag
     return { ...task, estimate: values };
   });
   // 판단 대상은 초안 Task가 WBS가 됐을 때의 JudgedContent(서버 draftSource와 같은 정의)다.
-  const judgeInput = { rules: SPLIT_RULES, subjects: withRelations(finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })),
+  const judgeInput = { rules: SPLIT_RULES, ...withRelations(finals.map((t) => ({ target: t.ref, content: judgedOfDraftTask(t) })),
     finals.map(t => ({ target: t.ref, wp: t.wpRef, workType: t.workType, content: judgedOfDraftTask(t) })), content.deps.map(d => ({ pred: d.predRef, succ: d.succRef, type: d.depType }))), decisionGuide: request.decisionGuide };
   const verdicts = await run.both('분할 규칙 판단', (a) => a.judgeRules({ jobId: run.job.id, ...judgeInput }), judgeInput);
   const fp = new Map(finals.map((t) => [t.ref, judgedContentHash(judgedOfDraftTask(t))]));
