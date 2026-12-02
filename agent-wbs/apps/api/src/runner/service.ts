@@ -280,8 +280,9 @@ async function attemptPayload(repo: RunnerRepository, task: Task, kind: AttemptK
     'select item_key "itemKey",content from checklist_items where task=$1 order by sort_order,item_key', [task.id])).rows : undefined;
   // 「빌드·검사 정의」 Task(산출물 .agentwbs/pipeline.yaml)만 그 파일 변경을 허용하고 새 정의로 ①을 한다(병합 전 팀장 승인).
   const pipelineTask = await isPipelineTask(repo.client, task.id);
+  const pipelineFailure = pipelineTask && prev?.failure && typeof prev.failure === 'object' && 'reason' in prev.failure && typeof prev.failure.reason === 'string' ? prev.failure.reason : undefined;
   return { taskKey: task.task_key, kind, agent, branch: taskBranch(task.task_key, authority?.generation ?? 1), ...(pipelineTask && { pipelineTask }),
-    baseCommit: input?.commit_sha ?? prev?.head_sha, inputVersion: input?.v ?? 1, instructions: { ...spec, ...(checklist && { checklist }) },
+    baseCommit: input?.commit_sha ?? prev?.head_sha, inputVersion: input?.v ?? 1, instructions: { ...spec, ...(checklist && { checklist }), ...(pipelineFailure && { pipelineFailure }) },
     evidenceInvalidated:task.status === 'verifying' && prev?.verification_disposition === 'stale',...extra };
 }
 

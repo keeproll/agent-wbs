@@ -124,7 +124,7 @@ export async function runTaskCheck({ repo, worktreeId, branch, heavy, execute, c
     catch { return problem(`새 검사 정의 파일(${PIPELINE_PATH})이 일반 파일로 있어야 합니다.`); }
     result.pipelineSha = next.pipelineSha;
     try { pipeline = parsePipeline(next.source); }
-    catch { return problem(`새 검사 정의(${PIPELINE_PATH})의 형식이 올바르지 않습니다. 기본 틀의 단계 이름·순서와 [명령, 인자…] 배열 형식을 지키세요.`); }
+    catch (error) { return problem(`새 검사 정의(${PIPELINE_PATH})의 형식이 올바르지 않습니다. ${message(error)}`); }
     const remaining = undefinedSteps(pipeline);
     if (remaining.length) return problem(`새 검사 정의에 아직 명령이 정해지지 않은 단계가 있습니다 — ${stepList(remaining)}`);
     const replaced = await repo.definitionFolderDeletes(baseSha, headSha);
