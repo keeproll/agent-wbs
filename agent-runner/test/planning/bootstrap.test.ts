@@ -126,6 +126,21 @@ describe('초기 분석(G§4.2 PL-000) 단계 진행', () => {
     expect(draft.tasks.find((t) => t.ref === 'T2')?.judgedRules.items).toHaveLength(3);
   });
 
+  // 2026-12-02 실사용 r1(조사 7-1): 의견이 갈린 판단이 서버에는 「기록 없음」으로만 보였다.
+  test('의견이 갈린 판단은 기록하지 않되, 어느 Agent가 어떤 결론인지 초안과 함께 서버에 보낸다(답 없음은 보내지 않음)', async () => {
+    await runPlanningJob(bootstrapJob(), (await context(home, fakeApi().api)).ctx);
+    const fake = fakeApi();
+    const { ctx, codex, claude } = await context(home, fake.api);
+    codex.verdicts['T1:contract'] = 'not_met';
+    claude.verdicts['T2:revert'] = 'skip';
+    expect((await runPlanningJob(bootstrapJob({ fence: 2, resumeStep: 'draft' }), ctx)).status).toBe('done');
+    expect(fake.schemaErrors).toEqual([]);
+    const draft = bodyOf(fake.calls, 'submitDraft') as { disagreements?: unknown; tasks: { ref: string; judgedRules: { items: { rule: string }[] } }[] };
+    expect(draft.disagreements).toEqual([{ target: 'T1', rule: 'contract', results: { Claude: 'met', Codex: 'not_met' } }]);
+    // 합의로 위장하지 않는다: 갈린 규칙은 여전히 판단 기록에 없다.
+    expect(draft.tasks.find((t) => t.ref === 'T1')?.judgedRules.items.map((i) => i.rule)).toEqual(['revert', 'refactor']);
+  });
+
   test('다른 PC라 이 Planning 작업의 분석 기록이 없으면 초안 전에 분석부터 다시 하고 보고한다. 기술 결정은 다시 제안하지 않는다', async () => {
     const fake = fakeApi();
     const { ctx, codex } = await context(home, fake.api);

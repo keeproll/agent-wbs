@@ -9,7 +9,7 @@ type Draft = NonNullable<BootProject['bootstrap']['draft']>;
  * 왜: 같은 코드에 「판단 기록 없음」과 「판단 결과가 불충족」이 섞여 있는데 화면은 늘 「기록이 없어」라고만 보여,
  * 기록이 있는 초안(2026-11-30 운영 r1)을 두고 원인을 잘못 짚었다.
  *
- * 쓰는 값: 서버 details.items의 구조화 값(ref·rule·code)만 모양을 확인해 쓰고, 서버 message·reason 자유 글은 쓰지 않는다.
+ * 쓰는 값: 서버 details.items의 구조화 값(ref·rule·code·opinions)만 모양을 확인해 쓰고, 서버 message·reason 자유 글은 쓰지 않는다.
  * Task 제목과 판단 근거(basis)는 이 화면이 이미 보여 주는 초안 내용에서 가져온다. 코드값(revert·JUDGEMENT_NOT_MET 등)은 화면에 쓰지 않는다.
  */
 const RULE_NO = new Map<string, { no: number; label: string }>(SPLIT_RULES.map((rule, i) => [rule.key, { no: i + 1, label: rule.label }]));
@@ -42,18 +42,48 @@ export function basisSummary(basis: string): string {
   return sentence.length > 140 ? `${sentence.slice(0, 139)}…` : sentence;
 }
 
+type Result = 'met' | 'not_met';
+const RESULT_WORD: Record<Result, string> = { met: '지킴', not_met: '지키지 않음' };
+const isResult = (value: unknown): value is Result => value === 'met' || value === 'not_met';
+/** 두 Agent의 결론이 실제로 다를 때만 「Claude는 …, Codex는 …」. 모양이 틀리거나 같은 결론이면 null(의견 다름으로 보이지 않는다). */
+function opinionText(value: unknown): string | null {
+  const { Claude, Codex } = (value ?? {}) as { Claude?: unknown; Codex?: unknown };
+  if (!isResult(Claude) || !isResult(Codex) || Claude === Codex) return null;
+  return `Claude는 ${RESULT_WORD[Claude]}, Codex는 ${RESULT_WORD[Codex]}`;
+}
+
+/**
+ * 초안 화면에 보일 「서로 의견 다름」 줄(2026-12-02 실사용 r1, 조사 7-1). 두 Agent 결론이 갈려 판단 기록에 넣지 않은 항목이다.
+ * 기록이 없으니 승인은 보류된다. 이 줄은 그 이유가 「잘림·답 없음」이 아니라 의견 차이임을 알려 준다.
+ */
+export function disagreementLines(draft: Draft): string[] {
+  const tasks = new Map(draft.tasks.map((task) => [task.ref, task]));
+  return (draft.disagreements ?? []).flatMap((item) => {
+    const task = tasks.get(item.target);
+    const def = JUDGED.has(item.rule) ? RULE_NO.get(item.rule) : undefined;
+    const opinion = opinionText(item.results);
+    return task && def && opinion ? [`「${task.title}」 · 규칙 ${String(def.no)} 「${def.label}」 — ${opinion}`] : [];
+  });
+}
+
 export function draftHoldItems(details: unknown, draft: Draft | null): { label: string; lines: string[]; next: string } | null {
   const raw = (details as { items?: unknown } | null)?.items;
   if (!Array.isArray(raw) || !raw.length) return null;
   const tasks = new Map((draft?.tasks ?? []).map((task) => [task.ref, task]));
   let notMet = 0;
   let missing = 0;
+  let split = 0;
   const lines = raw.flatMap((item): string[] => {
-    const { ref, rule, code } = (item ?? {}) as { ref?: unknown; rule?: unknown; code?: unknown };
+    const { ref, rule, code, opinions } = (item ?? {}) as { ref?: unknown; rule?: unknown; code?: unknown; opinions?: unknown };
     const task = typeof ref === 'string' ? tasks.get(ref) : undefined;
     const def = typeof rule === 'string' && JUDGED.has(rule) ? RULE_NO.get(rule) : undefined;
     if (!task || !def || (code !== 'JUDGEMENT_NOT_MET' && code !== 'JUDGEMENT_MISSING')) return [];
     const head = `「${task.title}」 · 규칙 ${String(def.no)} 「${def.label}」`;
+    const opinion = code === 'JUDGEMENT_MISSING' ? opinionText(opinions) : null;
+    if (opinion) {
+      split++;
+      return [`${head} — 서로 의견 다름: ${opinion}으로 판단했습니다. 합의가 없어 기록하지 않았습니다.`];
+    }
     if (code === 'JUDGEMENT_MISSING') {
       missing++;
       return [`${head} — 판단 기록이 없거나, 판단한 뒤 Task 내용이 바뀌었습니다.`];
@@ -65,8 +95,9 @@ export function draftHoldItems(details: unknown, draft: Draft | null): { label: 
   });
   const unknown = raw.length - lines.length;
   if (unknown) lines.push(`그 밖에 판단이 끝나지 않은 항목 ${String(unknown)}개`);
-  const next = notMet
+  const splitNext = split ? '의견이 갈린 항목은 어느 쪽이 맞는지와 이유를 재분석 지시에 적고 「재분석 요청」을 누르세요. 지시 없이 다시 요청하면 같은 의견 차이가 또 나올 수 있습니다. ' : '';
+  const next = splitNext + (notMet
     ? '판단이 맞다면 재분석 지시에 그 Task를 어떻게 나눌지 적고 「재분석 요청」을 누르세요. 근거가 기준을 잘못 읽은 것이면 그 점을 재분석 지시에 적어 다시 판단받으세요. (분할 제안은 승인된 Task에만 쓸 수 있어, 초기 WBS 승인 전에는 재분석으로 고칩니다.)'
-    : '「재분석 요청」으로 Planning에게 분할 기준 판단을 다시 받으세요.';
-  return { label: missing && !notMet ? '판단 기록이 없는 항목' : '승인을 막은 판단', lines, next };
+    : missing || !split ? '「재분석 요청」으로 Planning에게 분할 기준 판단을 다시 받으세요.' : '').trim();
+  return { label: missing && !notMet && !split ? '판단 기록이 없는 항목' : '승인을 막은 판단', lines, next };
 }

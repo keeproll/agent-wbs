@@ -14,6 +14,9 @@ import { PIPELINE_OUTPUT, PIPELINE_TASK_TITLE } from './output-contract.ts';
  * - change(변경 검토 중): 지금 내용이 아직 유효하다. 제안된 변경(`content.change`)은 팀장이 승인하기 전이라 쓰지 않는다.
  *   서버는 반려되면 이전 상태로, 승인되면 변경 내용으로 바꾼다.
  * - rejected(반려): 그 기술을 사용 기술로 쓰지 않는다.
+ *   팀장이 반려하며 대안(`content.leadAlternative`)을 적었으면 「반려된 결정과 팀장 대안」 절에 지시로 따로 적는다(2026-12-02 실사용 r1, 조사 7-5).
+ *   대안은 확정 결정이 아니다(상태는 반려 그대로): 가이드 G L236·L436은 초기 분석의 결정을 「Agent 제안 → 팀장 승인 · 반려」로만 정하고,
+ *   팀장이 직접 정하는 것은 등록 때의 기술 제약뿐이다. 그래서 「정해지지 않음 + 팀장 지시」로 전달한다.
  * - pending(대기): 확정 전이다. 확정된 것처럼 쓰지 않는다.
  * - noted(기록): 자유 재량(authority free)으로 기록만 된 결정이다. 참고만 하고, 확정·반려와 부딪히면 확정·반려를 따른다.
  */
@@ -25,7 +28,7 @@ export const DECISION_RULES: Readonly<Record<Status, { label: string; rule: stri
   fixed: { label: '확정(팀장 고정)', rule: '반드시 따른다.' },
   approved: { label: '확정(팀장 승인)', rule: '반드시 따른다.' },
   change: { label: '변경 검토 중', rule: '지금 내용을 따른다. content.change의 새 선택은 아직 확정이 아니므로 쓰지 않는다.' },
-  rejected: { label: '반려', rule: '이 기술을 사용 기술로 쓰지 않는다. 대신할 기술이 필요하면 확정 결정과 기술 제약 안에서 고른다.' },
+  rejected: { label: '반려', rule: '이 기술을 사용 기술로 쓰지 않는다. 팀장 대안이 있으면 그 방향을 따르고, 없으면 대신할 기술을 확정 결정과 기술 제약 안에서 고른다.' },
   pending: { label: '대기(확정 전)', rule: '확정된 것처럼 쓰지 않는다.' },
   noted: { label: '기록(자유 재량)', rule: '참고만 한다. 확정·반려 결정과 부딪히면 확정·반려를 따른다.' },
 };
@@ -61,8 +64,35 @@ export function decisionGuide(snapshot: DecisionSnapshot): string {
       ? decisions.map((d) => `- ${d.tdKey} ${inline(d.title)} — ${DECISION_RULES[d.status].label}: ${DECISION_RULES[d.status].rule} 내용: ${inline(d.content)}`)
       : ['- (없음)']),
     `반려된 결정: ${snapshot.rejected.length ? snapshot.rejected.join(', ') : '없음'}`,
+    ...rejectedGuide(decisions.filter((d) => d.status === 'rejected')),
   ];
   return lines.join('\n');
+}
+
+/** 팀장 대안(반려 때 팀장이 적은 짧은 글). 빈 글·문자열이 아닌 값은 없는 것으로 본다. */
+function leadAlternative(d: TechDecision): string | null {
+  const value = (d.content as { leadAlternative?: unknown }).leadAlternative;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/**
+ * 「반려된 결정과 팀장 대안」 절. 반려가 없으면 비운다(지시문이 바뀌지 않아 이미 받은 답을 다시 사지 않는다).
+ * 반려한 제안(Agent의 choice)과 팀장 대안을 한 줄에 나란히 적어, 제안 이유(reason)와 팀장의 지시가 섞이지 않게 한다.
+ */
+function rejectedGuide(rejected: readonly TechDecision[]): string[] {
+  if (!rejected.length) return [];
+  return [
+    '',
+    '## 반려된 결정과 팀장 대안',
+    '반려한 제안은 쓰지 않는다. 팀장 대안은 팀장의 지시다: 초안·작업량 추정·분할 판단을 그 방향으로 한다.',
+    '팀장 대안은 아직 확정 결정이 아니다(상태는 반려). 대안이 확정 결정·기술 제약과 부딪히면 확정 결정·기술 제약을 따르고, 그 사실을 근거에 적는다.',
+    '팀장 대안 없음: 대신할 기술이 필요하면 확정 결정과 기술 제약 안에서 고르고 근거에 적는다.',
+    ...rejected.map((d) => {
+      const alternative = leadAlternative(d);
+      const proposed = (d.content as { choice?: unknown }).choice ?? null;
+      return `- ${d.tdKey} ${inline(d.title)} — 반려한 제안: ${inline(proposed)} · ${alternative ? `팀장 대안(지시): ${inline(alternative)}` : '팀장 대안 없음'}`;
+    }),
+  ];
 }
 
 /**

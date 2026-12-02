@@ -45,7 +45,9 @@ export interface DraftInput {
   deps: { predRef: string; succRef: string; depType: DependencyType }[];
 }
 export type StoredDraftTask = Omit<DraftTaskInput, 'judgedRules'> & { judgedRules?: StoredJudgedRules | undefined; subjectHash: string };
-export type StoredDraft = Omit<DraftInput, 'tasks'> & { tasks: StoredDraftTask[] };
+/** 두 Agent의 결론이 갈려 판단 기록에 넣지 않은 항목(Runner 보고). 기록이 아니라 보류 사유 설명이다. */
+export interface DraftDisagreement { target: string; rule: JudgedRule; results: Record<Agent, 'met' | 'not_met'> }
+export type StoredDraft = Omit<DraftInput, 'tasks'> & { tasks: StoredDraftTask[]; disagreements?: DraftDisagreement[] };
 
 const EMPTY_OVERVIEW: Overview = { purpose: '', background: '', scope: [], out: [], precond: '', doneCond: '' };
 
@@ -127,7 +129,30 @@ export function storeDraft(draft: DraftInput): StoredDraft {
   };
 }
 
-export interface DraftHold { ref: string; title: string; rule: JudgedRule; code: 'JUDGEMENT_MISSING' | 'JUDGEMENT_NOT_MET'; reason: string }
+export interface DraftHold { ref: string; title: string; rule: JudgedRule; code: 'JUDGEMENT_MISSING' | 'JUDGEMENT_NOT_MET'; reason: string; opinions?: DraftDisagreement['results'] }
+
+/**
+ * Runner가 보고한 의견 불일치 중 보여 줄 것만 남긴다(2026-12-02 실사용 r1, 조사 7-1).
+ * - 두 결론이 같으면 불일치가 아니다: 합의를 불일치로 바꿔 적는 보고는 400으로 거절한다(errors).
+ * - 초안에 없는 대상, 판단 기록이 이미 있는 규칙(지금 내용 지문 기준)은 버린다. 같은 항목이 두 번 오면 처음 것만 쓴다.
+ * 남긴 항목도 판단 기록이 아니다. 승인 보류(D-33)는 그대로이고, 보류 사유를 「서로 의견 다름」으로 보여 줄 때만 쓴다.
+ */
+export function keptDisagreements(draft: StoredDraft, reported: readonly DraftDisagreement[] | undefined): { kept: DraftDisagreement[]; errors: InputError[] } {
+  const errors: InputError[] = [];
+  const kept: DraftDisagreement[] = [];
+  const tasks = new Map(draft.tasks.map((task) => [task.ref, task]));
+  (reported ?? []).forEach((item, i) => {
+    if (item.results.Claude === item.results.Codex) {
+      errors.push({ path: `disagreements.${String(i)}.results`, rule: 'disagree', message: '두 Agent의 결론이 같으면 의견 불일치가 아닙니다.' });
+      return;
+    }
+    const task = tasks.get(item.target);
+    if (!task || kept.some((x) => x.target === item.target && x.rule === item.rule)) return;
+    if (judgementOf(task.judgedRules ?? null, item.rule, task.subjectHash).state !== 'missing') return;
+    kept.push({ target: item.target, rule: item.rule, results: { Claude: item.results.Claude, Codex: item.results.Codex } });
+  });
+  return { kept, errors };
+}
 
 /**
  * 초기 WBS 승인의 판단 보류(D-33). 켜진 규칙 5·7·9마다 유효한 충족이 있어야 한다.
@@ -139,7 +164,8 @@ export function draftHolds(draft: StoredDraft, settings: SplitSettings): DraftHo
     return JUDGED_RULES.filter((rule) => settings.enabled[rule]).flatMap((rule): DraftHold[] => {
       const { state, detail } = judgementOf(task.judgedRules ?? null, rule, hash);
       if (state === 'met') return [];
-      return [{ ref: task.ref, title: task.title, rule, code: state === 'missing' ? 'JUDGEMENT_MISSING' : 'JUDGEMENT_NOT_MET', reason: detail }];
+      const split = state === 'missing' ? draft.disagreements?.find((d) => d.target === task.ref && d.rule === rule) : undefined;
+      return [{ ref: task.ref, title: task.title, rule, code: state === 'missing' ? 'JUDGEMENT_MISSING' : 'JUDGEMENT_NOT_MET', reason: detail, ...(split && { opinions: split.results }) }];
     });
   });
 }
