@@ -12,7 +12,7 @@ import {
 } from './db.ts';
 import { draftErrors, draftHolds, draftSplitSummary, keptDisagreements, storeDraft, type DraftDisagreement, type DraftInput, type StoredDraft } from './draft.ts';
 import { ProjectError, type InputError } from './errors.ts';
-import { leadDecisionHistory } from './rejudge.ts';
+import { draftRefText, leadDecisionHistory } from './rejudge.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { nextMdList, type PathChange } from './inputs.ts';
@@ -167,10 +167,12 @@ export async function reportProgress(db: Db, jobId: string, body: { fence: numbe
     }
     if (job.status === 'done') return;
   }
-  await setStep(db, job.id, body.stepKey, body.status, body.note);
-  await log(db, job, `${STEP_LABEL[body.stepKey] ?? body.stepKey} ${STATUS_LABEL[body.status]}${body.note ? ` — ${body.note}` : ''}`);
+  // 「다시 판단」·「부분 수정」의 Runner 원문에는 초안 참조 이름(ref)이 섞인다. 화면에 보이기 전에 WBS 번호·제목으로 바꾼다(PR #56 리뷰 P2).
+  const note = leadRequest && body.note ? await draftRefText(db, job, body.note) : body.note;
+  await setStep(db, job.id, body.stepKey, body.status, note);
+  await log(db, job, `${STEP_LABEL[body.stepKey] ?? body.stepKey} ${STATUS_LABEL[body.status]}${note ? ` — ${note}` : ''}`);
   if (body.status === 'fail') {
-    await syncPlanningJob(db, jobId, 'failed', { code: 'STEP_FAILED', message: body.note ?? `${STEP_LABEL[body.stepKey] ?? body.stepKey} 단계가 실패했습니다.` });
+    await syncPlanningJob(db, jobId, 'failed', { code: 'STEP_FAILED', message: note ?? `${STEP_LABEL[body.stepKey] ?? body.stepKey} 단계가 실패했습니다.` });
   } else if (job.kind === 'input_diff' && completing) await syncPlanningJob(db, jobId, 'done');
   else if (job.status === 'queued') await db.query("update planning_jobs set status='running' where id=$1", [job.id]);
   await changeEvent(db, job.project_id, { kind: 'planning_job', id: job.id }, 'planning');

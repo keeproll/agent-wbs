@@ -1566,13 +1566,22 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
   test('변이: Runner가 실패하거나 사용량이 소진되면 초안은 그대로 승인 대기로 돌아가고, 재분석하면 부분 수정 단계도 처음으로 돌아간다', async () => {
     const revision = await r6();
     const job = await revising(revision);
-    await progress(job.id, job.fence, 'revise', 'fail', '부분 수정 실패: Claude 중단');
-    expect((await runner(`/api/runner/jobs/${job.id}/finish`, { fence: job.fence, status: 'failed', error: { code: 'PLANNING_STEP_FAILED', message: 'Claude 중단' } })).statusCode).toBe(204);
+    // PR #56 Codex 리뷰 P2 재현: Planning이 범위 밖 Task(x1)를 거듭 고치면 Runner 원문에 초안 참조 이름이 들어온다.
+    // 실패 메모·로그에는 참조 이름 대신 WBS 번호와 제목이 보여야 한다. x10처럼 앞부분만 같은 낱말은 바꾸지 않는다.
+    const raw = (prefix: string) => `${prefix}Claude 초안 부분 수정: 형식 수정을 한 번 요청했지만 다시 맞지 않았습니다. 초안 부분 수정 답을 받을 수 없습니다: x1는 고른 Task도 아니고 고른 Task와 직접 연결되지도 않아 고칠 수 없습니다. (x10, s1.)`;
+    const shown = /\d+\.\d+\.\d+ 「화면 목록」는 고른 Task도 아니고[\s\S]*\(x10, \d+\.\d+\.\d+ 「Fastify 서버 골격 · health 구현」\.\)/;
+    await progress(job.id, job.fence, 'revise', 'fail', raw('부분 수정 실패: '));
+    expect((await runner(`/api/runner/jobs/${job.id}/finish`, { fence: job.fence, status: 'failed', error: { code: 'PLANNING_STEP_FAILED', message: raw('부분 수정 실패: ') } })).statusCode).toBe(204);
     let s = await state();
     expect(s.bootstrap.status).not.toBe('failed');
     expect(s.bootstrap.steps.map((x) => `${x.key}:${x.status}`).slice(-2)).toEqual(['revise:fail', 'approve:run']);
     expect(s.bootstrap.revision).toBe(revision);
     expect(s.bootstrap.logs.at(-1)?.text).toContain('초안은 그대로입니다');
+    // 단계 실패 메모와 「부분 수정 멈춤 — …」 로그. 「부분 수정 실패 — …」 로그 줄은 조회 때 실패 종류 설명으로 바뀌어 원문이 없다.
+    const note = s.bootstrap.steps.find((x) => x.key === 'revise')?.note ?? '';
+    expect(note).toMatch(shown);
+    expect(s.bootstrap.logs.at(-1)?.text).toMatch(shown);
+    for (const text of [note, ...s.bootstrap.logs.map((l) => l.text)]) expect(text).not.toMatch(/(?<![\w.-])(?:x1|s1)(?![\w-])/);
     expect(errorOf(await runner(`/api/planning/bootstrap/${job.id}/revise`, { fence: job.fence, revision, tasks: [fixC1()], deps: R6_DEPS, judgements: [], disagreements: [] })).code).toBe('LEASE_LOST');
     // 같은 Task·같은 지시로 다시 요청하면 payload가 같아 Runner가 이미 받은 답을 다시 쓴다.
     const again = await revising(revision);

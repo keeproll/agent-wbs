@@ -146,6 +146,23 @@ describe('부분 수정', () => {
     expect(mergeRevise(request, { tasks: [], depsAdd: [{ predRef: 'S1', succRef: 'U1', depType: 'SS' }], depsRemove: [] })).toMatchObject({ revised: { relations: ['S1', 'U1'] } });
   });
 
+  // PR #56 Codex 리뷰 P2: 문제 문장은 실패 메모로 화면에 간다. 서버가 바꿀 수 없는 새 Task·없는 Task의 참조 이름은 쓰지 않는다.
+  test('새 Task·없는 Task에 대한 문제 문장은 참조 이름 대신 제목·설명을 쓴다(초안 Task 참조 이름은 서버가 WBS 번호·제목으로 바꾼다)', () => {
+    const request = { draft: r6() as never, targets: ['S1'], neighbors: reviseNeighbors(r6().deps, ['S1']), subagentDefs: [] };
+    const fresh = { ...plain('C1'), ref: 'N9', wpRef: 'wp-server', title: '/health 응답 계약' };
+    const problems = [
+      mergeRevise(request, { tasks: [fresh], depsAdd: [], depsRemove: [] }),
+      mergeRevise(request, { tasks: [{ ...fresh, wpRef: 'wp-ghost' }], depsAdd: [{ predRef: 'N9', succRef: 'S1', depType: 'FS' }], depsRemove: [] }),
+      mergeRevise(request, { tasks: [fresh, fresh], depsAdd: [], depsRemove: [] }),
+      mergeRevise(request, { tasks: [], depsAdd: [{ predRef: 'Z7', succRef: 'S1', depType: 'FS' }], depsRemove: [] }),
+    ].map((r) => ('problem' in r ? r.problem : ''));
+    expect(problems[0]).toBe('새 Task 「/health 응답 계약」는 고른 Task나 직접 연결된 Task와 선행 관계로 이어져야 합니다.');
+    expect(problems[1]).toBe('새 Task 「/health 응답 계약」의 Work Package가 초안에 없습니다. 초안에 있는 Work Package를 고르세요.');
+    expect(problems[2]).toContain('새 Task 「/health 응답 계약」를 두 번');
+    expect(problems[3]).toBe('선행 관계(초안에도 새 Task에도 없는 Task → S1)가 없는 Task를 가리킵니다.');
+    for (const text of problems) expect(text).not.toMatch(/N9|Z7|wp-/);
+  });
+
   test('실패 뒤 팀장이 같은 Task·같은 지시로 다시 요청하면(새 job) 이미 받은 수정·추정 답은 다시 사지 않는다', async () => {
     const first = fakeApi((call) => (call.op === 'submitRevise' ? apiError('submitRevise', 409, 'INVALID_TRANSITION') : undefined));
     const one = await context(home, first.api);

@@ -183,6 +183,32 @@ export const isLeadRequestStep = (key: unknown): key is LeadRequestStep => key =
  * 왜 초기 분석 전체를 실패로 두지 않나: 초안은 멀쩡하고, 팀장은 같은 요청을 다시 하거나 재분석·승인 판단을 이어 갈 수 있다.
  * project/jobs.ts syncPlanningJob이 Runner job의 재개 단계(resumeStep)로 부른다. 처리했으면 true.
  */
+/**
+ * Runner 원문 속 초안 참조 이름(ref, 예: X1)을 화면 이름으로 바꾼다. Task는 「WBS 번호 「제목」」, Work Package는 「「제목」」.
+ * 「다시 판단」·「부분 수정」 실패 메모와 멈춤 로그는 화면에 그대로 보이는데, 화면에는 내부 코드값을 보이지 않기 때문이다(PR #56 Codex 리뷰 P2).
+ * 번호는 화면과 같다: Phase → Work Package → Task 순서(1.2.3). 초안에 없는 이름은 그대로 둔다.
+ */
+export function readableDraftRefs(text: string, draft: Pick<StoredDraft, 'phases' | 'wps' | 'tasks'>): string {
+  const names = new Map<string, string>();
+  draft.phases.forEach((ph, i) => {
+    draft.wps.filter((w) => w.phaseRef === ph.ref).forEach((w, j) => {
+      names.set(w.ref, `「${w.title}」`);
+      draft.tasks.filter((t) => t.wpRef === w.ref).forEach((t, k) => { names.set(t.ref, `${String(i + 1)}.${String(j + 1)}.${String(k + 1)} 「${t.title}」`); });
+    });
+  });
+  for (const t of draft.tasks) if (!names.has(t.ref)) names.set(t.ref, `「${t.title}」`);
+  if (!names.size) return text;
+  // 긴 이름부터 맞춘다(T1이 T10의 앞부분을 바꾸지 않게). 앞뒤가 이름 글자(영문·숫자·_·-, 또는 뒤에 오는 .숫자)면 다른 낱말의 일부다.
+  const refs = [...names.keys()].sort((a, b) => b.length - a.length).map((ref) => ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return text.replace(new RegExp(`(?<![A-Za-z0-9_.-])(?:${refs.join('|')})(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, 'g'), (ref) => names.get(ref) ?? ref);
+}
+
+/** 이 job의 승인 대기 초안(가장 최근 pending)으로 Runner 원문의 참조 이름을 바꾼다. 초안이 없으면 그대로다. */
+export async function draftRefText(db: Db, job: PlanningJob, text: string): Promise<string> {
+  const draft = (await db.query<{ content: StoredDraft }>("select content from wbs_drafts where job=$1 and status='pending' order by revision desc limit 1", [job.id])).rows[0];
+  return draft ? readableDraftRefs(text, draft.content) : text;
+}
+
 export async function leadRequestStopped(db: Db, job: PlanningJob, step: LeadRequestStep, progress: ReadonlyMap<string, string>, state: string, error?: { code: string; message: string }): Promise<boolean> {
   // 요청 처리 중 = 그 단계가 대기·진행·방금 실패이고 아직 승인 대기로 돌아가지 않았다.
   if (job.kind !== 'bootstrap' || !['wait', 'run', 'fail'].includes(progress.get(step) ?? '')) return false;
@@ -191,7 +217,7 @@ export async function leadRequestStopped(db: Db, job: PlanningJob, step: LeadReq
   if (state === 'reconcile') return true;
   const { label, again } = LEAD_REQUEST[step];
   const usage = error?.code === 'USAGE_EXHAUSTED';
-  const reason = usage ? 'AI 구독 사용량이 소진되어 멈췄습니다' : error?.message ?? (state === 'done' ? `Runner가 ${label} 결과를 보내지 않고 끝났습니다` : `Runner 작업이 ${state} 상태로 멈췄습니다`);
+  const reason = usage ? 'AI 구독 사용량이 소진되어 멈췄습니다' : error?.message ? await draftRefText(db, job, error.message) : (state === 'done' ? `Runner가 ${label} 결과를 보내지 않고 끝났습니다` : `Runner 작업이 ${state} 상태로 멈췄습니다`);
   await setStep(db, job.id, step, 'fail', reason);
   await setStep(db, job.id, 'approve', 'run');
   await db.query("update planning_jobs set status='running',fail=null where id=$1", [job.id]);

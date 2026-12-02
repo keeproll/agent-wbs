@@ -96,8 +96,15 @@ export function mergeRevise(request: Pick<ReviseRequest, 'draft' | 'targets' | '
   const editable = new Set([...request.targets, ...request.neighbors]);
   const changed = new Map<string, NewTask>();
   const added = new Map<string, NewTask>();
+  // 문제 문장은 실패하면 화면에도 보인다. 초안 Task는 참조 이름(서버가 WBS 번호·제목으로 바꾼다), 새 Task는 제목, 어디에도 없는 Task는 설명으로 쓴다.
+  // 새 Task·없는 Task의 참조 이름은 서버도 바꿀 수 없어 내부 코드값이 그대로 보이기 때문이다(PR #56 리뷰 P2).
+  const name = (ref: string) => {
+    if (original.has(ref)) return ref;
+    const task = added.get(ref);
+    return task ? `새 Task 「${task.title}」` : '초안에도 새 Task에도 없는 Task';
+  };
   for (const task of content.tasks) {
-    if (changed.has(task.ref) || added.has(task.ref)) return { problem: `${task.ref}를 두 번 보냈습니다.` };
+    if (changed.has(task.ref) || added.has(task.ref)) return { problem: `${name(task.ref)}를 두 번 보냈습니다.` };
     const before = original.get(task.ref);
     if (!before) { added.set(task.ref, task); continue; }
     if (!editable.has(task.ref)) return { problem: `${task.ref}는 고른 Task도 아니고 고른 Task와 직접 연결되지도 않아 고칠 수 없습니다.` };
@@ -111,15 +118,15 @@ export function mergeRevise(request: Pick<ReviseRequest, 'draft' | 'targets' | '
   const deps = new Map(request.draft.deps.map((dep) => [depKey(dep), dep]));
   const relations = new Set<string>();
   for (const dep of content.depsRemove) {
-    if (!deps.has(depKey(dep))) return { problem: `없는 선행 관계(${dep.predRef} → ${dep.succRef})는 뺄 수 없습니다.` };
-    if (!touchable(dep.predRef) && !touchable(dep.succRef)) return { problem: `고른 Task·새 Task에 닿지 않는 선행 관계(${dep.predRef} → ${dep.succRef})는 뺄 수 없습니다.` };
+    if (!deps.has(depKey(dep))) return { problem: `없는 선행 관계(${name(dep.predRef)} → ${name(dep.succRef)})는 뺄 수 없습니다.` };
+    if (!touchable(dep.predRef) && !touchable(dep.succRef)) return { problem: `고른 Task·새 Task에 닿지 않는 선행 관계(${name(dep.predRef)} → ${name(dep.succRef)})는 뺄 수 없습니다.` };
     deps.delete(depKey(dep));
     relations.add(dep.predRef).add(dep.succRef);
   }
   for (const dep of content.depsAdd) {
-    if (!known(dep.predRef) || !known(dep.succRef)) return { problem: `선행 관계(${dep.predRef} → ${dep.succRef})가 없는 Task를 가리킵니다.` };
-    if (dep.predRef === dep.succRef) return { problem: `${dep.predRef}를 자기 자신의 선행으로 둘 수 없습니다.` };
-    if (!touchable(dep.predRef) && !touchable(dep.succRef)) return { problem: `고른 Task·새 Task에 닿지 않는 선행 관계(${dep.predRef} → ${dep.succRef})는 더하거나 바꿀 수 없습니다.` };
+    if (!known(dep.predRef) || !known(dep.succRef)) return { problem: `선행 관계(${name(dep.predRef)} → ${name(dep.succRef)})가 없는 Task를 가리킵니다.` };
+    if (dep.predRef === dep.succRef) return { problem: `${name(dep.predRef)}를 자기 자신의 선행으로 둘 수 없습니다.` };
+    if (!touchable(dep.predRef) && !touchable(dep.succRef)) return { problem: `고른 Task·새 Task에 닿지 않는 선행 관계(${name(dep.predRef)} → ${name(dep.succRef)})는 더하거나 바꿀 수 없습니다.` };
     const same = deps.get(depKey(dep));
     if (same?.depType === dep.depType) continue;
     deps.set(depKey(dep), { predRef: dep.predRef, succRef: dep.succRef, depType: dep.depType });
@@ -137,10 +144,10 @@ export function mergeRevise(request: Pick<ReviseRequest, 'draft' | 'targets' | '
     }
   }
   const lonely = [...added.keys()].find((ref) => !reach.has(ref));
-  if (lonely) return { problem: `새 Task ${lonely}는 고른 Task나 직접 연결된 Task와 선행 관계로 이어져야 합니다.` };
+  if (lonely) return { problem: `${name(lonely)}는 고른 Task나 직접 연결된 Task와 선행 관계로 이어져야 합니다.` };
   const wps = new Set(request.draft.wps.map((wp) => wp.ref));
   const misplaced = [...added.values()].find((task) => !wps.has(task.wpRef));
-  if (misplaced) return { problem: `새 Task ${misplaced.ref}의 Work Package(${misplaced.wpRef})가 초안에 없습니다.` };
+  if (misplaced) return { problem: `${name(misplaced.ref)}의 Work Package가 초안에 없습니다. 초안에 있는 Work Package를 고르세요.` };
   // 순환: 고친 관계로 Task 순서를 끝까지 정할 수 있어야 한다.
   const indegree = new Map([...original.keys(), ...added.keys()].map((ref) => [ref, 0]));
   for (const dep of finalDeps) indegree.set(dep.succRef, (indegree.get(dep.succRef) ?? 0) + 1);
