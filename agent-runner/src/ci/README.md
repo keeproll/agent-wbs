@@ -24,7 +24,7 @@ Runner 앱은 실행 준비와 가용 자원을 확인한 뒤 이 실행기를 �
 ①은 unit·contract 명령마다 개발 전·후의 시험 목록을 모아 지워진 시험을 찾는다.
 기본 수집기 `createTestCollector`는 그 명령에서 「목록만 내는 명령」을 만들어 같은 실행기로 돌린다.
 
-- 받는 모양: `pnpm [--dir <폴더> | -C <폴더>] [run] <스크립트> [인자…]`이고, 해당 폴더 package.json의 그 스크립트가 아래 중 하나다. 폴더는 `..` 없는 상대 경로이며 링크를 따라가도 작업 폴더 안이어야 한다. package.json·목록 실행·식별자 경로는 같은 폴더를 기준으로 삼는다.
+- 받는 모양: `pnpm [--dir <폴더> | -C <폴더>] [run] <스크립트> [인자…]`이고, 해당 폴더 package.json의 그 스크립트가 아래 중 하나다. 폴더는 `..` 없는 상대 경로이며 링크를 따라가도 작업 폴더 안이어야 한다. package.json·시험 실행기·식별자 경로는 같은 폴더를 기준으로 삼는다. 실행 래퍼의 cwd와 HOME은 사본 루트에 두고, 하위 폴더는 검증한 상대 경로로 `pnpm --dir`에 넘긴다.
   - `vitest [run] [옵션…]` → `pnpm exec vitest list <옵션…> <인자…> --json`
   - `node scripts/vitest.ts [옵션…]`(우리 저장소 감싸기) → 위와 같다.
   - `playwright test [옵션…]` → `pnpm exec playwright test <옵션…> <인자…> --list --reporter=json`
@@ -32,8 +32,8 @@ Runner 앱은 실행 준비와 가용 자원을 확인한 뒤 이 실행기를 �
 - 다른 모양(다른 실행기, 셸 기호 `&&`·`$` 등이 든 스크립트, JSON이 아닌 출력, 0이 아닌 종료 코드, 작업 폴더 밖 파일, 같은 식별자 두 번)은 「시험 목록 수집 불가」로 실패한다.
   - 왜: 추측해서 목록을 만들면 지워진 시험을 놓치거나 없는 삭제를 만든다.
 - 주의: vitest의 `--json` 뒤에 다른 값이 오면 vitest가 그 값을 「결과를 쓸 파일」로 읽어 그 파일을 덮어쓴다(작성 중 실제로 재현). 그래서 `--json`은 늘 맨 끝이다.
-- 아직 시험 파일이 없는 vitest 스크립트는 `--passWithNoTests`를 쓴다. 실제 vitest 5.1.1은 종료 코드 0과 `[]`를 돌려주며 정상 빈 목록으로 받는다.
-- 대상(Task)의 `TestCollectionError`는 시도 실패로 보고해 Agent가 고칠 수 있다. 정의 Task에서는 `definitionProblem`으로도 남긴다. 기준(main) 수집 오류는 계속 기준 실패다. 실패 단계의 마지막 stderr는 비밀값을 가린 뒤 끝 4000자까지 CI 보고와 환경 예외 문장에 남긴다.
+- 아직 시험 파일이 없는 vitest 스크립트는 `--passWithNoTests`, playwright는 `--pass-with-no-tests`를 쓴다. 이 옵션은 unit·contract 실행 자체의 0건 실패를 막는다. 실제 vitest 5.1.1의 목록 명령은 0과 `[]`를 돌려주며 정상 빈 목록으로 받는다.
+- 대상(Task)의 `TestCollectionError`는 시도 실패로 보고해 Agent가 고칠 수 있다. 정의 Task에서는 `definitionProblem`으로도 남긴다. 단, 목록 실행의 null·125 이상 종료 코드·래퍼 또는 sudo 거부는 일반 환경 예외로 남긴다. 기준(main) 수집 오류는 계속 기준 실패다. 실패 단계의 마지막 stderr는 비밀값을 가린 뒤 끝 4000자까지 CI 보고와 환경 예외 문장에 남기고, 시도 실패 문장은 앞뒤를 남겨 1000자 안으로 줄인다.
 
 작업과 보고 순서는 `ci-job.json`에 보관한다.
 병합 전후 GitHub 관측은 기존 병합 journal(재시작 뒤 대조할 기록)을 사용한다.

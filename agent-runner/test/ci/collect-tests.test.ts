@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { createTestCollector, listCommand, parsePlaywrightList, parseVitestList, type CollectExecute } from '../../src/ci/collect-tests.ts';
+import { createTestCollector, listCommand, parsePlaywrightList, parseVitestList, TestCollectionError, type CollectExecute } from '../../src/ci/collect-tests.ts';
 import { createRunCommand, probeEnv } from '../../src/readiness/command.ts';
 
 const roots: string[] = [];
@@ -22,7 +22,7 @@ test.each([
   expect((await listCommand(argv, await project(scripts))).argv).toEqual(expected);
 });
 
-test.each(['--dir', '-C'])('하위 폴더 %s: package.json·실행 cwd·시험 경로 기준이 같다', async option => {
+test.each(['--dir', '-C'])('하위 폴더 %s: pnpm이 하위 프로젝트를 쓰고 실행 cwd는 루트에 둔다', async option => {
   const cwd = await project({ 'test:unit': 'jest' });
   const src = join(cwd, 'src');
   await mkdir(src);
@@ -30,8 +30,19 @@ test.each(['--dir', '-C'])('하위 폴더 %s: package.json·실행 cwd·시험 �
   const execute = vi.fn<CollectExecute>(async () => ({ code: 0, stdout: JSON.stringify([{ name: 'a', file: join(src, 't.test.ts') }]), stderr: '' }));
   const argv = ['pnpm', option, 'src', 'run', 'test:unit'];
   expect(await createTestCollector(execute)(argv, cwd)).toEqual(['t.test.ts::a']);
-  expect(execute).toHaveBeenCalledWith(['pnpm', 'exec', 'vitest', 'list', '--json'], src, undefined);
+  expect(execute).toHaveBeenCalledWith(['pnpm', '--dir', 'src', 'exec', 'vitest', 'list', '--json'], cwd, undefined);
   expect((await listCommand(['pnpm', option, './src', 'test:unit'], cwd)).argv).toContain('list');
+});
+
+test.each([
+  [null, '실행 시간 초과'], [125, '내부 실행 중단'], [126, '실행할 수 없음'], [127, '명령 없음'], [143, '종료 신호'],
+  [2, 'awbs-agent-exec: --home 폴더 오류'], [1, 'sudo: 계정 전환 실패'],
+] as const)('목록 실행 환경 오류(%s)는 Task 형식 오류로 분류하지 않는다', async (code, stderr) => {
+  const cwd = await project({ test: 'vitest run' });
+  const error = await createTestCollector(async () => ({ code, stdout: '', stderr }))(['pnpm', 'test'], cwd).catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(TestCollectionError);
+  expect((error as Error).message).toContain(stderr);
 });
 
 test.each(['../x', 'src/../src', '/tmp', '', 'C:\\outside', '..\\outside'])('하위 폴더 %j는 수집 전에 거부한다', async dir => {

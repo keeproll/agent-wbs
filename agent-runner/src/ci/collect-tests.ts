@@ -66,6 +66,7 @@ async function scriptWords(cwd: string, name: string): Promise<string[]> {
 /** 시험 명령(argv)에서 목록 명령을 만든다. 정해진 모양이 아니면 수집 불가. */
 export async function listCommand(argv: readonly string[], cwd: string): Promise<{ kind: 'vitest' | 'playwright'; argv: string[]; cwd: string }> {
   if (argv[0] !== 'pnpm') throw new TestCollectionError('pnpm 명령이 아닙니다.');
+  const pnpm = ['pnpm'];
   let args = argv.slice(1);
   if (args[0] === '--dir' || args[0] === '-C') {
     const dir = args[1];
@@ -77,6 +78,9 @@ export async function listCommand(argv: readonly string[], cwd: string): Promise
     catch { throw new TestCollectionError('pnpm 폴더를 읽지 못했습니다.'); }
     const path = relative(root, cwd);
     if (path === '..' || path.startsWith('../') || isAbsolute(path)) throw new TestCollectionError('pnpm 폴더가 작업 폴더 밖입니다.');
+    // 래퍼 HOME은 사본 루트에 있으므로 하위 폴더는 pnpm 인자로만 넘긴다.
+    // shortcut: 폴더의 실제 경로는 실행 전에만 확인하며, 사본 동시 변경을 허용하면 실행 측 재검증이 필요하다.
+    pnpm.push('--dir', path || '.');
     args = args.slice(2);
   }
   const rest = args[0] === 'run' ? args.slice(1) : args;
@@ -87,13 +91,13 @@ export async function listCommand(argv: readonly string[], cwd: string): Promise
   const words = await scriptWords(cwd, script);
   if (words[0] === 'vitest') {
     const options = words.slice(words[1] === 'run' ? 2 : 1).filter((word) => word !== '--run');
-    return { kind: 'vitest', cwd, argv: ['pnpm', 'exec', 'vitest', 'list', ...options, ...passed, '--json'] };
+    return { kind: 'vitest', cwd, argv: [...pnpm, 'exec', 'vitest', 'list', ...options, ...passed, '--json'] };
   }
   if (words[0] === 'node' && words[1] === 'scripts/vitest.ts') {
-    return { kind: 'vitest', cwd, argv: ['pnpm', 'exec', 'vitest', 'list', ...words.slice(2), ...passed, '--json'] };
+    return { kind: 'vitest', cwd, argv: [...pnpm, 'exec', 'vitest', 'list', ...words.slice(2), ...passed, '--json'] };
   }
   if (words[0] === 'playwright' && words[1] === 'test') {
-    return { kind: 'playwright', cwd, argv: ['pnpm', 'exec', 'playwright', 'test', ...words.slice(2), ...passed, '--list', '--reporter=json'] };
+    return { kind: 'playwright', cwd, argv: [...pnpm, 'exec', 'playwright', 'test', ...words.slice(2), ...passed, '--list', '--reporter=json'] };
   }
   throw new TestCollectionError(`${script} 스크립트가 vitest·playwright 형식이 아닙니다.`);
 }
@@ -155,8 +159,14 @@ export function parsePlaywrightList(stdout: string, cwd: string): string[] {
 export function createTestCollector(execute: CollectExecute) {
   return async (argv: readonly string[], cwd: string, signal?: AbortSignal): Promise<string[]> => {
     const command = await listCommand(argv, cwd);
-    const result = await execute(command.argv, command.cwd, signal);
-    if (result.code !== 0) throw new TestCollectionError(`목록 명령이 종료 코드 ${String(result.code)}로 끝났습니다. ${createRedactor()(result.stderr).slice(-4000)}`.trim());
+    const result = await execute(command.argv, cwd, signal);
+    if (result.code !== 0) {
+      const reason = `목록 명령이 종료 코드 ${String(result.code)}로 끝났습니다. ${createRedactor()(result.stderr).slice(-4000)}`.trim();
+      if (result.code === null || result.code >= 125 || /^(awbs-agent-exec|sudo):/m.test(result.stderr)) {
+        throw new Error(`시험 목록 수집 실행 환경 오류: ${reason}`);
+      }
+      throw new TestCollectionError(reason);
+    }
     const ids = command.kind === 'vitest' ? parseVitestList(result.stdout, command.cwd) : parsePlaywrightList(result.stdout, command.cwd);
     if (new Set(ids).size !== ids.length) throw new TestCollectionError('같은 시험 식별자가 두 번 나왔습니다(이름이 겹치는 시험).');
     return ids;

@@ -33,6 +33,18 @@ test.each([true, false])('정의 Task(%s)의 수집 오류를 시도 실패와 �
   expect(t.collect).not.toHaveBeenCalled();
 });
 
+test.each([true, false])('정의 Task(%s)의 긴 실패 보고는 가린 뒤 1000자 예산 안에 넣는다', async pipelineTask => {
+  const problem = `시험 목록 수집 불가: ${'x'.repeat(5000)} TOKEN=fake-secret-value 마지막 오류`;
+  const t = flow(failedCheck({ testCollectionProblem: problem, ...(pipelineTask && { definitionProblem: problem }) }));
+  await t.run();
+  const request = t.api.mock.calls.at(-1) as unknown as [string, { body: { failure: string } }];
+  const failure = request[1].body.failure;
+  expect(failure).toMatch(/^① 실패: 시험 목록 수집 불가:/);
+  expect(failure).toContain('TOKEN=[REDACTED] 마지막 오류');
+  expect(failure).not.toContain('fake-secret-value');
+  expect(failure.length).toBeLessThanOrEqual(1000);
+});
+
 test.each(['baseline', 'task'] as const)('%s 환경 예외는 실패 단계와 마지막 stderr를 가리고 제한해 던진다', async failScope => {
   const check = failedCheck({ failScope, ...(failScope === 'baseline' && { testCollectionProblem: '기준 수집 오류', note: '기준 확인 필요' }) });
   check.steps = [{ name: 'runner:test-collection-after', status: 'fail', durationMs: 0, attempts: [

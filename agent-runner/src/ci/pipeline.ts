@@ -152,7 +152,7 @@ export const PIPELINE_FORMAT_GUIDE = [
   `각 묶음은 비어 있지 않은 단계 목록이다. task의 이름·순서는 ${TASK_STEPS.join(' → ')}의 6개로 고정한다. int·night·deploy의 이름·개수·순서는 프로젝트에 맞게 정할 수 있다.`,
   '각 단계의 필수 키는 name, argv뿐이다. name은 영소문자로 시작하는 1~64자의 영소문자·숫자·하이픈이며 같은 묶음 안에서 중복할 수 없다.',
   'argv는 [명령, 인자, …] 문자열 배열이다. 비어 있는 명령·널 문자는 금지한다. 셸 문자열 대신 예: argv: [pnpm, --dir, src, run, build]로 적는다. 명령은 저장소 루트에서 실행된다.',
-  'task의 unit·contract 명령은 pnpm [--dir <폴더>] [run] <스크립트>로 적는다(-C도 가능, 폴더는 .. 없는 저장소 안의 상대 경로). 스크립트는 vitest [run] … 또는 playwright test …여야 하며, 시험이 아직 없으면 --passWithNoTests를 쓴다. 셸 기호(&&, 따옴표, $ 등)는 금지한다. Runner가 시험 목록을 수집해 시험 삭제를 잡는다.',
+  'task의 unit·contract 명령은 pnpm [--dir <폴더>] [run] <스크립트>로 적는다(-C도 가능, 폴더는 .. 없는 저장소 안의 상대 경로). 스크립트는 vitest [run] … 또는 playwright test …여야 하며, 시험이 아직 없으면 vitest는 --passWithNoTests, playwright는 --pass-with-no-tests를 쓴다. 셸 기호(&&, 따옴표, $ 등)는 금지한다. Runner가 시험 목록을 수집해 시험 삭제를 잡는다.',
   `모든 묶음의 ${UNDEFINED_COMMAND}를 실제 검사·빌드·기동 명령으로 바꾼다. 표식을 남기거나 항상 성공하는 명령으로 검사를 대신하지 않는다. 필요한 최소 프로젝트 골격도 만든다.`,
   'night 단계에만 budgetsMs, screens를 선택으로 추가할 수 있다. budgetsMs는 1~200자의 비어 있지 않은 API 이름에 1~600000 사이 정수(ms)를 대응한 객체다. screens는 같은 길이의 화면 이름에 page·ready 필수, route·steps 선택인 객체를 대응한다. 두 객체는 비울 수 없다.',
   'screens.page는 prototype/uiux/ 아래 HTML 상대 경로이며 빈 경로·.·..·#·?·널 문자를 포함하지 않는다. route는 #으로 시작하고 공백이나 두 번째 #이 없어야 한다. ready와 click·waitFor는 비어 있지 않은 200자 이하 선택자이며 널 문자·줄바꿈을 포함하지 않는다. steps는 click·waitFor·setViewport 중 하나씩 1~20개이고, setViewport는 width(320~3840), height(240~2160) 정수만 갖는다.',

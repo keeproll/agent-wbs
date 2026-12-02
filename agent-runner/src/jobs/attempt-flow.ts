@@ -6,6 +6,7 @@ import type { ClaimedJob } from '../api/generated/client.ts';
 import type { AttemptJob, AttemptOutput, Execution } from '../exec/session.ts';
 import type { Message, ReportId } from '../state/state.ts';
 import { taskFailureExcerpt, type TaskCheckResult } from '../ci/task.ts';
+import { createRedactor } from '../security/redact.ts';
 
 type ResultReport = ApiRequest<'reportAttemptResult'>['body'];
 export type AttemptReport = Omit<ResultReport, 'fence'> & {
@@ -138,8 +139,9 @@ export class AttemptFlow {
             if (check.failScope !== 'task') throw new Error(environmentProblem);
             const collectionProblem = check.failStep?.startsWith('runner:test-collection-') ? check.testCollectionProblem : undefined;
             if (!(check.rejectedPaths.length || check.definitionProblem || collectionProblem || step?.attempts.some(a => a.code !== null && a.code !== 0))) throw new Error(environmentProblem);
+            const failure = createRedactor()(`① 실패: ${check.definitionProblem ?? collectionProblem ?? check.failStep ?? '미보고'}`);
             await reportEvent(d, 'reportAttemptResult', { epoch, params: { attemptId: output.attemptId }, body: {
-              fence: job.fence, summary: '① Task 검사 실패', failure: `① 실패: ${check.definitionProblem ?? collectionProblem ?? check.failStep ?? '미보고'}`,
+              fence: job.fence, summary: '① Task 검사 실패', failure: failure.length > 1000 ? `${failure.slice(0, 200)}…${failure.slice(-799)}` : failure,
               changedFiles: [], evidence: [], ...pullRequest,
             } }, stopped);
             return;
