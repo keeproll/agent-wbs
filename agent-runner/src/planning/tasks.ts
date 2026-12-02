@@ -8,7 +8,7 @@ import { agreeEstimates, agreeJudgements, agreeSplitJudgements } from './consens
 import { judgeChanges, plainOps, proposalBind, sendProposal, splitContext } from './input-diff.ts';
 import { splitTasksOf } from './judged.ts';
 import { proposalRelations, withRelations } from './relations.ts';
-import { WORKLOAD_GUIDE } from './workload-guide.ts';
+import { UNCERTAINTY_GUIDE, WORKLOAD_GUIDE } from './workload-guide.ts';
 import { bindingProblem, bound, boundRef, fingerprint, judgedContentHash } from './binding.ts';
 import { PlanningCheckpointError } from './checkpoint.ts';
 import { splitProblem } from './output-contract.ts';
@@ -227,7 +227,7 @@ export async function runSplit(run: JobRun<Job<'split'>>): Promise<PlanningOutco
   // 분할 판단(D-34)에 보여 주는 입력: 판단 기록을 뺀 ops + 대상 Task들의 지금 내용(서버 splitSubjectHash와 같은 구성).
   const splitShown = (ops: AnyOp[]) => ({ ops, splitTasks: splitTasksOf(ops, task.taskKey, wbs) });
   const response = await sendProposal(run, async () => {
-    const content = await run.ask('분할 제안', (a) => a.proposeSplit({ jobId: run.job.id, task, policy, wbs }));
+    const content = await run.ask('분할 제안', (a) => a.proposeSplit({ jobId: run.job.id, task, policy: { ...policy, uncertaintyGuide: UNCERTAINTY_GUIDE }, wbs }));
     // 분할 CP의 새 Task는 분할 근거가 필수다(contracts §2.1). 비었으면 문구를 지어 넣지 않고 실패한다(data-model §2.3 basis).
     // 실제 CLI 어댑터는 같은 검사를 형식 수정 루프 안에서 먼저 한다(output-contract.ts splitProblem).
     const problem = splitProblem(content);

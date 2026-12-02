@@ -1,5 +1,5 @@
 import type { PoolClient } from '@awbs/db';
-import { AGENTS, checkSplit, splitExceptionProblem, type Agent, type JudgedRules } from '@awbs/shared';
+import { AGENTS, checkSplit, splitExceptionProblem, uncertaintyJudgement, type Agent, type JudgedRules } from '@awbs/shared';
 
 const agentOf = (value: string | null): Agent | null => (AGENTS as readonly string[]).includes(value ?? '') ? value as Agent : null;
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -53,19 +53,20 @@ export async function requestSplit(client: PoolClient, task: LockedTask, epoch: 
     throw new TaskError('INVALID_TRANSITION', { taskKey: task.task_key, status: task.status }, [], '이미 시작한 Task는 분할하지 않습니다. 예외 사유를 기록하거나 남은 일을 후속 Task로 제안하세요.');
   }
   const detail = await detailOf(client, task.task_key);
+  const uncertainty = uncertaintyJudgement(detail.estimate ?? { loHours: 0, hiHours: 0, confidence: '-' });
   const tasks = await judgedTasks(client, [task.id]);
   const wbs = await wbsSnapshot(client, task.project_id);
   const hash = subjectHash(sourceOf(detail));
   // 내용이나 등급이 바뀌면 옛 판단을 받지 않으므로 새 분할 job이 필요하다.
   const marker = tasks[0]?.gradeChange;
-  const key = `split:${task.task_key}:${hash}:${snapshotHash(wbs)}${marker ? `:${marker}` : ''}`;
+  const key = `split:${task.task_key}:${hash}:${snapshotHash(wbs)}:${snapshotHash(uncertainty)}${marker ? `:${marker}` : ''}`;
   await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))', [key]);
   const existing = (await client.query<{ id: string | null; n: number }>(
     "select (array_agg(id order by record_no desc) filter (where state::text=any($2)))[1] as id,count(*)::int as n from runner_jobs where dedup_key like $1",
     [`${key}:%`, OPEN])).rows[0];
   if (existing?.id) return existing.id;
   const settings = (await client.query<{ split: unknown }>('select split from app_settings where singleton')).rows[0]?.split ?? null;
-  const payload = { tasks, policy: { split: settings }, wbs };
+  const payload = { tasks, policy: { split: settings, uncertainty }, wbs };
   const jobId = (await client.query<{ id: string }>(
     "insert into runner_jobs(project_id,kind,payload,state,epoch,dedup_key) values($1,'split',$2::jsonb,'queued',$3,$4) returning id",
     [task.project_id, JSON.stringify(payload), epoch, `${key}:${String((existing?.n ?? 0) + 1)}`])).rows[0]?.id;

@@ -1,5 +1,6 @@
 import type { Dependency, Phase, Task } from '../domain/index.ts';
 import type { Agent, Confidence, DesignKind, TechDomain, WorkType } from '../vocabulary.ts';
+import type { IndependentEstimates } from '../estimates.ts';
 
 // Module-local contracts; M1-02/M2-07 adapters translate API and DB rows at the boundary.
 export interface AcceptanceCriterion {
@@ -66,7 +67,7 @@ interface TaskContent {
   // `items` are the changed design entities; an empty list is only a placeholder section.
   design: readonly { kind: DesignKind; items: readonly string[] }[];
   // A missing estimate stays null: the prototype's 4h default is mock data.
-  estimate: { est: number; lo: number | null; hi: number | null; confidence: Confidence } | null;
+  estimate: { est: number; lo: number | null; hi: number | null; confidence: Confidence; independentEstimates?: IndependentEstimates } | null;
   conflictGroup: string | null;
   splitBasis: string;
   judgedRules: JudgedRules | null;

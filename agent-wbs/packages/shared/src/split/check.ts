@@ -1,6 +1,7 @@
 import type { JudgedRule, ProposalTask, SplitException } from '../proposal/index.ts';
 import { judgementOf } from './judgement.ts';
 import type { JudgementState } from './judgement.ts';
+import { uncertaintyJudgement } from '../estimates.ts';
 
 // G§5.2-1 and prototype SPLIT_RULES / splitCheck.
 export const SPLIT_RULES = [
@@ -94,7 +95,8 @@ function autoFindings(
   const layers = [...new Set(changed.map(section => LAYER[section.kind]))];
   const dbDesign = changed.some(section => section.kind === 'DB');
   const analysed = preds.some(pred => pred.workType === 'Analysis');
-  const uncertain = task.estimate?.confidence === '하' || hi / Math.max(0.1, lo) > 2.5 && hi - lo > 2;
+  const uncertainty = uncertaintyJudgement({ loHours: lo, hiHours: hi, confidence: task.estimate?.confidence ?? '-',
+    ...(task.estimate?.independentEstimates && { independentEstimates: task.estimate.independentEstimates }) });
 
   let size: Finding = ['통과', `예상 ${est}h ≤ ${settings.maxHours}h · 파일 ${task.files.length}개`];
   if (est > settings.maxHours) size = ['위반', `예상 ${est}h > 상한 ${settings.maxHours}h`];
@@ -125,9 +127,9 @@ function autoFindings(
     irrev: unscoped(task.workType === 'Implementation' && task.primaryDomain !== 'DB' && dbDesign
       ? ['의심', `DB 설계(Migration)와 ${task.primaryDomain} 코드가 한 Task`]
       : ['통과', dbDesign ? 'DB 변경 전용 Task' : '되돌리기 어려운 변경 없음'], designMissing),
-    unknown: uncertain && !analysed
-      ? ['위반', `신뢰도 ${task.estimate?.confidence ?? '-'} · 범위 ${lo}h~${hi}h — 선행 분석 Task 없음`]
-      : ['통과', analysed ? '분석 Task 선행' : '추정 범위 안정'],
+    unknown: uncertainty.uncertain && !analysed
+      ? ['위반', `${uncertainty.basis} — 선행 분석 Task 없음`]
+      : ['통과', `${uncertainty.basis}${analysed ? ' — 분석 Task 선행' : ''}`],
   };
 }
 

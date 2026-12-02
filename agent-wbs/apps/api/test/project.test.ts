@@ -78,6 +78,17 @@ describe('project 판단 대상 hash(data-model §2.3-1)', () => {
 });
 
 describe('project 초기 WBS 승인의 판단 보류(D-33)', () => {
+  test('초안의 분할 요약은 원래 추정 합집합을 쓰고 원본 없는 옛 초안은 기존 방식이다', () => {
+    const estimate = { estHours: 2.3, loHours: 1, hiHours: 5, confidence: '상' as const, basis: '합친 추정', agreedBy: ['Claude', 'Codex'] as ('Claude' | 'Codex')[] };
+    const independentEstimates = {
+      Claude: { estHours: 1.5, loHours: 1, hiHours: 2.5, confidence: '상' as const, basis: '구현·검증' },
+      Codex: { estHours: 3, loHours: 2, hiHours: 5, confidence: '상' as const, basis: '구현·검증' },
+    };
+    const check = (originals: boolean) => draftSplitSummary(storeDraft(draft([task('t1', { estimate: { ...estimate, ...(originals && { independentEstimates }) } })], [])), DEFAULT_SPLIT_SETTINGS);
+    expect(check(true)).toEqual({ pass: 1, suspect: 0, violation: 0 });
+    expect(check(false)).toEqual({ pass: 0, suspect: 0, violation: 1 });
+  });
+
   test('두 Agent가 합의한 충족 기록이 현재 hash와 맞으면 보류가 없다', () => {
     expect(draftHolds(storeDraft(draft()), DEFAULT_SPLIT_SETTINGS)).toEqual([]);
   });
