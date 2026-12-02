@@ -166,6 +166,37 @@ describe('planning 추정·재조정', () => {
 });
 
 describe('planning 분할 요청·예외 사유', () => {
+  test('설정의 분할 점검과 Runner 분할 입력은 같은 원래 추정 판정을 쓴다', async () => {
+    const key = await task();
+    const independentEstimates = {
+      Claude: { loHours: 1, estHours: 1.5, hiHours: 2.5, confidence: '상', basis: '구현과 검증' },
+      Codex: { loHours: 2, estHours: 3, hiHours: 5, confidence: '상', basis: '관련 시험 포함' },
+    };
+    const submit = async (originals: boolean) => {
+      const response = await runner('/api/planning/estimates', { jobId: await job('estimate'), fence: 1,
+        items: [{ ...estimateItem(key, 2.3), loHours: 1, hiHours: 5, ...(originals && { independentEstimates }) }] });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    const split = async () => {
+      const response = await call('POST', `/api/tasks/${key}/split`, { updatedAt: (await detail(key)).updatedAt });
+      expect(response.statusCode, response.body).toBe(202);
+      return response.json<{ jobId: string }>().jobId;
+    };
+    await submit(true);
+    const current = await split();
+    const payload = (await ownerPool.query<{ payload: { policy: { uncertainty: { uncertain: boolean; basis: string } } } }>('select payload from runner_jobs where id=$1', [current])).rows[0]?.payload;
+    expect(payload?.policy.uncertainty).toMatchObject({ uncertain: false, basis: expect.stringContaining('모두 불확실 조건에 해당하지 않음') });
+    const checks = (await call('GET', '/api/settings/split/violations')).json<{ items: { taskKey: string; items: { rule: string; status: string; detail: string }[] }[] }>();
+    expect(checks.items.some(t => t.taskKey === key)).toBe(false);
+    await submit(false);
+    const legacy = await split();
+    expect(legacy).not.toBe(current);
+    const legacyPayload = (await ownerPool.query<{ payload: { policy: { uncertainty: { uncertain: boolean; basis: string } } } }>('select payload from runner_jobs where id=$1', [legacy])).rows[0]?.payload;
+    expect(legacyPayload?.policy.uncertainty).toMatchObject({ uncertain: true, basis: expect.stringContaining('원래 추정 기록 없음 — 기존 방식으로 판정') });
+    const legacyChecks = (await call('GET', '/api/settings/split/violations')).json<typeof checks>();
+    expect(legacyChecks.items.find(t => t.taskKey === key)?.items.find(i => i.rule === 'unknown')).toMatchObject({ status: '위반', detail: `${legacyPayload?.policy.uncertainty.basis ?? ''} — 선행 분석 Task 없음` });
+  });
+
   test.each(['Implementation', 'Analysis'])('%s Task의 분할 요청은 workType·내용·hash를 실은 split job을 하나 만든다', async (workType) => {
     const key = await task({ title: '분할할 작업', workType });
     const d = await detail(key);

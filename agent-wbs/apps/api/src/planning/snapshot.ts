@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { splitSettingsToDomain, type PoolClient } from '@awbs/db';
 import type {
-  Agent, Confidence, DesignKind, JudgedRules, ProposalSnapshot, ProposalTask, SplitException, SplitSettings, TaskStatus, TechDomain, WorkType,
+  Agent, Confidence, DesignKind, JudgedRules, ProposalSnapshot, ProposalTask, SplitException, SplitSettings, TaskStatus, TechDomain, WorkType, IndependentEstimates,
 } from '@awbs/shared';
 import { specBody, type Design, type JudgedSource, type Output } from '../tasks/hash.ts';
 import { acOf, overviewOf } from '../tasks/read.ts';
@@ -24,7 +24,7 @@ interface TaskRow {
   related_domains: TechDomain[]; priority: number; assignee_agent: Agent | null; verifier_agent: Agent | null; conflict_group: string | null;
   overview: unknown; spec: Record<string, unknown> | null; ac: unknown; started: boolean;
   basis: string | null; judged_rules: JudgedRules | null; exceptions: SplitException[] | null;
-  est: string | null; lo: string | null; hi: string | null; confidence: Confidence | null;
+  est: string | null; lo: string | null; hi: string | null; confidence: Confidence | null; independent_estimates: IndependentEstimates | null;
 }
 
 /** P DESIGN의 변경 항목(`ents`). 분할 점검은 개수만 본다(shared adapters와 같은 규칙). */
@@ -37,9 +37,9 @@ export async function loadSnapshot(client: Pick<PoolClient, 'query'>, projectId:
       `select t.id,t.task_key,t.wbs_node_id,t.status,t.title,t.work_type,t.primary_domain,t.related_domains::text[] as related_domains,t.priority,
               t.assignee_agent,t.verifier_agent,t.conflict_group,s.overview,s.spec,s.ac,
               (exists(select 1 from task_attempts a where a.task=t.id) or exists(select 1 from execution_holds h where h.task=t.id and h.closed_at is null)) as started,
-              sp.basis,sp.judged_rules,sp.exceptions,e.est::text as est,e.lo::text as lo,e.hi::text as hi,e.confidence
+              sp.basis,sp.judged_rules,sp.exceptions,e.est::text as est,e.lo::text as lo,e.hi::text as hi,e.confidence,e.independent_estimates
          from tasks t left join task_specs s on s.task=t.id left join task_splits sp on sp.task=t.id
-         left join lateral (select est,lo,hi,confidence from task_estimates where project_id=t.project_id and task=t.id order by record_no desc limit 1) e on true
+         left join lateral (select est,lo,hi,confidence,independent_estimates from task_estimates where project_id=t.project_id and task=t.id order by record_no desc limit 1) e on true
         where t.project_id=$1 and t.deleted_at is null order by t.task_key`, [projectId]),
     client.query<{ pred: string; succ: string; type: 'FS' | 'SS' }>(
       `select p.task_key as pred,s.task_key as succ,d.dep_type as type from task_dependencies d join tasks p on p.id=d.pred join tasks s on s.id=d.succ
@@ -86,7 +86,8 @@ export async function loadSnapshot(client: Pick<PoolClient, 'query'>, projectId:
       assignee: row.assignee_agent ?? 'Claude', verifier: row.verifier_agent ?? 'Codex',
       purpose: overview.purpose, scope: overview.scope, doneCond: overview.doneCond, ac, files: spec.files,
       design: taskDesigns.map(({ kind, content }) => ({ kind: kind as DesignKind, items: designItems(content) })),
-      estimate: row.est === null ? null : { est: Number(row.est), lo: Number(row.lo), hi: Number(row.hi), confidence: row.confidence ?? '하' },
+      estimate: row.est === null ? null : { est: Number(row.est), lo: Number(row.lo), hi: Number(row.hi), confidence: row.confidence ?? '하',
+        ...(row.independent_estimates && { independentEstimates: row.independent_estimates }) },
       conflictGroup: row.conflict_group, splitBasis: row.basis ?? '', judgedRules: row.judged_rules,
       checklist: (checklistMap.get(row.id) ?? []).map((item) => ({ id: item.item_key, text: item.content, required: item.required, done: item.done, method: item.verify_method })),
       exceptions: Array.isArray(row.exceptions) ? row.exceptions : [], hasExecutionHistory: row.started,

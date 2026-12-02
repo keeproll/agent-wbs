@@ -179,6 +179,7 @@
   - est는 예상, lo는 낙관(짧게), hi는 비관(길게) 추정이다.
   - `independent_estimates`(0053, jsonb, 선택): Claude·Codex가 독립적으로 낸 `estHours/loHours/hiHours`, `confidence`, `basis`, 선택 `tokensK`를 각각 보관한다. 합친 범위와 Agent 사이의 추정 차이를 구분하기 위해 필요하다.
   - 이전 기록과 사람이 직접 수정한 추정은 이 값이 null이다. 합친 숫자만으로 원래 숫자를 복원하지 않는다.
+  - 2026-12-02 owner 선택 A: 값이 있으면 규칙10은 각 Agent 원래 추정의 불확실 판정 합집합을 쓴다. null인 옛 기록은 합친 추정에 기존 공식을 적용하고 그 근거를 남긴다. 저장한 합친 숫자 범위는 바꾸지 않는다.
   - 근거: §8.3
 - `task_grades`
   - role(`dev/qa`), model_id, effort, reason, locked, locked_by, effective_from

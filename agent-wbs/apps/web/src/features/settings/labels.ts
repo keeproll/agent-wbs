@@ -90,7 +90,7 @@ export const SPLIT_RULES = [
   { key: 'contract', label: '공유 계약 변경은 따로', desc: '공통 타입 · DB 스키마 · API 계약 변경은 그것만 하는 선행 Task로', how: 'judge' },
   { key: 'irrev', label: '되돌리기 어려운 변경은 따로', desc: 'Migration · 데이터 이전은 코드와 분리', how: 'auto' },
   { key: 'refactor', label: '정리와 기능 변경은 따로', desc: '리팩터링은 선행 Task로 분리', how: 'judge' },
-  { key: 'unknown', label: '불확실하면 조사부터', desc: '추정 신뢰도 하 · 낙관 대비 비관 2.5배 초과면 분석 Task 선행', how: 'auto' },
+  { key: 'unknown', label: '불확실하면 조사부터', desc: '어느 Agent든 원래 신뢰도가 하이거나 비관/낙관 2.5배 초과·차이 2시간 초과면 조사 선행. 원본 없으면 기존 추정으로 판단', how: 'auto' },
 ] as const;
 
 /** 진행률 가중치(P L3397 STAGE_PCT, owner Q-03)와 상태 이름·색(P L2909 LBL.status). 표 순서는 P L6779. */

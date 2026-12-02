@@ -157,7 +157,10 @@ describe('분할 job(split, G§5.2-1)', () => {
   test('작성자가 나눈 CP에 새 Task별 판단과 분할 판단(D-34)을 두 Agent 합의로 붙여 분할 CP로 제출한다', async () => {
     const fake = fakeApi();
     const { ctx, claude, codex } = await context(home, fake.api);
-    const outcome = await runPlanningJob(splitJob(), ctx);
+    const job = splitJob();
+    const uncertainty = { uncertain: true, agents: ['Codex'], basis: 'Codex 원래 추정이 불확실: 신뢰도 하 · 범위 2h~5h' };
+    job.payload.policy.uncertainty = uncertainty;
+    const outcome = await runPlanningJob(job, ctx);
     expect(outcome).toMatchObject({ status: 'done', result: { cpKey: 'CP-0001' } });
     expect(fake.schemaErrors).toEqual([]);
     const body = bodyOf(fake.calls, 'submitPlanningProposal') as { source: unknown; ops: { op: string; t?: { judgedRules: { items: unknown[] } } }[]; splitJudgements: { items: { rule: string; agreedBy: string[] }[] } };
@@ -165,6 +168,9 @@ describe('분할 job(split, G§5.2-1)', () => {
     expect(body.ops.filter((o) => o.op === 'add').map((o) => o.t?.judgedRules.items.length)).toEqual([3, 3]);
     expect(body.splitJudgements.items.map((i) => `${i.rule}:${i.agreedBy.join()}`)).toEqual(['ac_meaning:Claude,Codex', 'layer_order:Claude,Codex', 'test_included:Claude,Codex']);
     expect(claude.called('proposeSplit') + codex.called('proposeSplit')).toBe(1);
+    expect(claude.calls.find(c => c.method === 'proposeSplit')?.request).toMatchObject({ policy: {
+      uncertainty, uncertaintyGuide: expect.stringContaining('서버 공통 함수의 판정·Agent·근거를 그대로 사용'),
+    } });
     // 분할 판단은 판단 기록을 뺀 ops와 대상 Task의 지금 내용(WBS 스냅샷, 서버 splitTasks와 같은 구성)을 본다.
     const seen = codex.calls.find((c) => c.method === 'judgeSplit')?.request as { ops: unknown[]; splitTasks: { taskKey: string }[] };
     expect(JSON.stringify(seen.ops)).not.toContain('judgedRules');
