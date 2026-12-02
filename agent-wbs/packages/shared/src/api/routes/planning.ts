@@ -69,7 +69,7 @@ export const planningOperations = [
     body: Body({
       fence: c.Fence,
       /** 다시 판단한 초안 revision(job payload의 rejudge.revision) */
-      revision: Type.Integer({ minimum: 1 }),
+      revision: c.PositiveInt4,
       /** 합의한 판단. 대상 Task마다 하나, 물은 규칙만 */
       judgements: List(Body({ target: Text, judgedRules: m.NewJudgedRules })),
       disagreements: List(m.DraftDisagreement),

@@ -35687,7 +35687,8 @@
                   },
                   "revision": {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 1,
+                    "maximum": 2147483647
                   },
                   "judgements": {
                     "type": "array",
