@@ -18,6 +18,7 @@ const MAX_BUDGET_MS = 600_000;
 export type ScreenStep = { click: string } | { waitFor: string } | { setViewport: { width: number; height: number } };
 export interface ScreenTarget { page: string; route?: string; ready: string; steps?: ScreenStep[] }
 const MAX_SCREEN_STEPS = 20;
+const shorten = (text: string, max: number): string => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 const selector = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= 200 && !/[\0\r\n]/.test(value);
 function screenStep(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 1) return false;
@@ -35,16 +36,18 @@ export function parsePipeline(source: string): Pipeline {
   const lineCounter = new LineCounter();
   const document = parseDocument(source, { version: '1.2', schema: 'core', strict: true, uniqueKeys: true, stringKeys: true, lineCounter });
   type Path = (string | number)[];
-  const invalid = (path: Path, reason: string, offset?: number): never => {
+  const invalid = (path: Path, reason: string, offset?: number, cause?: Error): never => {
     const parent = document.getIn(path.slice(0, -1), true);
     const key = path.at(-1);
     const node = isMap(parent) ? parent.items.find(pair => isScalar(pair.key) && pair.key.value === key)?.key : document.getIn(path, true);
     const at = offset ?? (isNode(node) ? node.range?.[0] : undefined);
     const line = lineCounter.linePos(at ?? 0).line;
-    throw new TypeError(`${line}행 · ${path.length ? path.join('.') : '문서 전체'}: ${reason}`);
+    const location = path.length ? path.map(part => typeof part === 'string' ? shorten(part, 40) : part).join('.') : '문서 전체';
+    // Task 검사·시도 보고가 붙이는 설명까지 1,000자 안에 들어가도록 여유를 둔다.
+    throw new TypeError(shorten(`${line}행 · ${location}: ${reason}`, 900), { cause });
   };
   const syntax = document.errors[0] ?? document.warnings[0];
-  if (syntax) invalid([], `YAML 문법을 확인하세요. ${syntax.message}`, syntax.pos[0]);
+  if (syntax) invalid([], 'YAML 문법 오류입니다. 들여쓰기·괄호·따옴표를 확인하세요.', syntax.pos[0], syntax);
   let value: unknown;
   try { value = document.toJS({ maxAliasCount: 0 }); }
   catch { return invalid([], '별칭(*)은 사용할 수 없습니다. 명령 배열을 각 단계에 직접 적으세요.'); }

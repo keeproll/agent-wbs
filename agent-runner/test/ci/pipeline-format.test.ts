@@ -2,6 +2,38 @@ import { expect, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { parsePipeline, PIPELINE_SKELETON } from '../../src/ci/pipeline.ts';
 
+test('문법 오류 문장에는 줄 번호와 우리 안내만 남기고 원문·영어·캐럿 줄을 넣지 않는다', () => {
+  const secret = 'ghp_FAKE_PIPELINE_SYNTAX_SECRET';
+  assert.throws(() => parsePipeline(`version: 1\nstages:\n  secret: "${secret}" trailing\n`), (error: unknown) => {
+    assert(error instanceof Error);
+    expect(error.message).toBe('3행 · 문서 전체: YAML 문법 오류입니다. 들여쓰기·괄호·따옴표를 확인하세요.');
+    expect(error.message).not.toMatch(/ghp_|\n|\^|Unexpected/);
+    assert(error.cause instanceof Error);
+    expect(error.cause.message).toContain(secret);
+    return true;
+  });
+});
+
+test('허용하지 않는 긴 키는 40자로 줄이고 전체 오류 문장은 900자 이내로 제한한다', () => {
+  const key = 'x'.repeat(100_000);
+  assert.throws(() => parsePipeline(`version: 1\n? ${key}\n: true\n`), (error: unknown) => {
+    assert(error instanceof Error);
+    expect(error.message.length).toBeLessThanOrEqual(900);
+    expect(error.message).toContain(`2행 · ${'x'.repeat(39)}…: 허용하지 않는 키`);
+    expect(error.message).not.toContain('x'.repeat(40));
+    return true;
+  });
+  const definition = parsePipeline(PIPELINE_SKELETON);
+  definition.stages.task.push(...Array.from({ length: 100 }, (_, i) => ({ name: `extra-${i}`, argv: ['true'] as [string] })));
+  assert.throws(() => parsePipeline(JSON.stringify(definition)), (error: unknown) => {
+    assert(error instanceof Error);
+    expect(error.message.length).toBeLessThanOrEqual(900);
+    expect(error.message).toContain('정확히 6개여야 합니다');
+    expect(error.message).toMatch(/…$/);
+    return true;
+  });
+});
+
 test.each([
   ['다른 최상위 키', 'version: 1\ndefinitionRef: main\n', /2행 · definitionRef: 허용하지 않는 키.*version, stages/],
   ['필수 키 없음', 'version: 1\n', /문서 전체: 필수 키 stages/],
