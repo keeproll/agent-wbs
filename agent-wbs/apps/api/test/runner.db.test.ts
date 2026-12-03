@@ -1,4 +1,5 @@
 import { TEST_PIN } from './pin-fixture.ts';
+import { OPERATIONS } from '@awbs/shared/api';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -14,6 +15,8 @@ import { installRunner } from '../src/runner/routes.ts';
 import { required, RunnerRepository } from '../src/runner/repository.ts';
 import { attemptFor } from './m208-fixture.ts';
 import { gradesCommand } from '../src/platform/grades-cli.ts';
+import { taskGradesCommand } from '../src/platform/task-grades-cli.ts';
+import { startupRejudge } from '../src/policy/startup-rejudge.ts';
 import { runnerState } from '../src/runner/state.ts';
 
 // 이 파일은 상한 없는 등급 정책(G§7.3 xhigh·max 상향·재개)을 본다. 최대 Effort 상한(B-5, 기본 high)은 fix-s.db.test.ts가 따로 본다.
@@ -785,6 +788,128 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await claim()).statusCode).toBe(200);
     expect((await owner.query('select 1 from alerts where key=$1 and resolved_at is null', [`claim-wait:${job}`])).rowCount).toBe(0);
     expect((await app.inject({ url: '/api/runner/jobs/waits', headers: headers() })).json()).toEqual({ items: [] });
+    // 계약에 선언한 400(Codex 리뷰 P2): epoch 헤더가 없거나 형식이 틀리면 VALIDATION_FAILED다.
+    for (const epoch of [undefined, 'x']) {
+      const bad = await app.inject({ url: '/api/runner/jobs/waits', headers: { authorization: `Bearer ${bearer}`, ...(epoch && { 'x-project-epoch': epoch }) } });
+      expect(bad.statusCode, bad.body).toBe(400);
+      expect(bad.json()).toMatchObject({ error: { code: 'VALIDATION_FAILED' } });
+      expect(OPERATIONS.find((op) => op.id === 'getClaimWaits')?.errors).toContain('VALIDATION_FAILED');
+    }
+  });
+
+  /*
+   * owner 결정(2026-12-03): 운영 QA 등급 104건(gpt-6.1-sol)은 재판단(유료) 대신 같은 Agent 허용 모델 gpt-6.2-sol로 Effort 그대로 1회 일괄 대체한다.
+   * 운영과 같은 순서로 재현한다: 허용 해제 → (옛 서버가) 승인해 둔 허용 밖 등급과 대기 중 재검증 job → 새 서버 기동 전 대체 명령 → 기동 점검 → 재검증 claim.
+   */
+  test('허용 해제 모델 1회 일괄 대체: dry-run은 바꾸지 않고, --apply 뒤 기동 점검은 재판단 job 0개, 재검증 claim이 성공한다', async () => {
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['medium', 'high', 'xhigh', 'max'] }] });
+    await owner.query("update agent_models set allowed=true where model_id in ('gpt-6.1-sol','gpt-6.2-sol')");
+    // 재검증 job: 재작업이 끝나 재검증(reverify)으로 인계된 Task(운영 TASK-0001과 같은 모양).
+    const { t, job } = await claimed();
+    const started = await start(job);
+    await release(job, { kind: 'no_process', bootId: 'boot-a' }, true);
+    const reverify = await inEpoch(pool, 1, async c => {
+      const attempt = (await c.query('select id from task_attempts where job=$1', [job.id])).rows[0] as { id: string };
+      await c.query("update task_attempts set status='completed',kind='rework',ended_at=now() where id=$1", [attempt.id]);
+      await c.query("update tasks set status='verifying' where id=$1", [t.id]);
+      await c.query("insert into ci_runs(project_id,run_key,stage,pipeline_sha,head_sha,ref,task,attempt,trigger,status,job,fence) values($1,'CI-bulk',1,$2,$2,'agent/test',$3,$4,'task','pass',$5,$6)", [project, sha, t.id, started.json().attemptId, job.id, job.fence]);
+      return handover(c, job.id, 'reverify', attempt.id);
+    });
+    // 건드리면 안 되는 등급: 팀장 고정(같은 모델), 다른 모델, 완료 Task.
+    const fixed = await task();
+    await owner.query("update task_grades set locked=true,locked_by='팀장',effort='xhigh' where task=$1 and role='qa'", [fixed.id]);
+    const other = await task();
+    await owner.query("update task_grades set model_id='gpt-6.2-sol' where task=$1", [other.id]);
+    const done = await task();
+    await owner.query("update tasks set status='done' where id=$1", [done.id]);
+    await owner.query("update task_grades set effort='medium' where task=$1 and role='dev'", [t.id]);
+    await owner.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+    const snapshot = async () => (await owner.query('select t.task_key,g.role::text,g.model_id,g.effort,g.locked,g.reason from task_grades g join tasks t on t.id=g.task order by 1,2')).rows;
+    const before = await snapshot();
+    const args = ['replace-model', '--agent', 'Codex', '--from', 'gpt-6.1-sol', '--to', 'gpt-6.2-sol', '--keep-effort', '--reason', '원래 값은 Planning 판단이 아니라 설계 문서 예시'];
+    const run = async (extra: string[] = []) => {
+      let out = '';
+      const result = await taskGradesCommand(pool, [...args, ...extra], (text) => { out += text; });
+      return { out, result };
+    };
+
+    // 실행 중(임대) job이 있으면 거부한다.
+    const busy = ((await owner.query("insert into runner_jobs(project_id,kind,payload,state,fence,epoch,dedup_key,lease_owner,lease_until) values($1,'repo_check','{}','leased',1,1,'bulk-busy','runner:test',now()+interval '1 minute') returning id", [project])).rows[0] as { id: string }).id;
+    await expect(run()).rejects.toThrow('거부: 실행 중(임대·시작·정리 대기)인 job이 1개 있습니다. 모두 끝난 뒤 다시 실행하세요.');
+    await owner.query("update runner_jobs set state='cancelled' where id=$1", [busy]);
+    // 대체 모델이 허용이 아니거나, 유지할 Effort를 보고하지 않으면 거부한다(아무것도 바꾸지 않음).
+    await owner.query("update agent_models set allowed=false where model_id='gpt-6.2-sol'");
+    await expect(run()).rejects.toThrow('거부: Codex 모델 gpt-6.2-sol은(는) 허용 모델이 아닙니다.');
+    await owner.query("update agent_models set allowed=true where model_id='gpt-6.2-sol'");
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['high', 'xhigh', 'max'] }] });
+    await expect(run()).rejects.toThrow(`대체하면 실행할 수 없는 등급이 1개 있어 아무것도 바꾸지 않았습니다.\n${t.key} 개발 gpt-6.2-sol · medium: gpt-6.2-sol에서 보고된 Effort가 아닙니다`);
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['medium', 'high', 'xhigh', 'max'] }] });
+    expect(await snapshot()).toEqual(before);
+
+    // dry-run(기본): 영향 행 수만 보이고 바꾸지 않는다.
+    const dry = await run();
+    expect(dry.out).toBe([
+      '대상: Codex 등급 모델 gpt-6.1-sol → gpt-6.2-sol (Effort 그대로)',
+      '바꿀 등급: 3개 — 개발 2개(high 1 · medium 1), 검증 1개(high 1) · Task 2개',
+      `건너뜀(팀장 고정): 1개 — ${fixed.key} 검증`,
+      '재판단·재추정 job: 만들지 않음(유료 호출 0회)',
+      'dry-run: 바꾸지 않았습니다. 적용하려면 같은 명령 끝에 --apply를 붙이세요.',
+      ''].join('\n'));
+    expect(await snapshot()).toEqual(before);
+    expect((await owner.query("select count(*)::int n from task_history where actor='시스템(owner 결정)'")).rows).toEqual([{ n: 0 }]);
+
+    const applied = await run(['--apply']);
+    expect(applied.out).toContain('적용했습니다: 등급 3행 변경, Task 이력 3줄 + 설정 이력 1줄(행위자 시스템(owner 결정)).');
+    const after = await snapshot();
+    const changedKeys = new Set([t.key, fixed.key]);
+    for (const row of after) {
+      const old = before.find((b) => b.task_key === row.task_key && b.role === row.role);
+      const replaced = changedKeys.has(row.task_key) && !(row.task_key === fixed.key && row.role === 'qa');
+      expect(row).toEqual(replaced ? { ...old, model_id: 'gpt-6.2-sol',
+        reason: `허용 해제 모델 gpt-6.1-sol의 1회 일괄 대체(gpt-6.2-sol, Effort 그대로) — 원래 값은 Planning 판단이 아니라 설계 문서 예시. 원래 근거: ${String(old?.reason)}` } : old);
+    }
+    const history = (await owner.query("select t.task_key,h.kind,h.text,h.before,h.after,h.ref from task_history h left join tasks t on t.id=h.task where h.actor='시스템(owner 결정)' order by h.kind,t.task_key,h.ref->>'role'")).rows;
+    expect(history).toHaveLength(4);
+    expect(history[0]).toMatchObject({ task_key: null, kind: '설정', ref: { key: 'models', replace: 'owner_bulk', from: 'gpt-6.1-sol', to: 'gpt-6.2-sol', skippedLocked: 1 } });
+    expect(history.find((h) => h.task_key === t.key && h.ref.role === 'qa')).toEqual({ task_key: t.key, kind: '실행 등급',
+      text: '검증 등급 — 허용 해제 모델의 1회 일괄 대체 — 원래 값은 Planning 판단이 아니라 설계 문서 예시 — gpt-6.1-sol · high → gpt-6.2-sol · high',
+      before: { modelId: 'gpt-6.1-sol', effort: 'high', locked: false }, after: { modelId: 'gpt-6.2-sol', effort: 'high', locked: false },
+      ref: { taskKey: t.key, role: 'qa', replace: 'owner_bulk', from: 'gpt-6.1-sol', to: 'gpt-6.2-sol' } });
+
+    // 새 서버 기동: 재판단 job을 만들지 않는다(고정 등급은 기존 가이드 경로 그대로 재판단 대상이다 — 이 시험은 고정을 풀고 본다).
+    await owner.query("update task_grades set model_id='gpt-6.2-sol' where task=$1", [fixed.id]);
+    expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+    expect((await owner.query("select count(*)::int n from runner_jobs where kind='estimate'")).rows).toEqual([{ n: 0 }]);
+    // 다시 실행해도 바꿀 등급이 없다.
+    expect((await run(['--apply'])).out).toContain('바꿀 등급이 없습니다.');
+    // 재검증 job claim이 성공한다.
+    const claimedReverify = await claim();
+    expect(claimedReverify.statusCode, claimedReverify.body).toBe(200);
+    expect(claimedReverify.json().job.id).toBe(reverify);
+    expect(claimedReverify.json().job.payload.kind).toBe('reverify');
+  });
+
+  // Codex 리뷰 P2: 재판단 요청을 만들지 못했는데도 「맡겼습니다」라고 안내했다.
+  test('허용 해제 모델의 재판단 요청을 만들지 못하면 경고는 그렇게 말하고, claim은 계속 거절로 끝난다', async () => {
+    const t = await task();
+    expect((await request(t.key)).statusCode).toBe(202);
+    const job = ((await owner.query("select id from runner_jobs where kind='attempt'")).rows[0] as { id: string }).id;
+    await owner.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+    // 재판단 job(estimate) 생성을 실패시킨다.
+    await owner.query(`create or replace function test_fail_estimate() returns trigger language plpgsql as $$ begin raise exception 'estimate 생성 실패(시험)'; end $$`);
+    await owner.query("create trigger test_fail_estimate before insert on runner_jobs for each row when (new.kind='estimate') execute function test_fail_estimate()");
+    try {
+      expect((await claim()).statusCode).toBe(204);
+      expect((await claim()).statusCode).toBe(204);
+    } finally {
+      await owner.query('drop trigger test_fail_estimate on runner_jobs');
+      await owner.query('drop function test_fail_estimate()');
+    }
+    expect((await owner.query("select count(*)::int n from runner_jobs where kind='estimate'")).rows).toEqual([{ n: 0 }]);
+    expect((await owner.query("select count(*)::int n from runner_job_events where job=$1 and code='CLAIM_REJECTED'", [job])).rows).toEqual([{ n: 1 }]);
+    const message = ((await owner.query('select target from alerts where key=$1 and resolved_at is null', [`claim-wait:${job}`])).rows[0] as { target: { message: string } }).target.message;
+    expect(message).toContain('자동 재판단을 요청하지 못했습니다. Task 실행 등급 또는 허용 모델 설정을 확인하세요.');
+    expect(message).not.toContain('맡겼습니다');
   });
 
   test('저절로 풀리는 사유라도 10분 넘게 거절되면 사유와 함께 경고로 보인다', async () => {
@@ -802,7 +927,7 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await owner.query("select count(*)::int n from runner_job_events where job=$1 and code='CLAIM_REJECTED'", [job])).rows).toEqual([{ n: 1 }]);
     const alert = (await owner.query('select severity,target from alerts where key=$1 and resolved_at is null', [`claim-wait:${job}`])).rows[0] as { severity: string; target: { message: string; needsLead: boolean } };
     expect(alert).toMatchObject({ severity: 'info', target: { needsLead: false } });
-    expect(alert.target.message).toBe(`${t.key} 개발 실행이 10분 넘게 시작하지 못하고 기다립니다. 이유: Runner 준비 점검(disk)을 통과하지 못했습니다.`);
+    expect(alert.target.message).toBe(`${t.key} 개발 실행이 10분 넘게 시작하지 못하고 기다립니다. 이유: Runner 준비 점검에서 「worktree 디스크 여유」 항목을 통과하지 못했습니다.`);
     // 사유가 바뀌면 이벤트를 하나 더 남긴다.
     await post('readiness', { at: now(), items: ['codex','git','node','pnpm','pg','repo','disk','subs'].map(key => ({ key, status: key === 'git' ? 'fail' : 'ok', detail: '' })) });
     expect((await claim()).statusCode).toBe(204);

@@ -11,7 +11,7 @@ beforeAll(async () => {
   h = await harness('followup_p2');
   f = await projectWith(h.owner, ['ready', 'ready']);
   await h.owner.query(`insert into agent_models(agent,model_id,allowed,is_new,report)
-    values('Claude','claude-sonnet-5-5',true,false,'{"efforts":["low","high"]}')`);
+    values('Claude','claude-sonnet-5-5',true,false,'{"efforts":["low","high"]}'),('Codex','gpt-6.2-sol',true,false,'{"efforts":["low","high"]}')`);
 });
 afterAll(() => h.close());
 const view = async (key: string) => (await h.lead('GET', `/api/tasks/${key}`)).body;

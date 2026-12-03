@@ -886,6 +886,8 @@ export const runnerOperations = [
     responses: { 200: Type.Object({ items: List(Type.Object({
       jobId: c.Id, kind: Type.String(), taskKey: Nullable(c.TaskKey), needsLead: Type.Boolean(), message: Type.String(), since: Nullable(c.Timestamp),
     })) }) },
+    // 공통 인증이 epoch 헤더가 없거나 형식이 틀리면 400을 돌려준다(Codex 리뷰 P2).
+    errors: ['VALIDATION_FAILED'],
   }),
   operation({
     ...runner,

@@ -1,7 +1,7 @@
 import type { PoolClient } from '@awbs/db';
 import { roleOf, type AttemptKind } from '@awbs/shared';
 import { deferChange } from '../changes/events.ts';
-import { rejudgeDisallowed } from '../policy/service.ts';
+import { rejudgeAsked, rejudgeDisallowed } from '../policy/service.ts';
 import type { Job, RunnerRepository, Task } from './repository.ts';
 
 /*
@@ -35,6 +35,12 @@ const NO_GRADE = 'Planning의 실행 등급 판단이 필요합니다.';
 const EFFORT_LIMIT = /^EFFORT_LIMIT: 최대 Effort 상한\(([a-z]+)\)을 넘는 등급입니다\./;
 const READY = /^준비 점검이 필요합니다: ([a-z]+)$/;
 
+/** Runner 준비 점검 항목 → 사람 이름(웹 shared/ui/claim-reasons.ts와 같은 이름, Codex 리뷰 P2). */
+const READY_LABEL: Readonly<Record<string, string>> = {
+  claude: 'Claude Code CLI', codex: 'Codex CLI', git: 'git', node: 'Node.js', pnpm: 'pnpm', pg: 'PostgreSQL 연결',
+  repo: '작업 저장소 접근', disk: 'worktree 디스크 여유', subs: '하위 Agent 정의 동기화', font: '고정 글꼴',
+};
+
 const KIND_LABEL: Readonly<Record<string, string>> = { dev: '개발', qa: 'QA', rework: '재작업', reverify: '재검증' };
 
 export function isStuckReason(reason: string): boolean {
@@ -48,7 +54,7 @@ export function reasonText(reason: string): string {
   const cap = EFFORT_LIMIT.exec(reason);
   if (cap) return `등급이 최대 Effort 상한(${cap[1] ?? ''})을 넘습니다.`;
   const ready = READY.exec(reason);
-  if (ready) return `Runner 준비 점검(${ready[1] ?? ''})을 통과하지 못했습니다.`;
+  if (ready) return `Runner 준비 점검에서 「${READY_LABEL[ready[1] ?? ''] ?? '기타'}」 항목을 통과하지 못했습니다.`;
   if (reason === 'USAGE_EXHAUSTED') return '이 Agent의 남은 사용량이 0%입니다.';
   if (reason === 'PREVIOUS_DEV_MISSING') return '재작업할 이전 개발 시도가 없습니다.';
   // 그 밖의 코드값(대문자·밑줄)은 화면에 내지 않는다.
@@ -122,7 +128,12 @@ export async function recordClaimRejection(repo: RunnerRepository, job: Job, tas
   if (stuck.length) {
     const grade = task && role ? (await repo.grades(task.id)).find((g) => g.role === role) : undefined;
     const gradeText = grade ? ` ${role === 'dev' ? '개발' : '검증'} 등급 ${grade.model_id} · ${grade.effort}:` : '';
-    const action = stuck.includes('MODEL_NOT_ALLOWED')
+    // 재판단을 실제로 맡긴 기록이 없으면 「맡겼습니다」라고 말하지 않는다(Codex 리뷰 P2: 요청 생성 실패를 삼키고 맡겼다고 안내했다).
+    // 같은 사유의 다음 claim도 이 기록으로 판단하므로 문장이 되돌아가지 않는다. 다음 서버 기동 점검이 맡기면 그때 문장이 바뀐다.
+    const asked = stuck.includes('MODEL_NOT_ALLOWED') && task && role ? (await rejudgeAsked(client, [task.id])).has(`${task.id}:${role}`) : true;
+    const action = !asked
+      ? '자동 재판단을 요청하지 못했습니다. Task 실행 등급 또는 허용 모델 설정을 확인하세요.'
+      : stuck.includes('MODEL_NOT_ALLOWED')
       ? 'Planning Agent에게 허용 모델로 등급 재판단을 맡겼습니다. 재판단이 끝나면 자동으로 이어 갑니다. 재판단이 실패하거나 급하면 Task 실행 등급을 허용 모델로 바꾸거나 설정의 허용 모델을 확인하세요.'
       : 'Task 실행 등급 또는 설정(허용 모델·최저선·최대 Effort)을 확인하세요.';
     message = `팀장 확인 필요 — ${label} 실행을 시작하지 못합니다.${gradeText} ${stuck.map(reasonText).join(' ')} ${action}`;

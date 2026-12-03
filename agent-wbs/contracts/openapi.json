@@ -32033,6 +32033,10 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
           "401": {
             "$ref": "#/components/responses/Error",
             "description": "RUNNER_UNAUTHORIZED"
@@ -32055,6 +32059,9 @@
           }
         },
         "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
           "401": [
             "RUNNER_UNAUTHORIZED"
           ],

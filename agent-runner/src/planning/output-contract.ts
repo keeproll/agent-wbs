@@ -56,8 +56,10 @@ export function draftProblem(content: Pick<DraftContent, 'tasks' | 'deps'>, requ
 
 /**
  * 등급 모델이 그 Agent의 허용 모델인지(2026-12-03 reverify-stuck). 서버 project/service.ts gradeModelErrors와 같은 규칙이다.
- * 허용 목록이 없거나 그 Agent의 목록이 비었으면(모델 보고 전) 대조하지 않는다.
+ * 허용 목록 필드가 없으면(이전 서버의 job) 대조하지 않는다. 필드가 있는데 그 Agent의 목록이 비었으면 오류다(서버도 저장하지 않는다, Codex 리뷰 P2).
  */
+const emptyAllowed = (agent: AgentName) => `${agent}의 허용 모델이 없습니다. 팀장이 설정 → 허용 모델에서 ${agent}의 허용 모델을 먼저 설정해야 합니다.`;
+
 export function gradeModelProblem(tasks: readonly Pick<DraftContent['tasks'][number], 'ref' | 'assigneeAgent' | 'verifierAgent' | 'grades'>[], allowed: Partial<Record<AgentName, string[]>> | undefined): string | null {
   if (!allowed) return null;
   for (const task of tasks) {
@@ -65,7 +67,8 @@ export function gradeModelProblem(tasks: readonly Pick<DraftContent['tasks'][num
       const agent = role === 'dev' ? task.assigneeAgent : task.verifierAgent;
       const list = allowed[agent] ?? [];
       const modelId = task.grades[role].modelId;
-      if (list.length && !list.includes(modelId)) return `${task.ref}의 ${ROLE[role]} 등급 모델 ${modelId}은(는) ${agent} 허용 모델이 아닙니다. 허용 모델(${list.join(', ')}) 중에서 고르세요.`;
+      if (!list.length) return emptyAllowed(agent);
+      if (!list.includes(modelId)) return `${task.ref}의 ${ROLE[role]} 등급 모델 ${modelId}은(는) ${agent} 허용 모델이 아닙니다. 허용 모델(${list.join(', ')}) 중에서 고르세요.`;
     }
   }
   return null;
@@ -73,7 +76,7 @@ export function gradeModelProblem(tasks: readonly Pick<DraftContent['tasks'][num
 
 /**
  * 등급 재판단(estimate job의 policy.rejudge)·Task 판단의 답: 다시 묻는 역할(roles)의 등급 모델이 허용 모델인지.
- * 허용 목록은 서버가 policy.allowedModels로 준다. 없으면 대조하지 않는다.
+ * 허용 목록은 서버가 policy.allowedModels로 준다. 없으면 대조하지 않고, 있는데 그 Agent의 목록이 비었으면 오류다.
  */
 export function planTaskProblem(plan: TaskPlan, request: TaskPlanRequest | undefined): string | null {
   const allowed = (request?.policy as { allowedModels?: Partial<Record<AgentName, string[]>> } | undefined)?.allowedModels;
@@ -84,7 +87,8 @@ export function planTaskProblem(plan: TaskPlan, request: TaskPlanRequest | undef
     const agent = role === 'dev' ? content.assigneeAgent : content.verifierAgent;
     const list = agent ? allowed[agent] ?? [] : [];
     const modelId = plan.grades[role].modelId;
-    if (agent && list.length && !list.includes(modelId)) return `${ROLE[role]} 등급 모델 ${modelId}은(는) ${agent} 허용 모델이 아닙니다. 허용 모델(${list.join(', ')}) 중에서 고르세요.`;
+    if (agent && !list.length) return emptyAllowed(agent);
+    if (agent && !list.includes(modelId)) return `${ROLE[role]} 등급 모델 ${modelId}은(는) ${agent} 허용 모델이 아닙니다. 허용 모델(${list.join(', ')}) 중에서 고르세요.`;
   }
   return null;
 }

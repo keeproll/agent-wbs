@@ -287,6 +287,16 @@ async function requestRejudge(client: PoolClient, changes: ChangeBatch, targets:
   return jobId;
 }
 
+/** 지금 등급(모델·Effort·effective_from 이후)에 허용 해제 재판단(model_disallowed)을 이미 맡긴 Task·역할(`<task id>:<role>`). */
+export async function rejudgeAsked(client: Pick<PoolClient, 'query'>, taskIds: readonly string[]): Promise<Set<string>> {
+  return new Set((await client.query<{ task: string; role: string }>(
+    `select g.task::text as task,g.role::text as role from task_grades g
+     where g.task=any($1::uuid[]) and exists(select 1 from task_history h where h.task=g.task and h.kind='실행 등급'
+       and h.ref->>'role'=g.role::text and h.ref->>'rejudge'='model_disallowed' and h.at>=g.effective_from
+       and h.before->>'modelId'=g.model_id and h.before->>'effort'=g.effort)`,
+    [taskIds])).rows.map((row) => `${row.task}:${row.role}`));
+}
+
 /**
  * 아직 재판단을 맡기지 않은 허용 밖 등급을 찾아 Planning 재판단(model_disallowed)을 맡긴다(2026-12-03 reverify-stuck).
  * 왜: putModels는 「해제하는 그 순간」 있던 등급만 재판단에 넘긴다. 해제 뒤에 저장된 등급(초기 WBS 승인 등)은
@@ -303,18 +313,102 @@ export async function rejudgeDisallowed(client: PoolClient, options: { taskIds?:
   const scoped = options.taskIds ? grades.filter((g) => options.taskIds?.includes(g.taskId)) : grades;
   const found = gradesToRejudge(scoped, catalogs, (await execRow(client)).floors).filter((item) => item.reason === 'MODEL_NOT_ALLOWED');
   if (!found.length) return { jobId: null, targets: 0 };
-  const asked = new Set((await client.query<{ task: string; role: string }>(
-    `select g.task::text as task,g.role::text as role from task_grades g
-     where g.task=any($1::uuid[]) and exists(select 1 from task_history h where h.task=g.task and h.kind='실행 등급'
-       and h.ref->>'role'=g.role::text and h.ref->>'rejudge'='model_disallowed' and h.at>=g.effective_from
-       and h.before->>'modelId'=g.model_id and h.before->>'effort'=g.effort)`,
-    [[...new Set(found.map((item) => item.taskId))]])).rows.map((row) => `${row.task}:${row.role}`));
+  const asked = await rejudgeAsked(client, [...new Set(found.map((item) => item.taskId))]);
   const targets = found.filter((item) => !asked.has(`${item.taskId}:${item.role}`));
   if (!targets.length) return { jobId: null, targets: 0 };
   const changes = new ChangeBatch();
   const jobId = await requestRejudge(client, changes, targets, 'model_disallowed', options.why, '시스템');
   await changes.emit(client);
   return { jobId, targets: targets.length };
+}
+
+/* ───────────── 허용 해제 모델의 1회 일괄 대체(owner 결정 2026-12-03) ───────────── */
+
+export const BULK_REPLACE_ACTOR = '시스템(owner 결정)';
+
+export interface ReplaceModelInput { agent: Agent; from: string; to: string; reason: string }
+export interface ReplaceModelResult {
+  changed: { taskKey: string; role: 'dev' | 'qa'; effort: string }[];
+  skippedLocked: { taskKey: string; role: 'dev' | 'qa'; effort: string }[];
+}
+
+/**
+ * 허용 해제된 모델(from)을 쓰는 등급을 같은 Agent의 허용 모델(to)로, Effort는 그대로 바꾼다. 관리 명령 `task-grades replace-model`이 부른다.
+ * 왜: 운영 QA 등급 104건(gpt-6.1-sol)은 Planning 판단이 아니라 설계 문서 예시 값이었다. owner가 이 1회에 한해 재판단(유료) 대신
+ * 결정론적 대체를 정했다(2026-12-03). 앞으로의 허용 해제는 그대로 재판단(rejudgeDisallowed, G§7.2) 경로를 쓴다.
+ * - 팀장 고정 등급·다른 모델·완료·취소·삭제 Task는 건드리지 않는다. 고정 등급은 건너뛴 목록으로 돌려준다.
+ * - from은 보고됐고 미허용, to는 보고됐고 허용이어야 하며, 바꾼 등급마다 Effort가 to에서 보고된 단계이고 최저선을 지켜야 한다.
+ * - 실행 중(임대·시작·정리 대기)인 job이 있거나, 대상 Task에 끝나지 않은 재판단·추정(estimate) job이 있으면 거부한다.
+ * - 재추정·재판단 job을 만들지 않는다(유료 호출 0회, owner 결정). Task 이력(실행 등급)과 설정 이력에 사유·행위자를 남긴다.
+ * 거부는 ApiError(VALIDATION_FAILED·INVALID_TRANSITION)의 message로 알린다. 부르는 쪽이 트랜잭션을 되돌리면 dry-run이 된다.
+ */
+export async function replaceDisallowedModel(client: PoolClient, input: ReplaceModelInput): Promise<ReplaceModelResult> {
+  const refuse = (message: string, code: 'VALIDATION_FAILED' | 'INVALID_TRANSITION' = 'VALIDATION_FAILED') => new ApiError(code, {}, [], message);
+  if (input.from === input.to) throw refuse('--from과 --to가 같습니다.');
+  // 허용 모델 저장(putModels)·재판단 요청(rejudgeDisallowed)과 같은 설정 행을 먼저 잡는다(잠금 순서: 설정 행 → Task id 순).
+  await appRow(client, true);
+  const models = await modelRows(client);
+  const row = (modelId: string) => models.find((m) => m.agent === input.agent && m.model_id === modelId);
+  const from = row(input.from);
+  const to = row(input.to);
+  if (!from) throw refuse(`${input.agent} 모델 ${input.from}은(는) Runner가 보고한 적이 없습니다.`);
+  if (from.allowed) throw refuse(`${input.agent} 모델 ${input.from}은(는) 아직 허용 모델입니다. 허용 해제된 모델만 대체합니다.`);
+  if (!to) throw refuse(`${input.agent} 모델 ${input.to}은(는) Runner가 보고한 적이 없습니다.`);
+  if (!to.allowed) throw refuse(`${input.agent} 모델 ${input.to}은(는) 허용 모델이 아닙니다. 설정 → 허용 모델에서 먼저 허용하세요.`);
+  const running = Number((await client.query<{ n: string }>("select count(*) n from runner_jobs where state in ('leased','started','reconcile')")).rows[0]?.n ?? 0);
+  if (running) throw refuse(`실행 중(임대·시작·정리 대기)인 job이 ${String(running)}개 있습니다. 모두 끝난 뒤 다시 실행하세요.`, 'INVALID_TRANSITION');
+
+  const { grades, catalogs } = await gradeState(client);
+  const matched = grades.filter((g) => g.agent === input.agent && g.modelId === input.from);
+  const skippedLocked = matched.filter((g) => g.locked);
+  const targets = matched.filter((g) => !g.locked);
+  const view = (g: GradeRow) => ({ taskKey: g.taskKey, role: g.role, effort: g.effort });
+  if (!targets.length) return { changed: [], skippedLocked: skippedLocked.map(view) };
+
+  const open = (await client.query<{ task_key: string }>(
+    `select distinct t.task_key from runner_jobs j cross join lateral jsonb_array_elements(coalesce(j.payload->'tasks','[]'::jsonb)) e join tasks t on t.task_key=e->>'taskKey'
+     where j.kind='estimate' and j.state not in ('done','failed','cancelled') and t.id=any($1::uuid[]) order by 1`, [targets.map((g) => g.taskId)])).rows.map((r) => r.task_key);
+  if (open.length) throw refuse(`재판단·추정 job이 끝나지 않은 Task가 있습니다(${open.slice(0, 5).join(', ')}${open.length > 5 ? ` 외 ${String(open.length - 5)}개` : ''}). 끝난 뒤 다시 실행하세요.`, 'INVALID_TRANSITION');
+
+  const floors = (await execRow(client)).floors;
+  const problems = targets.flatMap((g) => {
+    const grade = { modelId: input.to, effort: g.effort };
+    const error = gradeError(catalogs[input.agent], grade);
+    if (error) return [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: ${error === 'EFFORT_NOT_REPORTED' ? `${input.to}에서 보고된 Effort가 아닙니다` : `실행에 쓸 수 없는 등급입니다(${error})`}`];
+    const floor = floorOf(g.role, { primaryDomain: g.primaryDomain, relatedDomains: g.relatedDomains, devLevel: g.devLevel }, floors);
+    return belowFloor(input.agent, { ...grade, locked: false }, floor) === false ? [] : [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: 최저선 아래이거나 최저선을 판정할 수 없습니다`];
+  });
+  if (problems.length) throw refuse(`대체하면 실행할 수 없는 등급이 ${String(problems.length)}개 있어 아무것도 바꾸지 않았습니다.\n${problems.slice(0, 10).join('\n')}`);
+
+  const taskIds = [...new Set(targets.map((g) => g.taskId))].sort();
+  const locked = new Map((await client.query<{ id: string; project_id: string; task_key: string }>(
+    'select id,project_id,task_key from tasks where id=any($1::uuid[]) and deleted_at is null order by id for update', [taskIds])).rows.map((t) => [t.id, t]));
+  const changes = new ChangeBatch();
+  const changed: GradeRow[] = [];
+  for (const g of targets) {
+    const task = locked.get(g.taskId);
+    // 잠그는 사이 바뀐 등급(다른 모델·고정)은 건드리지 않는다.
+    const current = task && (await client.query<{ reason: string }>(
+      'update task_grades set model_id=$4,reason=$5||reason,effective_from=now() where task=$1 and role=$2 and model_id=$3 and not locked returning reason',
+      [g.taskId, g.role, input.from, input.to, `허용 해제 모델 ${input.from}의 1회 일괄 대체(${input.to}, Effort 그대로) — ${input.reason}. 원래 근거: `])).rows[0];
+    if (!task || !current) continue;
+    await taskHistory(client, { projectId: task.project_id, taskId: g.taskId, actor: BULK_REPLACE_ACTOR,
+      text: `${g.role === 'dev' ? '개발' : '검증'} 등급 — 허용 해제 모델의 1회 일괄 대체 — ${input.reason} — ${input.from} · ${g.effort} → ${input.to} · ${g.effort}`,
+      before: { modelId: input.from, effort: g.effort, locked: false }, after: { modelId: input.to, effort: g.effort, locked: false },
+      ref: { taskKey: g.taskKey, role: g.role, replace: 'owner_bulk', from: input.from, to: input.to } });
+    changed.push(g);
+  }
+  for (const task of locked.values()) {
+    if (changed.some((g) => g.taskId === task.id)) await touchTask(client, changes, task.project_id, task.id, task.task_key);
+  }
+  const project = (await client.query<{ id: string }>('select id from projects')).rows[0]?.id ?? null;
+  await client.query("insert into task_history(project_id,at,actor,task,kind,text,before,after,ref) values($1,clock_timestamp(),$2,null,'설정',$3,$4::jsonb,$5::jsonb,$6::jsonb)",
+    [project, BULK_REPLACE_ACTOR, `허용 해제 모델의 1회 일괄 대체 — ${input.agent} ${input.from} → ${input.to}(Effort 그대로) 등급 ${String(changed.length)}개 — ${input.reason}`,
+      JSON.stringify({ modelId: input.from, count: changed.length }), JSON.stringify({ modelId: input.to, count: changed.length }),
+      JSON.stringify({ key: 'models', replace: 'owner_bulk', agent: input.agent, from: input.from, to: input.to, skippedLocked: skippedLocked.length })]);
+  changes.add(project, 'settings', { key: 'models' });
+  await changes.emit(client);
+  return { changed: changed.map(view), skippedLocked: skippedLocked.map(view) };
 }
 
 export interface RegradeInput { taskKey: string; role: 'dev' | 'qa'; modelId: string; effort: string; reason: string; actor?: string }
