@@ -15,7 +15,8 @@ import { ProjectError, type InputError } from './errors.ts';
 import { draftRefText, leadDecisionHistory } from './rejudge.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
 import { allowedModelProblem, allowedModels } from '../policy/allowed-models.ts';
-import { rejudgeDisallowed } from '../policy/service.ts';
+import { rejudgeBelowFloor, rejudgeDisallowed } from '../policy/service.ts';
+import { execFloors, floorProblem } from '../policy/floor-check.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { nextMdList, type PathChange } from './inputs.ts';
 import {
@@ -348,6 +349,7 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   if (pipelineProblem) errors.push({ path: 'tasks', rule: 'pipelineTask', message: pipelineProblem });
   errors.push(...await subagentErrors(db, draft.tasks));
   errors.push(...await gradeModelErrors(db, draft.tasks));
+  errors.push(...await gradeFloorErrors(db, draft.tasks));
   if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
   const capped = capDraftGrades(draft.tasks);
   const plain = storeDraft(draft);
@@ -401,6 +403,25 @@ export async function gradeModelErrors(db: Db, tasks: readonly DraftInput['tasks
     for (const role of ['dev', 'qa'] as const) {
       const problem = allowedModelProblem(allowed, role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role].modelId);
       if (problem) errors.push({ path: `${path(i)}.grades.${role}.modelId`, rule: 'allowedModel', message: `${task.ref} ${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` });
+    }
+  });
+  return errors;
+}
+
+/**
+ * 초안 Task 등급의 최저선 검사(2026-12-03 운영 TASK-0004, policy/floor-check.ts). 초안 등록과 「부분 수정」이 같은 규칙을 쓴다.
+ * 최대 Effort 상한에 맞춘 뒤의 값(capDraftGrades가 저장할 값)으로 본다.
+ */
+export async function gradeFloorErrors(db: Db, tasks: readonly DraftInput['tasks'][number][], path = (i: number) => `tasks.${String(i)}`): Promise<InputError[]> {
+  const floors = await execFloors(db);
+  const errors: InputError[] = [];
+  tasks.forEach((task, i) => {
+    const capped = (role: 'dev' | 'qa') => capPlanningGrade(role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role]).grade;
+    const dev = capped('dev');
+    for (const role of ['dev', 'qa'] as const) {
+      const problem = floorProblem({ role, agent: role === 'dev' ? task.assigneeAgent : task.verifierAgent, grade: capped(role), primaryDomain: task.primaryDomain,
+        relatedDomains: task.relatedDomains, dev: { agent: task.assigneeAgent, modelId: dev.modelId, effort: dev.effort } }, floors);
+      if (problem) errors.push({ path: `${path(i)}.grades.${role}.effort`, rule: 'floor', message: `${task.ref} ${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` });
     }
   });
   return errors;
@@ -534,6 +555,10 @@ export async function approveBootstrap(db: Db, revision: number) {
   // 왜 승인을 막지 않나: 등급은 Planning이 정한다(G§7.1). 승인을 막으면 팀장이 고칠 길이 유료 재분석뿐이다.
   const rejudge = await rejudgeDisallowed(db as PoolClient, { taskIds: [...keyOf.values()].map((t) => t.id), why: '초기 WBS 승인 — 초안 등급의 모델이 허용 목록에 없음' });
   if (rejudge.targets) await log(db, job, `허용 모델이 아닌 초안 등급 ${String(rejudge.targets)}개 — Planning 재판단 요청`);
+  // 초안 등록 뒤 최저선이 바뀌어 아래가 된 등급은 최저선 변경과 같은 규칙(G§7.3, putExecPolicy의 floor_changed)으로 재판단에 맡긴다. 승인을 막지 않는 이유는 위와 같다.
+  const floor = await rejudgeBelowFloor(db as PoolClient, { taskIds: [...keyOf.values()].map((t) => t.id), why: '초기 WBS 승인 — 초안 등급이 현재 최저선 아래' });
+  if (floor.targets) await log(db, job, `최저선 아래 초안 등급 ${String(floor.targets)}개 — Planning 재판단 요청`);
+  else if (floor.held) await log(db, job, `최저선 아래 초안 등급 ${String(floor.held)}개 — 대량이라 자동 재판단하지 않음. Task 실행 등급을 확인하세요`);
   await touchProject(db, project.id);
   await changeEvent(db, project.id, { kind: 'wbs', event: 'approved' }, 'task');
   return { baselineVersion: 1 as const, taskCount: content.tasks.length };

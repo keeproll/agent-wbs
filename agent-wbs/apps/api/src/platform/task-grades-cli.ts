@@ -2,6 +2,7 @@ import type { Pool } from '@awbs/db';
 import { AGENTS, type Agent } from '@awbs/shared';
 import { ApiError } from '../changes/http.ts';
 import { pendingDisallowed, rejudgeCalls, rejudgeDisallowed, rejudgeTaskCount, replaceDisallowedModel, type ReplaceModelResult } from '../policy/service.ts';
+import { floorNames } from '../policy/floor-check.ts';
 import { inEpoch } from './transaction.ts';
 import { JobsError } from './jobs.ts';
 
@@ -16,13 +17,14 @@ import { JobsError } from './jobs.ts';
  */
 
 const USAGE = [
-  '명령: task-grades replace-model --agent <Claude|Codex> --from <허용 해제 모델> --to <허용 모델> --keep-effort --reason <사유> [--apply]',
+  '명령: task-grades replace-model --agent <Claude|Codex> --from <허용 해제 모델> --to <허용 모델> --keep-effort --reason <사유> [--raise-to-floor] [--apply]',
   '      허용 해제 모델을 쓰는 Task 등급을 같은 Agent의 허용 모델로, Effort 그대로 바꿉니다(팀장 고정 등급은 건너뜀). 기본은 dry-run(바꾸지 않음).',
+  '      --raise-to-floor: 최저선 아래가 되는 등급만 최저선까지 Effort를 올립니다(없으면 그런 등급이 하나라도 있을 때 전체 거부).',
   '      task-grades rejudge-disallowed [--apply]',
   '      대량이라 보류된 자동 재판단을 팀장 결정으로 맡깁니다(유료). 기본은 dry-run(예상 호출 수만 보임).',
 ].join('\n');
 
-interface Parsed { agent: Agent; from: string; to: string; reason: string; apply: boolean }
+interface Parsed { agent: Agent; from: string; to: string; reason: string; apply: boolean; raiseToFloor: boolean }
 
 function value(flag: string, raw: string | undefined, max: number): string {
   // eslint-disable-next-line no-control-regex
@@ -45,6 +47,7 @@ export function parseTaskGrades(args: readonly string[]): Parsed {
     switch (flag) {
       case '--apply': out.apply = true; break;
       case '--keep-effort': out.keep = true; break;
+      case '--raise-to-floor': out.raiseToFloor = true; break;
       case '--agent': {
         const agent = flags[++i] ?? '';
         if (!(AGENTS as readonly string[]).includes(agent)) throw new JobsError(`--agent는 ${AGENTS.join('·')} 중 하나여야 합니다.`);
@@ -60,7 +63,7 @@ export function parseTaskGrades(args: readonly string[]): Parsed {
   if (!out.agent || !out.from || !out.to || !out.reason) throw new JobsError(`--agent·--from·--to·--reason을 모두 지정하세요.\n${USAGE}`);
   // Effort를 바꾸는 대체는 하지 않는다. 그 뜻을 명령에 드러내도록 --keep-effort를 요구한다.
   if (!out.keep) throw new JobsError(`Effort는 그대로 둡니다. --keep-effort를 지정하세요.\n${USAGE}`);
-  return { agent: out.agent, from: out.from, to: out.to, reason: out.reason, apply: out.apply ?? false };
+  return { agent: out.agent, from: out.from, to: out.to, reason: out.reason, apply: out.apply ?? false, raiseToFloor: out.raiseToFloor ?? false };
 }
 
 const ROLE = { dev: '개발', qa: '검증' } as const;
@@ -114,8 +117,9 @@ export async function taskGradesCommand(pool: Pool, args: readonly string[], wri
     throw error;
   }
   const tasks = new Set(result.changed.map((r) => r.taskKey)).size;
-  write(`대상: ${parsed.agent} 등급 모델 ${parsed.from} → ${parsed.to} (Effort 그대로)\n`);
+  write(`대상: ${parsed.agent} 등급 모델 ${parsed.from} → ${parsed.to} (Effort 그대로${parsed.raiseToFloor ? ', 최저선 아래면 최저선까지 올림' : ''})\n`);
   write(`바꿀 등급: ${String(result.changed.length)}개 — ${summary(result.changed)} · Task ${String(tasks)}개\n`);
+  for (const r of result.raised) write(`최저선 맞춤: ${r.taskKey} ${ROLE[r.role]} ${r.from} → ${r.to} (${floorNames(r.reasons)})\n`);
   write(`건너뜀(팀장 고정): ${String(result.skippedLocked.length)}개${result.skippedLocked.length ? ` — ${result.skippedLocked.map((r) => `${r.taskKey} ${ROLE[r.role]}`).join(', ')}` : ''}\n`);
   write('재판단·재추정 job: 만들지 않음(유료 호출 0회)\n');
   if (!result.changed.length) write('바꿀 등급이 없습니다.\n');

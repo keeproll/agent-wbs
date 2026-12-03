@@ -9,7 +9,7 @@ import { ProjectError, type InputError } from './errors.ts';
 import { boundJudgements, subjectHash } from './hash.ts';
 import { followUpJob, log, resetSteps, setStep, steps } from './jobs.ts';
 import { leadDraft, payloadDraft, saveRevision } from './rejudge.ts';
-import { capDraftGrades, gradeModelErrors, reportedJob, splitSettings, subagentErrors, type DraftRow } from './service.ts';
+import { capDraftGrades, gradeFloorErrors, gradeModelErrors, reportedJob, splitSettings, subagentErrors, type DraftRow } from './service.ts';
 import { techSnapshot } from '../planning/job-snapshot.ts';
 
 /*
@@ -205,6 +205,7 @@ export async function submitRevise(db: Db, jobId: string, body: ReviseBody, prin
   const sent = body.tasks.filter((task) => fresh.has(task.ref));
   errors.push(...await subagentErrors(db, sent, (i) => `tasks.${String(body.tasks.indexOf(sent[i] as DraftTaskInput))}`));
   errors.push(...await gradeModelErrors(db, sent, (i) => `tasks.${String(body.tasks.indexOf(sent[i] as DraftTaskInput))}`));
+  errors.push(...await gradeFloorErrors(db, sent, (i) => `tasks.${String(body.tasks.indexOf(sent[i] as DraftTaskInput))}`));
   if (!fresh.size && !relations.length) errors.push({ path: 'tasks', rule: 'noChange', message: '고친 내용이 없습니다.' });
   // 관계만 바뀐 Task의 새 판단: 그 Task에만, 하나씩
   const rejudged = new Set(relations);

@@ -890,6 +890,55 @@ describe('runner 실제 PostgreSQL 검증', () => {
   });
 
   // Codex 재리뷰 6: 최대 Effort 상한(high)을 넘는 xhigh 등급도 대체에 성공해, 대체 뒤 실행이 EFFORT_LIMIT로 거절됐다.
+  /*
+   * 운영 dry-run(e6953c4) 재현: TASK-0004 「PostgreSQL 16 compose 구성」은 관련 영역 DB라 최저선 「DB·Migration 높음 이상」(dbHigh)에 걸린다.
+   * 검증 등급 gpt-6.1-sol · medium(이미 최저선 아래였던 Planning 값)을 Effort 그대로 바꾸면 최저선 아래라 전체가 거부됐다.
+   * --raise-to-floor: 최저선이 요구하는 등급만 최저선까지 올리고, 나머지는 Effort 그대로 둔다.
+   */
+  test('일괄 대체 --raise-to-floor: 최저선 아래인 등급만 최저선까지 올리고 dry-run에 한 줄씩 보이며, 옵션이 없으면 전체 거부한다', async () => {
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['low', 'medium', 'high', 'xhigh'] }] });
+    await owner.query("update agent_models set allowed=(model_id='gpt-6.2-sol') where agent='Codex'");
+    // 운영 TASK-0004와 같은 모양: 주 영역 DevOps·관련 영역 DB, 개발 Claude claude-sonnet-5-5 · medium, 검증 Codex gpt-6.1-sol · medium.
+    const db = await task();
+    await owner.query("update tasks set primary_domain='DevOps',related_domains='{DB}',assignee_agent='Claude' where id=$1", [db.id]);
+    await owner.query("update task_grades set model_id='claude-sonnet-5-5',effort='medium' where task=$1 and role='dev'", [db.id]);
+    await owner.query("update task_grades set effort='medium' where task=$1 and role='qa'", [db.id]);
+    // 최저선에 걸리지 않는 보통 Task(BE): 검증 medium은 그대로 바뀐다.
+    const plain = await task();
+    await owner.query("update tasks set assignee_agent='Claude' where id=$1", [plain.id]);
+    await owner.query("update task_grades set model_id='claude-sonnet-5-5',effort='medium' where task=$1 and role='dev'", [plain.id]);
+    await owner.query("update task_grades set effort='medium' where task=$1 and role='qa'", [plain.id]);
+    await owner.query("update exec_policy set floors='{\"dbHigh\":true,\"verifyGeDev\":true}'::jsonb");
+    const snapshot = async () => (await owner.query('select t.task_key,g.role::text,g.model_id,g.effort,g.reason from task_grades g join tasks t on t.id=g.task order by 1,2')).rows;
+    const before = await snapshot();
+    const args = ['replace-model', '--agent', 'Codex', '--from', 'gpt-6.1-sol', '--to', 'gpt-6.2-sol', '--keep-effort', '--reason', '설계 문서 예시'];
+    const run = async (extra: string[] = []) => { let out = ''; await taskGradesCommand(pool, [...args, ...extra], (text) => { out += text; }); return out; };
+    // 옵션 없음: 운영과 같은 거부.
+    await expect(run()).rejects.toThrow(`대체하면 실행할 수 없는 등급이 1개 있어 아무것도 바꾸지 않았습니다.\n${db.key} 검증 gpt-6.2-sol · medium: 최저선 아래이거나 최저선을 판정할 수 없습니다(--raise-to-floor로 최저선까지 올릴 수 있습니다)`);
+    // dry-run: 올릴 등급을 한 줄씩, 바꾸지 않음.
+    const dry = await run(['--raise-to-floor']);
+    expect(dry).toBe([
+      '대상: Codex 등급 모델 gpt-6.1-sol → gpt-6.2-sol (Effort 그대로, 최저선 아래면 최저선까지 올림)',
+      '바꿀 등급: 2개 — 검증 2개(medium 2) · Task 2개',
+      `최저선 맞춤: ${db.key} 검증 medium → high (DB·Migration 작업 높음 이상)`,
+      '건너뜀(팀장 고정): 0개',
+      '재판단·재추정 job: 만들지 않음(유료 호출 0회)',
+      'dry-run: 바꾸지 않았습니다. 적용하려면 같은 명령 끝에 --apply를 붙이세요.', ''].join('\n'));
+    expect(await snapshot()).toEqual(before);
+    const applied = await run(['--raise-to-floor', '--apply']);
+    expect(applied).toContain('적용했습니다: 등급 2행 변경');
+    const after = (await owner.query("select t.task_key,g.model_id,g.effort,g.reason from task_grades g join tasks t on t.id=g.task where g.role='qa' order by 1")).rows;
+    expect(after).toEqual([
+      { task_key: db.key, model_id: 'gpt-6.2-sol', effort: 'high', reason: '허용 해제 모델 gpt-6.1-sol의 1회 일괄 대체(gpt-6.2-sol, Effort medium → high 최저선 맞춤) — 설계 문서 예시. 원래 근거: 시험' },
+      { task_key: plain.key, model_id: 'gpt-6.2-sol', effort: 'medium', reason: '허용 해제 모델 gpt-6.1-sol의 1회 일괄 대체(gpt-6.2-sol, Effort 그대로) — 설계 문서 예시. 원래 근거: 시험' },
+    ]);
+    const history = (await owner.query("select h.text,h.before,h.after,h.ref from task_history h where h.task=$1 and h.actor='시스템(owner 결정)'", [db.id])).rows;
+    expect(history).toEqual([{
+      text: '검증 등급 — 허용 해제 모델의 1회 일괄 대체 — 설계 문서 예시 — gpt-6.1-sol · medium → gpt-6.2-sol · high — 최저선 맞춤(DB·Migration 작업 높음 이상)',
+      before: { modelId: 'gpt-6.1-sol', effort: 'medium', locked: false }, after: { modelId: 'gpt-6.2-sol', effort: 'high', locked: false },
+      ref: { taskKey: db.key, role: 'qa', replace: 'owner_bulk', from: 'gpt-6.1-sol', to: 'gpt-6.2-sol', floor: { from: 'medium', to: 'high', reasons: ['DB_HIGH'] } } }]);
+  });
+
   test('일괄 대체는 최대 Effort 상한을 넘는 등급이 있으면 dry-run·--apply 모두 거부하고 아무것도 바꾸지 않는다', async () => {
     await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['high', 'xhigh', 'max'] }] });
     await owner.query("update agent_models set allowed=(model_id='gpt-6.2-sol') where agent='Codex'");

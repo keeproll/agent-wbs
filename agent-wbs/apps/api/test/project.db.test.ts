@@ -848,6 +848,39 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
       expect(await count('select count(*) n from wbs_drafts')).toBe(0);
     });
 
+    /*
+     * 2026-12-03 운영 TASK-0004: DB Task의 등급이 최저선(DB·Migration 높음 이상) 아래인데도 초안·승인이 저장했고, 실행은 BELOW_FLOOR로 막힐 상태였다.
+     * 가이드 G§7.1(최저선은 팀장이 정하는 정책, Planning은 그 안에서 판단)·G§7.3(최저선 기본 둘 다 적용).
+     */
+    test('최저선 아래 등급은 초안 등록에서 받지 않는다(허용 모델 검사와 같은 자리)', async () => {
+      await models(true);
+      const { job } = await confirmed();
+      const low = { dev: { modelId: 'claude-opus-5-5', effort: 'high', reason: '개발' }, qa: { modelId: 'gpt-6.2-sol', effort: 'medium', reason: '검증' } };
+      const rejected = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft([task('t1', { primaryDomain: 'DB', grades: low }), task('t2', { grades: grades('gpt-6.2-sol') })]) });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(errorOf(rejected).errors).toEqual([expect.objectContaining({ path: 'tasks.0.grades.qa.effort', rule: 'floor',
+        message: 't1 검증 등급 — gpt-6.2-sol · medium은(는) 최저선(DB·Migration 작업 높음 이상) 아래입니다. 최저선 이상으로 고르세요.' })]);
+      expect(await count('select count(*) n from wbs_drafts')).toBe(0);
+    });
+
+    test('초안 등록 뒤 최저선이 바뀌어 아래가 된 등급은 승인이 Task를 만들고 최저선 재판단(floor_changed) job 하나에 맡긴다', async () => {
+      await models(true);
+      await ownerPool.query(`update exec_policy set floors='{"dbHigh":false,"verifyGeDev":false}'::jsonb`);
+      try {
+        const { job } = await confirmed();
+        const low = { dev: { modelId: 'claude-opus-5-5', effort: 'high', reason: '개발' }, qa: { modelId: 'gpt-6.2-sol', effort: 'medium', reason: '검증' } };
+        const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft([task('t1', { primaryDomain: 'DB', grades: low }), task('t2', { grades: grades('gpt-6.2-sol') })]) });
+        expect(submitted.statusCode, submitted.body).toBe(201);
+        await ownerPool.query(`update exec_policy set floors='{"dbHigh":true,"verifyGeDev":true}'::jsonb`);
+        const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: submitted.json<{ revision: number }>().revision });
+        expect(approved.statusCode, approved.body).toBe(200);
+        const jobs = (await ownerPool.query<{ r: { reason: string; targets: unknown } }>("select payload->'policy'->'rejudge' r from runner_jobs where kind='estimate'")).rows;
+        expect(jobs).toEqual([{ r: { reason: 'floor_changed', trigger: '초기 WBS 승인 — 초안 등급이 현재 최저선 아래', targets: [{ taskKey: 'TASK-0001', roles: ['qa'] }] } }]);
+      } finally {
+        await ownerPool.query(`update exec_policy set floors='{"dbHigh":true,"verifyGeDev":true}'::jsonb`);
+      }
+    });
+
     test('초안 등록 뒤 허용을 해제하면 승인은 Task를 만들고 그 등급을 Planning 재판단 job 하나에 맡긴다(재기동해도 다시 맡기지 않는다)', async () => {
       await models(true);
       const { job } = await confirmed();

@@ -235,7 +235,7 @@ describe('planning 분할 요청·예외 사유', () => {
 
 describe('planning Task 판단 보고(/plan)', () => {
   const plan = (key: string, body: Record<string, unknown>) => job().then((jobId) => runner(`/api/planning/tasks/${key}/plan`, {
-    jobId, fence: 1, grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: '구현' }, qa: { modelId: 'gpt-5.5', effort: 'medium', reason: '검증' } },
+    jobId, fence: 1, grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: '구현' }, qa: { modelId: 'gpt-5.5', effort: 'high', reason: '검증' } },
     subagents: { dev: [], qa: [], basis: '' }, conflictGroup: null, ...body,
   }));
   const judged = (hash: string) => ({ schemaVersion: 1, items: ['revert', 'contract', 'refactor'].map((rule) => ({ rule, result: 'met', agreedBy: ['Claude', 'Codex'], basis: '근거', judgedAt: '2026-11-26T00:00:00Z', sourceRef: `sha256:${hash}`, subjectHash: hash })) });
@@ -349,6 +349,15 @@ describe('planning Task 판단 보고(/plan)', () => {
       } finally {
         await ownerPool.query('update agent_models set allowed=true where model_id=any($1)', [allowed]);
       }
+    });
+
+    test('Task 판단의 새 등급이 최저선 아래면 저장하지 않는다(2026-12-03 운영 TASK-0004)', async () => {
+      const key = await task({ assigneeAgent: 'Claude', verifierAgent: 'Codex', primaryDomain: 'DB' });
+      const rejected = await plan(key, { grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: 'r' }, qa: { modelId: 'gpt-5.5', effort: 'medium', reason: 'r' } } });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(errorOf(rejected).errors).toEqual([expect.objectContaining({ path: 'grades.qa.effort', rule: 'floor',
+        message: '검증 등급 — gpt-5.5 · medium은(는) 최저선(DB·Migration 작업 높음 이상) 아래입니다. 최저선 이상으로 고르세요.' })]);
+      expect((await ownerPool.query('select 1 from task_grades where task=$1', [await idOf(key)])).rowCount).toBe(0);
     });
 
     test('다른 역할만 다시 묻는 재판단 job의 답은 대상이 아닌 역할을 저장하지 않아 그 역할의 재판단을 다시 맡기지 않는다', async () => {

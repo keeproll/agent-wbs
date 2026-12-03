@@ -10,6 +10,7 @@ import { assertEditable, assertVersion, changed, LEAD, lockGraph, lockTask, reco
 import { ApiError } from '../changes/http.ts';
 import { applyRegrade } from '../policy/service.ts';
 import { capPlanningGrade } from '../policy/effort-cap.ts';
+import { execFloors, floorProblem } from '../policy/floor-check.ts';
 import { allowedModelProblem, allowedModels } from '../policy/allowed-models.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { judgedTasks } from '../policy/judged.ts';
@@ -174,6 +175,13 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
       const roleAgent = agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent);
       const problem = roleAgent && !sameGrade && allowedModelProblem(await allowedModels(client), roleAgent, grade.modelId);
       if (problem) throw new TaskError('VALIDATION_FAILED', {}, [{ path: `grades.${role}.modelId`, rule: 'allowedModel', message: `${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` }]);
+      // 새 등급은 최저선(G§7.3)도 지켜야 한다(2026-12-03 운영 TASK-0004). 검증 등급은 이 답에서 먼저 저장한 개발 등급과 비교한다.
+      if (!sameGrade) {
+        const dev = role === 'qa' ? (await client.query<{ model_id: string; effort: string }>("select model_id,effort from task_grades where task=$1 and role='dev'", [task.id])).rows[0] : undefined;
+        const floor = floorProblem({ role, agent: roleAgent, grade, primaryDomain: before.primaryDomain, relatedDomains: before.relatedDomains,
+          dev: role === 'dev' ? { agent: roleAgent, ...grade } : dev ? { agent: agentOf(before.assigneeAgent), modelId: dev.model_id, effort: dev.effort } : null }, await execFloors(client));
+        if (floor) throw new TaskError('VALIDATION_FAILED', {}, [{ path: `grades.${role}.effort`, rule: 'floor', message: `${role === 'dev' ? '개발' : '검증'} 등급 — ${floor}` }]);
+      }
       await client.query(`insert into task_grades(project_id,task,role,model_id,effort,reason,locked,effective_from) values($1,$2,$3,$4,$5,$6,false,clock_timestamp())
         on conflict (task,role) do update set model_id=excluded.model_id,effort=excluded.effort,reason=excluded.reason,
           effective_from=case when task_grades.model_id=excluded.model_id and task_grades.effort=excluded.effort then task_grades.effective_from else excluded.effective_from end`,
