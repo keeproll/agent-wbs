@@ -225,6 +225,9 @@ const FIELD_RULE: Readonly<Record<string, string>> = {
   format: '형식이 맞지 않습니다. 예시 형식으로 입력하세요.', pattern: '형식이 맞지 않습니다. 예시 형식으로 입력하세요.',
   minimum: '값이 너무 작습니다.', maximum: '값이 너무 큽니다.', enum: '고를 수 있는 값이 아닙니다. 목록에서 고르세요.',
   uniqueRule: '같은 값이 두 번 있습니다. 하나만 남기세요.', range: '범위가 맞지 않습니다. 시작과 끝을 확인하세요.',
+  // 등급 저장 경계(apps/api policy/floor-check.ts·allowedModel 검사, 2026-12-03 Codex 리뷰 floor-review 결함 2)
+  floor: '최저선(설정의 Effort 하한) 아래입니다. 최저선 이상의 Effort를 고르세요.',
+  allowedModel: '허용 모델이 아닙니다. 설정 → 허용 모델에 있는 모델을 고르세요.',
 };
 const fieldName = (path: string | undefined) => (path ?? '').split(/[/.]/).filter(Boolean).at(-1) ?? '';
 /** 입력 칸 하나의 화면 문장. 서버의 message는 쓰지 않고 path·rule로만 만든다. */
@@ -237,6 +240,7 @@ const FIELD_LABEL: Readonly<Record<string, string>> = {
   title: '제목', url: '저장소 주소', email: '이메일 주소', name: '이름', purpose: '작업 목적', doneCond: '완료 조건',
   ac: 'Acceptance Criteria', checklist: '체크리스트', outputs: '산출물', driftId: '연결할 불일치', path: '경로',
   choice: '선택', reason: '이유', host: 'SMTP 서버', port: '포트', from: '보내는 주소', target: '목표일',
+  effort: '실행 등급 Effort', modelId: '실행 등급 모델',
 };
 export function fieldLabel(path: unknown): string {
   return lookup(FIELD_LABEL, fieldName(typeof path === 'string' ? path : '')) ?? '입력 항목';

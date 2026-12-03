@@ -10,6 +10,7 @@ import { assertEditable, assertVersion, changed, LEAD, lockGraph, lockTask, reco
 import { ApiError } from '../changes/http.ts';
 import { applyRegrade } from '../policy/service.ts';
 import { capPlanningGrade } from '../policy/effort-cap.ts';
+import { execFloors, floorProblem } from '../policy/floor-check.ts';
 import { allowedModelProblem, allowedModels } from '../policy/allowed-models.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { judgedTasks } from '../policy/judged.ts';
@@ -149,6 +150,21 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
         on conflict (task) do update set judged_rules=excluded.judged_rules`, [projectId, task.id, JSON.stringify(body.judgedRules)]);
       await history({ kind: '분할 판단', text: '규칙 5·7·9 판단 기록', before: before.split?.judgedRules ?? null, after: body.judgedRules, ref: { field: 'judgedRules' } });
     }
+    /**
+     * 최저선 검사(G§7.3). 검증 최저선 「검증 ≥ 개발」은 개발 등급에 따라 바뀌므로 검증 등급은 지금 저장된 개발 등급과 비교한다.
+     * 위반이면 400으로 이 답 전체(같은 트랜잭션)를 되돌린다. details.floor는 Runner·화면이 사유를 옮기는 구조화 값이다(grade/floor-failure.ts).
+     */
+    const assertFloor = async (role: 'dev' | 'qa', grade: { modelId: string; effort: string }) => {
+      const dev = (await client.query<{ model_id: string; effort: string }>("select model_id,effort from task_grades where task=$1 and role='dev'", [task.id])).rows[0];
+      const roleAgent = agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent);
+      const floor = floorProblem({ role, agent: roleAgent, grade, primaryDomain: before.primaryDomain, relatedDomains: before.relatedDomains,
+        dev: role === 'dev' ? { agent: roleAgent, ...grade } : dev ? { agent: agentOf(before.assigneeAgent), modelId: dev.model_id, effort: dev.effort } : null }, await execFloors(client));
+      if (floor) {
+        throw new TaskError('VALIDATION_FAILED', { floor: [{ task: task.task_key, ...floor.violation }] },
+          [{ path: `grades.${role}.effort`, rule: 'floor', message: `${role === 'dev' ? '개발' : '검증'} 등급 — ${floor.text}` }]);
+      }
+    };
+    let devChanged = false;
     for (const role of ['dev', 'qa'] as const) {
       // 최대 Effort 상한(B-5): 넘으면 상한 단계로 맞추고 근거에 이유를 남긴다(재판단 경로는 applyRegrade가 같은 규칙을 한 번 더 적용한다).
       const grade = capPlanningGrade(agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent), body.grades[role]).grade;
@@ -174,11 +190,20 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
       const roleAgent = agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent);
       const problem = roleAgent && !sameGrade && allowedModelProblem(await allowedModels(client), roleAgent, grade.modelId);
       if (problem) throw new TaskError('VALIDATION_FAILED', {}, [{ path: `grades.${role}.modelId`, rule: 'allowedModel', message: `${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` }]);
+      // 새 등급은 최저선(G§7.3)도 지켜야 한다(2026-12-03 운영 TASK-0004). 검증 등급은 이 답에서 먼저 저장한 개발 등급과 비교한다.
+      if (!sameGrade) await assertFloor(role, grade);
+      if (role === 'dev' && !sameGrade) devChanged = true;
       await client.query(`insert into task_grades(project_id,task,role,model_id,effort,reason,locked,effective_from) values($1,$2,$3,$4,$5,$6,false,clock_timestamp())
         on conflict (task,role) do update set model_id=excluded.model_id,effort=excluded.effort,reason=excluded.reason,
           effective_from=case when task_grades.model_id=excluded.model_id and task_grades.effort=excluded.effort then task_grades.effective_from else excluded.effective_from end`,
       [projectId, task.id, role, grade.modelId, grade.effort, grade.reason]);
       await history({ kind: '등급', text: `${role} 등급 ${grade.modelId} ${grade.effort} — ${grade.reason}`, before: current ? `${current.model_id} ${current.effort}` : null, after: `${grade.modelId} ${grade.effort}`, ref: { field: `grades.${role}` } });
+    }
+    // Codex 리뷰(floor-review) 결함 1: 개발만 높이고 검증은 그대로(근거만 바뀌었거나 같은 답)여도 「검증 ≥ 개발」 위반이 새로 생길 수 있다.
+    // 개발 등급을 바꾼 답은 저장 뒤의 검증 등급도 본다. 팀장이 고정한 검증 등급은 Planning이 바꿀 수 없으므로 막지 않는다(실행 판정이 다시 본다).
+    if (devChanged) {
+      const qa = (await client.query<{ model_id: string; effort: string; locked: boolean }>("select model_id,effort,locked from task_grades where task=$1 and role='qa'", [task.id])).rows[0];
+      if (qa && !qa.locked) await assertFloor('qa', { modelId: qa.model_id, effort: qa.effort });
     }
     // 하위 Agent 사용이 꺼져 있으면(B-4) 지정을 바꾸지 않는다. 거부하지 않는 이유: Task 판단은 유료 호출이고, 끈 동안 지정은 실행에 쓰이지 않는다.
     const enabled = await subagentDesignationAllowed(client);

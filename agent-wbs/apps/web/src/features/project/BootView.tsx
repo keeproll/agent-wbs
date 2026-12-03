@@ -13,7 +13,7 @@
  */
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
-import { readableRunnerLog, RUN_FAILURE_COPY, type RunFailureKind } from '@awbs/shared';
+import { floorFailureLines, readableRunnerLog, RUN_FAILURE_COPY, type RunFailureKind } from '@awbs/shared';
 import { Link, useNavigate } from 'react-router';
 import { useApi } from '../../shared/api/ApiProvider.tsx';
 import { estimateComparison } from '../../shared/estimate-comparison.ts';
@@ -225,6 +225,12 @@ function BootFailure({ project, kind, stepLabel, onCancel }: { project: BootProj
   return (
     <div className="banner danger" data-testid="boot-fail">
       <div className="banner-b"><b>{stepLabel} 실패</b> — {kind === 'unknown' ? RESULT_COPY.stepFailed : `${RUN_FAILURE_COPY[kind].what} ${RUN_FAILURE_COPY[kind].next}`}
+        {/* 최저선 거부(Codex 리뷰 floor-review 결함 2): Runner가 옮긴 구조화 항목만 문장으로 보인다(서버 자유 글 아님). */}
+        {kind === 'grade_floor' && (
+          <ul data-testid="boot-fail-floor" style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+            {floorFailureLines(b.fail?.reason).map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        )}
         {/* 한도에 닿은 채로 「다시 시도」하면 job만 생기고 Runner가 가져가지 않는다(2026-11-30 재분석 멈춤 조사 §5). 누르기 전에 알린다. */}
         {paid?.reached && (
           <div data-testid="boot-fail-paid" style={{ marginTop: 4 }}>

@@ -6,7 +6,7 @@
  * 원문은 지금처럼 「외부 응답 원문」 접힘 상자에서만 보인다.
  */
 export const RUN_FAILURE_KINDS = [
-  'paid_limit', 'effort_limit', 'output_invalid', 'runner_lost', 'incomplete', 'checkpoint', 'stale', 'auth', 'payload', 'unknown',
+  'paid_limit', 'effort_limit', 'grade_floor', 'output_invalid', 'runner_lost', 'incomplete', 'checkpoint', 'stale', 'auth', 'payload', 'unknown',
 ] as const;
 export type RunFailureKind = (typeof RUN_FAILURE_KINDS)[number];
 
@@ -18,6 +18,8 @@ export function runFailureKind(code: string | null | undefined, message: string 
   const text = message ?? '';
   if (code === 'AGENT_CALL_LIMIT' || text.includes('AGENT_CALL_LIMIT')) return 'paid_limit';
   if (code === 'AGENT_EFFORT_LIMIT' || text.includes('AGENT_EFFORT_LIMIT')) return 'effort_limit';
+  // 서버가 최저선 아래 등급을 받지 않음(grade/floor-failure.ts). 항목은 floorFailureOf(message)로 읽는다.
+  if (code === 'GRADE_BELOW_FLOOR' || text.includes('GRADE_BELOW_FLOOR(')) return 'grade_floor';
   switch (code) {
     case 'LEASE_LOST': case 'CANCELLED': case 'RECONCILE': return 'runner_lost';
     case 'INCOMPLETE_ANALYSIS': return 'incomplete';
@@ -41,6 +43,10 @@ export const RUN_FAILURE_COPY: Record<RunFailureKind, { what: string; next: stri
   effort_limit: {
     what: 'owner가 허용한 최대 Effort보다 높은 실행이 필요해 Runner가 멈췄습니다.',
     next: '관리자(owner)에게 최대 Effort 설정을 확인해 달라고 요청한 뒤 「다시 시도」를 누르세요.',
+  },
+  grade_floor: {
+    what: 'Planning Agent가 고른 실행 등급이 최저선(설정의 Effort 하한) 아래라 서버가 저장하지 않았습니다.',
+    next: '「다시 시도」를 누르면 이 단계부터 다시 판단합니다(유료 호출을 다시 씁니다). 최저선이 맞는지 설정 → 실행 정책에서 먼저 확인하세요.',
   },
   output_invalid: {
     what: 'Agent가 돌려준 결과의 형식이 맞지 않아 저장하지 않았습니다.',

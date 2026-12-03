@@ -8,6 +8,7 @@ import { ApiError, assertSameVersion, invalid, isUuid, json } from '../changes/h
 import { requestEstimate } from '../planning/estimate.ts';
 import { writeResumeRegrade } from './resume.ts';
 import { capPlanningGrade, effortCap } from './effort-cap.ts';
+import { floorNames } from './floor-check.ts';
 import { DEFAULT_SUBAGENTS_ENABLED } from './subagents-enabled.ts';
 import { resolveGrade } from '../runner/service.ts';
 import { RunnerRepository } from '../runner/repository.ts';
@@ -324,6 +325,22 @@ export async function rejudgeDisallowed(client: PoolClient, options: { taskIds?:
   return { jobId, targets: targets.length };
 }
 
+/**
+ * 초기 WBS 승인 때: 초안 등록 뒤 최저선이 바뀌어 최저선 아래가 된 등급을 최저선 재판단(floor_changed)에 맡긴다(2026-12-03 운영 TASK-0004).
+ * 최저선 변경(putExecPolicy)과 같은 규칙이다. 대량(AUTO_REJUDGE_MAX_TASKS 초과)이면 자동으로 맡기지 않고 held로 돌려준다.
+ */
+export async function rejudgeBelowFloor(client: PoolClient, options: { taskIds: readonly string[]; why: string }): Promise<{ jobId: string | null; targets: number; held?: number }> {
+  const { grades, catalogs } = await gradeState(client);
+  const scoped = grades.filter((g) => options.taskIds.includes(g.taskId));
+  const targets = gradesToRejudge(scoped, catalogs, (await execRow(client)).floors).filter((item) => item.reason === 'BELOW_FLOOR');
+  if (!targets.length) return { jobId: null, targets: 0 };
+  if (rejudgeTaskCount(targets) > AUTO_REJUDGE_MAX_TASKS) return { jobId: null, targets: 0, held: targets.length };
+  const changes = new ChangeBatch();
+  const jobId = await requestRejudge(client, changes, targets, 'floor_changed', options.why, '시스템');
+  await changes.emit(client);
+  return { jobId, targets: targets.length };
+}
+
 /* ───────────── 대량 자동 재판단 보류(Codex 재리뷰 2026-12-03) ───────────── */
 
 /**
@@ -386,9 +403,11 @@ export async function rejudgeHeld(client: Pick<PoolClient, 'query'>): Promise<bo
 
 export const BULK_REPLACE_ACTOR = '시스템(owner 결정)';
 
-export interface ReplaceModelInput { agent: Agent; from: string; to: string; reason: string }
+export interface ReplaceModelInput { agent: Agent; from: string; to: string; reason: string; raiseToFloor?: boolean }
 export interface ReplaceModelResult {
   changed: { taskKey: string; role: 'dev' | 'qa'; effort: string }[];
+  /** --raise-to-floor로 최저선까지 올린 등급(원래 Effort → 올린 Effort, 최저선 사유 코드). */
+  raised: { taskKey: string; role: 'dev' | 'qa'; from: string; to: string; reasons: string[] }[];
   skippedLocked: { taskKey: string; role: 'dev' | 'qa'; effort: string }[];
 }
 
@@ -423,7 +442,7 @@ export async function replaceDisallowedModel(client: PoolClient, input: ReplaceM
   const skippedLocked = matched.filter((g) => g.locked);
   const targets = matched.filter((g) => !g.locked);
   const view = (g: GradeRow) => ({ taskKey: g.taskKey, role: g.role, effort: g.effort });
-  if (!targets.length) return { changed: [], skippedLocked: skippedLocked.map(view) };
+  if (!targets.length) return { changed: [], raised: [], skippedLocked: skippedLocked.map(view) };
 
   const open = (await client.query<{ task_key: string }>(
     `select distinct t.task_key from runner_jobs j cross join lateral jsonb_array_elements(coalesce(j.payload->'tasks','[]'::jsonb)) e join tasks t on t.task_key=e->>'taskKey'
@@ -432,15 +451,35 @@ export async function replaceDisallowedModel(client: PoolClient, input: ReplaceM
 
   const floors = (await execRow(client)).floors;
   const cap = effortCap();
-  const problems = targets.flatMap((g) => {
+  // 같은 Task의 개발 등급을 먼저 정해야 검증 등급의 「검증 ≥ 개발」 최저선을 바뀐 개발 등급으로 본다.
+  const ordered = [...targets].sort((a, b) => a.taskKey.localeCompare(b.taskKey) || (a.role === 'dev' ? -1 : 1) - (b.role === 'dev' ? -1 : 1));
+  const plan = new Map<GradeRow, string>();
+  const raised: ReplaceModelResult['raised'] = [];
+  const problems: string[] = [];
+  const label = (g: GradeRow, effort: string) => `${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${effort}`;
+  for (const g of ordered) {
     const grade = { modelId: input.to, effort: g.effort };
     const error = gradeError(catalogs[input.agent], grade);
-    if (error) return [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: ${error === 'EFFORT_NOT_REPORTED' ? `${input.to}에서 보고된 Effort가 아닙니다` : `실행에 쓸 수 없는 등급입니다(${error})`}`];
+    if (error) { problems.push(`${label(g, g.effort)}: ${error === 'EFFORT_NOT_REPORTED' ? `${input.to}에서 보고된 Effort가 아닙니다` : `실행에 쓸 수 없는 등급입니다(${error})`}`); continue; }
     // 최대 Effort 상한(B-5)을 넘으면 실행이 EFFORT_LIMIT로 거절된다(Codex 재리뷰). --keep-effort이므로 몰래 낮추지 않고 거부한다.
-    if (overEffortCap(input.agent, grade, cap)) return [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: 최대 Effort 상한(${cap})을 넘습니다`];
-    const floor = floorOf(g.role, { primaryDomain: g.primaryDomain, relatedDomains: g.relatedDomains, devLevel: g.devLevel }, floors);
-    return belowFloor(input.agent, { ...grade, locked: false }, floor) === false ? [] : [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: 최저선 아래이거나 최저선을 판정할 수 없습니다`];
-  });
+    if (overEffortCap(input.agent, grade, cap)) { problems.push(`${label(g, g.effort)}: 최대 Effort 상한(${cap})을 넘습니다`); continue; }
+    const devGrade = g.role === 'qa' ? targets.find((d) => d.taskId === g.taskId && d.role === 'dev') : undefined;
+    const devLevel = devGrade && plan.has(devGrade) ? effortLevel(input.agent, input.to, plan.get(devGrade) ?? '') : g.devLevel;
+    const floor = floorOf(g.role, { primaryDomain: g.primaryDomain, relatedDomains: g.relatedDomains, devLevel }, floors);
+    const below = belowFloor(input.agent, { ...grade, locked: false }, floor);
+    if (below === false) { plan.set(g, g.effort); continue; }
+    // --raise-to-floor(2026-12-03 운영 TASK-0004): 최저선이 요구할 때만, 대체 모델이 보고한 Effort 중 최저선을 지키는 가장 낮은 단계로 올린다.
+    const level = floor?.level;
+    const up = input.raiseToFloor && below === true && level !== undefined
+      ? catalogs[input.agent].models.find((m) => m.modelId === input.to)?.efforts
+        .filter((e) => (effortLevel(input.agent, input.to, e) ?? 0) >= level && !overEffortCap(input.agent, { modelId: input.to, effort: e }, cap) && !gradeError(catalogs[input.agent], { modelId: input.to, effort: e }))
+        .sort((a, b) => (effortLevel(input.agent, input.to, a) ?? 0) - (effortLevel(input.agent, input.to, b) ?? 0))[0]
+      : undefined;
+    if (up) { plan.set(g, up); raised.push({ taskKey: g.taskKey, role: g.role, from: g.effort, to: up, reasons: floor?.reasons ?? [] }); continue; }
+    problems.push(`${label(g, g.effort)}: ${input.raiseToFloor && below === true
+      ? `최저선(${floorNames(floor?.reasons ?? [])})을 지키는 Effort가 ${input.to}에 없거나 최대 Effort 상한(${cap})을 넘습니다`
+      : `최저선 아래이거나 최저선을 판정할 수 없습니다${below === true ? '(--raise-to-floor로 최저선까지 올릴 수 있습니다)' : ''}`}`);
+  }
   if (problems.length) throw refuse(`대체하면 실행할 수 없는 등급이 ${String(problems.length)}개 있어 아무것도 바꾸지 않았습니다.\n${problems.slice(0, 10).join('\n')}`);
 
   const taskIds = [...new Set(targets.map((g) => g.taskId))].sort();
@@ -448,17 +487,20 @@ export async function replaceDisallowedModel(client: PoolClient, input: ReplaceM
     'select id,project_id,task_key from tasks where id=any($1::uuid[]) and deleted_at is null order by id for update', [taskIds])).rows.map((t) => [t.id, t]));
   const changes = new ChangeBatch();
   const changed: GradeRow[] = [];
-  for (const g of targets) {
+  for (const g of ordered) {
     const task = locked.get(g.taskId);
-    // 잠그는 사이 바뀐 등급(다른 모델·고정)은 건드리지 않는다.
+    const effort = plan.get(g) ?? g.effort;
+    const lift = raised.find((r) => r.taskKey === g.taskKey && r.role === g.role);
+    const how = lift ? `Effort ${lift.from} → ${lift.to} 최저선 맞춤` : 'Effort 그대로';
+    // 잠그는 사이 바뀐 등급(다른 모델·Effort·고정)은 건드리지 않는다.
     const current = task && (await client.query<{ reason: string }>(
-      'update task_grades set model_id=$4,reason=$5||reason,effective_from=now() where task=$1 and role=$2 and model_id=$3 and not locked returning reason',
-      [g.taskId, g.role, input.from, input.to, `허용 해제 모델 ${input.from}의 1회 일괄 대체(${input.to}, Effort 그대로) — ${input.reason}. 원래 근거: `])).rows[0];
+      'update task_grades set model_id=$4,effort=$7,reason=$5||reason,effective_from=now() where task=$1 and role=$2 and model_id=$3 and effort=$6 and not locked returning reason',
+      [g.taskId, g.role, input.from, input.to, `허용 해제 모델 ${input.from}의 1회 일괄 대체(${input.to}, ${how}) — ${input.reason}. 원래 근거: `, g.effort, effort])).rows[0];
     if (!task || !current) continue;
     await taskHistory(client, { projectId: task.project_id, taskId: g.taskId, actor: BULK_REPLACE_ACTOR,
-      text: `${g.role === 'dev' ? '개발' : '검증'} 등급 — 허용 해제 모델의 1회 일괄 대체 — ${input.reason} — ${input.from} · ${g.effort} → ${input.to} · ${g.effort}`,
-      before: { modelId: input.from, effort: g.effort, locked: false }, after: { modelId: input.to, effort: g.effort, locked: false },
-      ref: { taskKey: g.taskKey, role: g.role, replace: 'owner_bulk', from: input.from, to: input.to } });
+      text: `${g.role === 'dev' ? '개발' : '검증'} 등급 — 허용 해제 모델의 1회 일괄 대체 — ${input.reason} — ${input.from} · ${g.effort} → ${input.to} · ${effort}${lift ? ` — 최저선 맞춤(${floorNames(lift.reasons)})` : ''}`,
+      before: { modelId: input.from, effort: g.effort, locked: false }, after: { modelId: input.to, effort, locked: false },
+      ref: { taskKey: g.taskKey, role: g.role, replace: 'owner_bulk', from: input.from, to: input.to, ...(lift && { floor: { from: lift.from, to: lift.to, reasons: lift.reasons } }) } });
     changed.push(g);
   }
   for (const task of locked.values()) {
@@ -466,14 +508,14 @@ export async function replaceDisallowedModel(client: PoolClient, input: ReplaceM
   }
   const project = (await client.query<{ id: string }>('select id from projects')).rows[0]?.id ?? null;
   await client.query("insert into task_history(project_id,at,actor,task,kind,text,before,after,ref) values($1,clock_timestamp(),$2,null,'설정',$3,$4::jsonb,$5::jsonb,$6::jsonb)",
-    [project, BULK_REPLACE_ACTOR, `허용 해제 모델의 1회 일괄 대체 — ${input.agent} ${input.from} → ${input.to}(Effort 그대로) 등급 ${String(changed.length)}개 — ${input.reason}`,
+    [project, BULK_REPLACE_ACTOR, `허용 해제 모델의 1회 일괄 대체 — ${input.agent} ${input.from} → ${input.to}(Effort 그대로${raised.length ? `, 최저선 맞춤 ${String(raised.length)}개` : ''}) 등급 ${String(changed.length)}개 — ${input.reason}`,
       JSON.stringify({ modelId: input.from, count: changed.length }), JSON.stringify({ modelId: input.to, count: changed.length }),
-      JSON.stringify({ key: 'models', replace: 'owner_bulk', agent: input.agent, from: input.from, to: input.to, skippedLocked: skippedLocked.length })]);
+      JSON.stringify({ key: 'models', replace: 'owner_bulk', agent: input.agent, from: input.from, to: input.to, skippedLocked: skippedLocked.length, raisedToFloor: raised.length })]);
   changes.add(project, 'settings', { key: 'models' });
   await changes.emit(client);
   // 대체로 대량 보류 사유가 사라졌으면 보류 경고를 닫는다(남은 수가 상한 이하면 다음 기동·claim이 기존대로 맡긴다).
   if (rejudgeTaskCount(await pendingDisallowed(client)) <= AUTO_REJUDGE_MAX_TASKS) await releaseRejudgeHold(client);
-  return { changed: changed.map(view), skippedLocked: skippedLocked.map(view) };
+  return { changed: changed.map(view), raised, skippedLocked: skippedLocked.map(view) };
 }
 
 export interface RegradeInput { taskKey: string; role: 'dev' | 'qa'; modelId: string; effort: string; reason: string; actor?: string }
