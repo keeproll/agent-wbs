@@ -42,7 +42,7 @@ const call = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
   app.inject({ method, url, headers: { cookie, origin, 'x-csrf-token': csrf }, ...(payload === undefined ? {} : { payload: payload as object }) });
 const runner = (url: string, payload: unknown) =>
   app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${bearer}`, 'x-project-epoch': String(epoch), 'idempotency-key': randomUUID() }, payload: payload as object });
-const errorOf = (response: { json: <T>() => T }) => response.json<{ error: { code: string; errors: { path: string; rule: string }[] } }>().error;
+const errorOf = (response: { json: <T>() => T }) => response.json<{ error: { code: string; errors: { path: string; rule: string }[]; details?: unknown } }>().error;
 
 async function task(body: Record<string, unknown> = {}): Promise<string> {
   const response = await call('POST', `/api/projects/${projectId}/tasks`, { title: '작업', wbsNodeId: wp, workType: 'Implementation', primaryDomain: 'BE', ...body });
@@ -358,6 +358,25 @@ describe('planning Task 판단 보고(/plan)', () => {
       expect(errorOf(rejected).errors).toEqual([expect.objectContaining({ path: 'grades.qa.effort', rule: 'floor',
         message: '검증 등급 — gpt-5.5 · medium은(는) 최저선(DB·Migration 작업 높음 이상) 아래입니다. 최저선 이상으로 고르세요.' })]);
       expect((await ownerPool.query('select 1 from task_grades where task=$1', [await idOf(key)])).rowCount).toBe(0);
+      // 서버 문장 없이도 화면·Runner가 사유를 만들 수 있게 구조화 값을 함께 보낸다(Codex 리뷰 결함 2).
+      expect(errorOf(rejected).details).toEqual({ floor: [{ task: key, role: 'qa', modelId: 'gpt-5.5', effort: 'medium', floors: ['DB_HIGH'] }] });
+    });
+
+    // Codex 리뷰 결함 1: 검증 최저선은 개발 등급에 따라 바뀐다. 개발만 높이면 그대로인 검증 등급이 새 위반이 된다.
+    test.each([['검증 근거만 바뀜', '새 근거'], ['검증 그대로', 'r']])('개발 등급만 높여 검증이 「검증 ≥ 개발」 아래가 되면 저장하지 않는다(%s)', async (_name, qaReason) => {
+      const key = await task({ assigneeAgent: 'Claude', verifierAgent: 'Codex' });
+      const id = await idOf(key);
+      const first = await plan(key, { grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'medium', reason: 'r' }, qa: { modelId: 'gpt-5.5', effort: 'medium', reason: 'r' } } });
+      expect(first.statusCode, first.body).toBe(204);
+      const rejected = await plan(key, { grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: 'r2' }, qa: { modelId: 'gpt-5.5', effort: 'medium', reason: qaReason } } });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(errorOf(rejected).errors).toEqual([expect.objectContaining({ path: 'grades.qa.effort', rule: 'floor',
+        message: '검증 등급 — gpt-5.5 · medium은(는) 최저선(검증 ≥ 개발) 아래입니다. 최저선 이상으로 고르세요.' })]);
+      expect((await grades(id)).map((g) => `${String(g.role)} ${String(g.effort)} ${String(g.reason)}`)).toEqual(['dev medium r', 'qa medium r']);
+      // 팀장이 고정한 검증 등급은 Planning 판단이 바꾸지 않으므로 개발만 바꾸는 것을 막지 않는다(실행 판정이 다시 본다).
+      await ownerPool.query("update task_grades set locked=true where task=$1 and role='qa'", [id]);
+      const locked = await plan(key, { grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: 'r2' }, qa: { modelId: 'gpt-5.5', effort: 'medium', reason: qaReason } } });
+      expect(locked.statusCode, locked.body).toBe(204);
     });
 
     test('다른 역할만 다시 묻는 재판단 job의 답은 대상이 아닌 역할을 저장하지 않아 그 역할의 재판단을 다시 맡기지 않는다', async () => {

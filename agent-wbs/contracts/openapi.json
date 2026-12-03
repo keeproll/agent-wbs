@@ -51128,6 +51128,7 @@
                                 "enum": [
                                   "paid_limit",
                                   "effort_limit",
+                                  "grade_floor",
                                   "output_invalid",
                                   "runner_lost",
                                   "incomplete",

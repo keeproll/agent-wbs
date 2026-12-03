@@ -5,6 +5,7 @@ import { ApiError, type ApiClient, type ApiRequest, type ApiResponse } from '../
 import { authenticationFailed, retryDelay, retryable } from '../api/outbox.ts';
 import type { ReportId } from '../state/state.ts';
 import { PlanningCheckpointError, type PlanningCheckpoint } from './checkpoint.ts';
+import { FLOOR_FAILURE_CODE, floorFailureText } from './floor-failure.ts';
 import { wireProblem } from './wire.ts';
 
 /*
@@ -114,6 +115,9 @@ export class PlanningReporter {
           throw new PlanningStopped(error.error.code, `${operation}: ${error.error.message}`);
         }
         if (authenticationFailed(error)) throw new PlanningStopped('AUTHENTICATION_FAILED', `${operation}: Runner 인증이 거부되었습니다.`);
+        // 최저선 아래 등급 거부: 구조화 값(details.floor)을 실패 메시지로 옮겨 화면이 사유를 보이게 한다(floor-failure.ts).
+        const floor = error instanceof ApiError && error.error?.code === 'VALIDATION_FAILED' ? floorFailureText(error.error.details) : null;
+        if (floor) throw new PlanningReportFailed(operation, FLOOR_FAILURE_CODE, `${operation} ${floor}`);
         if (!retryable(error) || attempt + 1 >= maxAttempts) {
           const code = error instanceof ApiError ? error.error?.code ?? `HTTP_${String(error.status)}` : 'TRANSPORT';
           const message = error instanceof ApiError ? error.error?.message ?? error.message : '서버에 보고하지 못했습니다.';

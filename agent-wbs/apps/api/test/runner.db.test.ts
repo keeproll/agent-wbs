@@ -939,6 +939,44 @@ describe('runner 실제 PostgreSQL 검증', () => {
       ref: { taskKey: db.key, role: 'qa', replace: 'owner_bulk', from: 'gpt-6.1-sol', to: 'gpt-6.2-sol', floor: { from: 'medium', to: 'high', reasons: ['DB_HIGH'] } } }]);
   });
 
+  // Codex 리뷰(floor-review) 3: 새 후보 선택 분기의 시험 — 상한 때문에 올릴 수 없음, 개발·검증 모두 대체 대상.
+  test('--raise-to-floor: 최저선 단계가 최대 Effort 상한을 넘으면 올리지 않고 dry-run·--apply 모두 전체 거부한다', async () => {
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['low', 'medium', 'high'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['low', 'medium', 'high'] }] });
+    await owner.query("update agent_models set allowed=(model_id='gpt-6.2-sol') where agent='Codex'");
+    const t = await task();
+    await owner.query("update tasks set primary_domain='DB',assignee_agent='Claude' where id=$1", [t.id]);
+    await owner.query("update task_grades set model_id='claude-opus-5-5',effort='high',locked=true where task=$1 and role='dev'", [t.id]);
+    await owner.query("update task_grades set effort='medium' where task=$1 and role='qa'", [t.id]);
+    await owner.query("update exec_policy set floors='{\"dbHigh\":true,\"verifyGeDev\":true}'::jsonb");
+    const before = (await owner.query('select role::text,model_id,effort,reason from task_grades where task=$1 order by role', [t.id])).rows;
+    const saved = process.env.AWBS_AGENT_MAX_EFFORT;
+    process.env.AWBS_AGENT_MAX_EFFORT = 'medium';
+    try {
+      for (const extra of [[], ['--apply']]) {
+        await expect(taskGradesCommand(pool, ['replace-model', '--agent', 'Codex', '--from', 'gpt-6.1-sol', '--to', 'gpt-6.2-sol', '--keep-effort', '--raise-to-floor', '--reason', '시험', ...extra], () => undefined))
+          .rejects.toThrow(`${t.key} 검증 gpt-6.2-sol · medium: 최저선(DB·Migration 작업 높음 이상)을 지키는 Effort가 gpt-6.2-sol에 없거나 최대 Effort 상한(medium)을 넘습니다`);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.AWBS_AGENT_MAX_EFFORT; else process.env.AWBS_AGENT_MAX_EFFORT = saved;
+    }
+    expect((await owner.query('select role::text,model_id,effort,reason from task_grades where task=$1 order by role', [t.id])).rows).toEqual(before);
+    expect((await owner.query("select count(*)::int n from task_history where actor='시스템(owner 결정)'")).rows).toEqual([{ n: 0 }]);
+  });
+
+  test('--raise-to-floor: 개발·검증이 모두 대체 대상이면 개발을 먼저 올리고 검증은 올린 개발 단계와 비교한다', async () => {
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['low', 'medium', 'high', 'xhigh'] }] });
+    await owner.query("update agent_models set allowed=(model_id='gpt-6.2-sol') where agent='Codex'");
+    const t = await task();
+    await owner.query("update tasks set primary_domain='DB',assignee_agent='Codex',verifier_agent='Codex' where id=$1", [t.id]);
+    await owner.query("update task_grades set model_id='gpt-6.1-sol',effort='medium' where task=$1", [t.id]);
+    await owner.query("update exec_policy set floors='{\"dbHigh\":true,\"verifyGeDev\":true}'::jsonb");
+    let out = '';
+    await taskGradesCommand(pool, ['replace-model', '--agent', 'Codex', '--from', 'gpt-6.1-sol', '--to', 'gpt-6.2-sol', '--keep-effort', '--raise-to-floor', '--reason', '시험', '--apply'], (text) => { out += text; });
+    expect(out).toContain(`최저선 맞춤: ${t.key} 개발 medium → high (DB·Migration 작업 높음 이상)\n최저선 맞춤: ${t.key} 검증 medium → high (DB·Migration 작업 높음 이상)\n`);
+    expect((await owner.query('select role::text,model_id,effort from task_grades where task=$1 order by role', [t.id])).rows).toEqual([
+      { role: 'dev', model_id: 'gpt-6.2-sol', effort: 'high' }, { role: 'qa', model_id: 'gpt-6.2-sol', effort: 'high' }]);
+  });
+
   test('일괄 대체는 최대 Effort 상한을 넘는 등급이 있으면 dry-run·--apply 모두 거부하고 아무것도 바꾸지 않는다', async () => {
     await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['high', 'xhigh', 'max'] }] });
     await owner.query("update agent_models set allowed=(model_id='gpt-6.2-sol') where agent='Codex'");

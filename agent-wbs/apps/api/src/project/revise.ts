@@ -9,7 +9,7 @@ import { ProjectError, type InputError } from './errors.ts';
 import { boundJudgements, subjectHash } from './hash.ts';
 import { followUpJob, log, resetSteps, setStep, steps } from './jobs.ts';
 import { leadDraft, payloadDraft, saveRevision } from './rejudge.ts';
-import { capDraftGrades, gradeFloorErrors, gradeModelErrors, reportedJob, splitSettings, subagentErrors, type DraftRow } from './service.ts';
+import { capDraftGrades, gradeFloorErrors, gradeModelErrors, reportedJob, splitSettings, subagentErrors, validationFailed, type DraftRow } from './service.ts';
 import { techSnapshot } from '../planning/job-snapshot.ts';
 
 /*
@@ -213,7 +213,7 @@ export async function submitRevise(db: Db, jobId: string, body: ReviseBody, prin
     if (!rejudged.has(entry.target)) errors.push({ path: `judgements.${String(i)}.target`, rule: 'asked', message: '관계만 바뀐 Task가 아닙니다. 바뀐 Task의 판단은 tasks에 넣습니다.' });
     else if (body.judgements.findIndex((other) => other.target === entry.target) !== i) errors.push({ path: `judgements.${String(i)}.target`, rule: 'unique', message: '같은 Task의 판단은 하나로 보냅니다.' });
   });
-  if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
+  if (errors.length) throw validationFailed(errors);
   const capped = capDraftGrades(merged.tasks.filter((task) => fresh.has(task.ref)));
 
   // 판단 기록 붙이기: 바뀐·새 Task는 보낸 판단, 관계만 바뀐 Task는 judgements, 나머지는 앞 기록 그대로.

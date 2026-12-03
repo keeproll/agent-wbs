@@ -5,7 +5,7 @@ import { invalidateTaskGate } from '../execution/gate.ts';
 import { recordDesignVersion } from '../design/version.ts';
 import { snapshotHash, techSnapshot, wbsSnapshot } from '../planning/job-snapshot.ts';
 import { lockGraph } from '../tasks/write.ts';
-import { pipelineTaskProblem, type Dependency } from '@awbs/shared';
+import { pipelineTaskProblem, type Dependency, type FloorViolation } from '@awbs/shared';
 import { createBaseline, type BaselineTask } from './baseline.ts';
 import {
   assertCleanupDone, changeEvent, enqueueJob, isUuid, LEAD, leasedJob, lockProject, nextNumber, requireProject, sameTime, systemState, touchProject, type Db,
@@ -349,8 +349,8 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   if (pipelineProblem) errors.push({ path: 'tasks', rule: 'pipelineTask', message: pipelineProblem });
   errors.push(...await subagentErrors(db, draft.tasks));
   errors.push(...await gradeModelErrors(db, draft.tasks));
-  errors.push(...await gradeFloorErrors(db, draft.tasks));
-  if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
+  const floorErrors = await gradeFloorErrors(db, draft.tasks);
+  if (errors.length || floorErrors.length) throw validationFailed([...errors, ...floorErrors]);
   const capped = capDraftGrades(draft.tasks);
   const plain = storeDraft(draft);
   const split = keptDisagreements(plain, body.disagreements);
@@ -412,19 +412,31 @@ export async function gradeModelErrors(db: Db, tasks: readonly DraftInput['tasks
  * 초안 Task 등급의 최저선 검사(2026-12-03 운영 TASK-0004, policy/floor-check.ts). 초안 등록과 「부분 수정」이 같은 규칙을 쓴다.
  * 최대 Effort 상한에 맞춘 뒤의 값(capDraftGrades가 저장할 값)으로 본다.
  */
-export async function gradeFloorErrors(db: Db, tasks: readonly DraftInput['tasks'][number][], path = (i: number) => `tasks.${String(i)}`): Promise<InputError[]> {
+export type FloorInputError = InputError & { floor?: FloorViolation };
+export async function gradeFloorErrors(db: Db, tasks: readonly DraftInput['tasks'][number][], path = (i: number) => `tasks.${String(i)}`): Promise<FloorInputError[]> {
   const floors = await execFloors(db);
-  const errors: InputError[] = [];
+  const errors: FloorInputError[] = [];
   tasks.forEach((task, i) => {
     const capped = (role: 'dev' | 'qa') => capPlanningGrade(role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role]).grade;
     const dev = capped('dev');
+    // 초안 Task는 요청 본문 순서(1부터)로 가리킨다. ref는 Planning이 쓴 자유 글이라 화면 문장에 쓰지 않는다.
+    const draft = Number(/^tasks\.([0-9]+)$/.exec(path(i))?.[1] ?? i) + 1;
     for (const role of ['dev', 'qa'] as const) {
       const problem = floorProblem({ role, agent: role === 'dev' ? task.assigneeAgent : task.verifierAgent, grade: capped(role), primaryDomain: task.primaryDomain,
         relatedDomains: task.relatedDomains, dev: { agent: task.assigneeAgent, modelId: dev.modelId, effort: dev.effort } }, floors);
-      if (problem) errors.push({ path: `${path(i)}.grades.${role}.effort`, rule: 'floor', message: `${task.ref} ${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` });
+      if (problem) errors.push({ path: `${path(i)}.grades.${role}.effort`, rule: 'floor', message: `${task.ref} ${role === 'dev' ? '개발' : '검증'} 등급 — ${problem.text}`, floor: { draft, ...problem.violation } });
     }
   });
   return errors;
+}
+
+/**
+ * 입력 오류 400. 최저선 위반 항목은 details.floor에 구조화 값으로도 싣는다(Codex 리뷰 floor-review 결함 2).
+ * 호출자인 Runner는 errors[].message를 버리므로, 화면까지 사유를 옮기는 것은 이 구조화 값이다(grade/floor-failure.ts).
+ */
+export function validationFailed(errors: readonly FloorInputError[]): ProjectError {
+  const floor = errors.flatMap((e) => (e.floor ? [e.floor] : []));
+  return new ProjectError('VALIDATION_FAILED', { errors: errors.map((e) => ({ path: e.path, rule: e.rule, message: e.message })), ...(floor.length && { details: { floor } }) });
 }
 
 /** 최대 Effort 상한(B-5): 넘는 등급은 상한 단계로 맞추고 근거(reason)에 이유를 남긴다. 팀장은 초안 검토 화면에서 그 근거를 본다. 맞춘 등급 목록을 돌려준다. */

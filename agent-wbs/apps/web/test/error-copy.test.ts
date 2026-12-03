@@ -76,6 +76,25 @@ describe('서버 자유 글은 화면 문장에 절대 나오지 않는다(Codex
     expect(fieldText({ path: 'x', rule: 'ENOENT' })).toBe('이 항목을 확인하세요.');
   });
 
+  // 2026-12-03 Codex 리뷰 floor-review 결함 2: 최저선 400이 「입력 항목 — 이 항목을 확인하세요.」로만 보였다.
+  it('최저선·허용 모델 거부는 칸 이름과 안내를 사람 문장으로 보인다', async () => {
+    const { fieldLabel } = await import('../src/shared/ui/errors.ts');
+    expect(`${fieldLabel('tasks.0.grades.qa.effort')} — ${fieldText({ path: 'tasks.0.grades.qa.effort', rule: 'floor' })}`)
+      .toBe('실행 등급 Effort — 최저선(설정의 Effort 하한) 아래입니다. 최저선 이상의 Effort를 고르세요.');
+    expect(`${fieldLabel('grades.dev.modelId')} — ${fieldText({ path: 'grades.dev.modelId', rule: 'allowedModel' })}`)
+      .toBe('실행 등급 모델 — 허용 모델이 아닙니다. 설정 → 허용 모델에 있는 모델을 고르세요.');
+  });
+
+  it('Runner가 옮긴 최저선 거부 실패는 초기 분석 실패 배너에서 종류 문장과 항목 문장으로 보인다', async () => {
+    const { floorFailureLines, runFailureKind, RUN_FAILURE_COPY } = await import('@awbs/shared');
+    // agent-runner test/planning/floor-failure.test.ts가 실제 PlanningReporter로 만든 단계 실패 메시지와 같은 글자
+    const reason = 'WBS 초안 작성 실패: submitDraft GRADE_BELOW_FLOOR(1): draft:1/qa/gpt-6.2-sol/medium/DB_HIGH';
+    const kind = runFailureKind('STEP_FAILED', reason);
+    expect(kind).toBe('grade_floor');
+    expect(RUN_FAILURE_COPY[kind].what).toBe('Planning Agent가 고른 실행 등급이 최저선(설정의 Effort 하한) 아래라 서버가 저장하지 않았습니다.');
+    expect(floorFailureLines(reason)).toEqual(['초안 1번째 Task 검증 등급 gpt-6.2-sol · medium — 최저선(DB·Migration 작업 높음 이상) 아래']);
+  });
+
   it('400·409의 이유는 구조화 값(details의 키 목록)으로 만들고, 모양이 맞는 값만 쓴다', () => {
     const b = body('DECISIONS_PENDING', '아무 문장');
     (b.error as { details: unknown }).details = { pending: ['TD-06', 'TD-07', 'td_x ENOENT'] };

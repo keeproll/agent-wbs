@@ -860,6 +860,8 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
       expect(rejected.statusCode, rejected.body).toBe(400);
       expect(errorOf(rejected).errors).toEqual([expect.objectContaining({ path: 'tasks.0.grades.qa.effort', rule: 'floor',
         message: 't1 검증 등급 — gpt-6.2-sol · medium은(는) 최저선(DB·Migration 작업 높음 이상) 아래입니다. 최저선 이상으로 고르세요.' })]);
+      // Runner가 실패 보고로 넘기고 화면이 사유를 만드는 구조화 값(Codex 리뷰 결함 2). 초안 Task는 순서(1부터)로 가리킨다.
+      expect(errorOf(rejected).details).toEqual({ floor: [{ draft: 1, role: 'qa', modelId: 'gpt-6.2-sol', effort: 'medium', floors: ['DB_HIGH'] }] });
       expect(await count('select count(*) n from wbs_drafts')).toBe(0);
     });
 
@@ -876,6 +878,26 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
         expect(approved.statusCode, approved.body).toBe(200);
         const jobs = (await ownerPool.query<{ r: { reason: string; targets: unknown } }>("select payload->'policy'->'rejudge' r from runner_jobs where kind='estimate'")).rows;
         expect(jobs).toEqual([{ r: { reason: 'floor_changed', trigger: '초기 WBS 승인 — 초안 등급이 현재 최저선 아래', targets: [{ taskKey: 'TASK-0001', roles: ['qa'] }] } }]);
+      } finally {
+        await ownerPool.query(`update exec_policy set floors='{"dbHigh":true,"verifyGeDev":true}'::jsonb`);
+      }
+    });
+
+    // Codex 리뷰(floor-review) 3: 대량(Task 10개 초과)이면 자동 재판단을 맡기지 않는다 — 유료 job 0개.
+    test('초안 등록 뒤 최저선이 바뀌어 아래가 된 Task가 11개면 승인은 Task를 만들되 최저선 재판단 job을 만들지 않는다', async () => {
+      await models(true);
+      await ownerPool.query(`update exec_policy set floors='{"dbHigh":false,"verifyGeDev":false}'::jsonb`);
+      try {
+        const { job } = await confirmed();
+        const low = { dev: { modelId: 'claude-opus-5-5', effort: 'high', reason: '개발' }, qa: { modelId: 'gpt-6.2-sol', effort: 'medium', reason: '검증' } };
+        const tasks = Array.from({ length: 11 }, (_, i) => task(`t${String(i + 1)}`, { primaryDomain: 'DB', grades: low }));
+        const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...draft(tasks) });
+        expect(submitted.statusCode, submitted.body).toBe(201);
+        await ownerPool.query(`update exec_policy set floors='{"dbHigh":true,"verifyGeDev":true}'::jsonb`);
+        const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: submitted.json<{ revision: number }>().revision });
+        expect(approved.statusCode, approved.body).toBe(200);
+        expect(await count('select count(*) n from tasks')).toBe(11);
+        expect(await count("select count(*) n from runner_jobs where kind='estimate'")).toBe(0);
       } finally {
         await ownerPool.query(`update exec_policy set floors='{"dbHigh":true,"verifyGeDev":true}'::jsonb`);
       }
