@@ -137,7 +137,7 @@ export class RunnerRepository {
   async state(job: string, state: string, error?: { code: string; message: string }) {
     const row = (await this.client.query<Pick<Job, 'id' | 'project_id' | 'kind'>>('update runner_jobs set state=$2 where id=$1 returning id,project_id,kind', [job, state])).rows[0];
     await syncPlanningJob(this.client, job, state, error);
-    if (['done','failed','cancelled'].includes(state)) await this.client.query('update alerts set resolved_at=clock_timestamp() where key=$1 and resolved_at is null',[`runner:resources:${job}`]);
+    if (['done','failed','cancelled'].includes(state)) await this.client.query('update alerts set resolved_at=clock_timestamp() where key=any($1::text[]) and resolved_at is null',[[`runner:resources:${job}`,`claim-wait:${job}`]]);
     if (row) this.designJobChanged(row);
   }
   /**

@@ -757,6 +757,58 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect((await owner.query("select 1 from change_events where topic='task' and ref->>'taskKey'=$1", [t.key])).rowCount).toBeGreaterThan(0);
   });
 
+  // 2026-12-03 reverify-stuck: 허용 해제된 모델 등급의 job이 claim마다 거절 이벤트를 쌓고(운영 2027회 이상) 화면·Runner 로그에 사유가 없었다.
+  test('허용 해제 모델 등급의 거절은 사유가 바뀔 때만 기록하고, 팀장 경고·Runner 대기 목록에 사람 문장으로 보이며, 재판단을 한 번만 맡긴다', async () => {
+    const t = await task();
+    expect((await request(t.key)).statusCode).toBe(202);
+    const job = ((await owner.query("select id from runner_jobs where kind='attempt'")).rows[0] as { id: string }).id;
+    await owner.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+    for (let i = 0; i < 4; i++) expect((await claim()).statusCode).toBe(204);
+    const events = (await owner.query("select detail from runner_job_events where job=$1 and code='CLAIM_REJECTED'", [job])).rows;
+    expect(events).toEqual([{ detail: { reasons: ['MODEL_NOT_ALLOWED'] } }]);
+    const alerts = (await owner.query("select severity,target from alerts where key=$1 and resolved_at is null", [`claim-wait:${job}`])).rows as { severity: string; target: { message: string; taskKey: string; needsLead: boolean } }[];
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ severity: 'warn', target: { taskKey: t.key, needsLead: true } });
+    expect(alerts[0]?.target.message).toMatch(/^팀장 확인 필요 — TASK-\d+ 개발 실행을 시작하지 못합니다\. 개발 등급 gpt-6\.1-sol · high: 등급의 모델이 허용 모델 목록에 없습니다\./);
+    expect(alerts[0]?.target.message).not.toMatch(/[A-Z]+_[A-Z_]+/);
+    // 팀장 화면(GET /api/alerts)에 Task 경고로, Runner 대기 목록에 같은 문장으로 보인다.
+    const listed = (await app.inject({ url: '/api/alerts', headers: lead() })).json<{ items: { key: string; taskKey: string | null; text: string }[] }>().items;
+    expect(listed.find((a) => a.key === `claim-wait:${job}`)).toMatchObject({ taskKey: t.key, text: alerts[0]?.target.message });
+    const waits = await app.inject({ url: '/api/runner/jobs/waits', headers: headers() });
+    expect(waits.statusCode, waits.body).toBe(200);
+    expect(waits.json()).toEqual({ items: [{ jobId: job, kind: 'dev', taskKey: t.key, needsLead: true, message: alerts[0]?.target.message, since: expect.any(String) }] });
+    // 재판단(model_disallowed)은 같은 등급에 한 번만 맡긴다.
+    const rejudge = (await owner.query("select payload->'policy'->'rejudge' r from runner_jobs where kind='estimate'")).rows;
+    expect(rejudge).toEqual([{ r: { reason: 'model_disallowed', trigger: expect.stringContaining('실행 거절'), targets: [{ taskKey: t.key, roles: ['dev', 'qa'] }] } }]);
+    // 다시 허용하면 배정되고 경고가 닫힌다.
+    await owner.query("update agent_models set allowed=true where model_id='gpt-6.1-sol'");
+    expect((await claim()).statusCode).toBe(200);
+    expect((await owner.query('select 1 from alerts where key=$1 and resolved_at is null', [`claim-wait:${job}`])).rowCount).toBe(0);
+    expect((await app.inject({ url: '/api/runner/jobs/waits', headers: headers() })).json()).toEqual({ items: [] });
+  });
+
+  test('저절로 풀리는 사유라도 10분 넘게 거절되면 사유와 함께 경고로 보인다', async () => {
+    const t = await task();
+    expect((await request(t.key)).statusCode).toBe(202);
+    const job = ((await owner.query("select id from runner_jobs where kind='attempt'")).rows[0] as { id: string }).id;
+    await post('readiness', { at: now(), items: ['codex','git','node','pnpm','pg','repo','disk','subs'].map(key => ({ key, status: key === 'disk' ? 'fail' : 'ok', detail: '' })) });
+    expect((await claim()).statusCode).toBe(204);
+    expect((await owner.query('select 1 from alerts where key=$1', [`claim-wait:${job}`])).rowCount).toBe(0);
+    // 11분 전 거절로 옮긴다(추가 전용 기록 트리거는 이 시험 연결에서만 우회).
+    const c = await owner.connect();
+    try { await c.query('set session_replication_role=replica'); await c.query("update runner_job_events set created_at=created_at-interval '11 minutes' where job=$1", [job]); }
+    finally { await c.query('set session_replication_role=origin'); c.release(); }
+    expect((await claim()).statusCode).toBe(204);
+    expect((await owner.query("select count(*)::int n from runner_job_events where job=$1 and code='CLAIM_REJECTED'", [job])).rows).toEqual([{ n: 1 }]);
+    const alert = (await owner.query('select severity,target from alerts where key=$1 and resolved_at is null', [`claim-wait:${job}`])).rows[0] as { severity: string; target: { message: string; needsLead: boolean } };
+    expect(alert).toMatchObject({ severity: 'info', target: { needsLead: false } });
+    expect(alert.target.message).toBe(`${t.key} 개발 실행이 10분 넘게 시작하지 못하고 기다립니다. 이유: Runner 준비 점검(disk)을 통과하지 못했습니다.`);
+    // 사유가 바뀌면 이벤트를 하나 더 남긴다.
+    await post('readiness', { at: now(), items: ['codex','git','node','pnpm','pg','repo','disk','subs'].map(key => ({ key, status: key === 'git' ? 'fail' : 'ok', detail: '' })) });
+    expect((await claim()).statusCode).toBe(204);
+    expect((await owner.query("select count(*)::int n from runner_job_events where job=$1 and code='CLAIM_REJECTED'", [job])).rows).toEqual([{ n: 2 }]);
+  });
+
   // 2026-11-30 운영: 결과 push의 GitHub 인증 실패가 화면에 「중단 사유 — error」로만 보였다. 원인을 저장해 화면이 문장으로 바꾼다.
   test('중단 보고의 원인(cause)을 저장하고 시도 목록에 failureCause로 돌려준다. 원인이 없으면 null이다', async () => {
     const { t, job } = await claimed();

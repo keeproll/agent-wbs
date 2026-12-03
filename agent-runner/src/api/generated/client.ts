@@ -66,6 +66,10 @@ export type ClaimedJob = {
       agent: Agent;
       role: string;
     })[];
+    allowedModels?: {
+      Claude: (string)[];
+      Codex: (string)[];
+    };
     rejudge?: {
       revision: number;
       items: ({
@@ -2578,6 +2582,24 @@ export interface Operations {
       };
     };
   };
+  /** 시작하지 못하고 기다리는 job(저절로 풀리지 않는 등급 사유, 또는 10분 넘은 claim 거절)과 사람이 읽는 사유. Runner 로그용 읽기 전용 */
+  getClaimWaits: {
+    request: {
+      epoch: number;
+    };
+    responses: {
+      200: {
+        items: ({
+          jobId: Id;
+          kind: string;
+          taskKey: TaskKey | null;
+          needsLead: boolean;
+          message: string;
+          since: Timestamp | null;
+        })[];
+      };
+    };
+  };
   /** 정리 명령(다른 작업보다 먼저) */
   getCommands: {
     request: {
@@ -3662,6 +3684,7 @@ export const OPERATIONS = {
   getGithubCredential: { method: 'GET', path: '/api/runner/github/credential', content: 'none', statuses: { 200: true } },
   getRunnerPolicy: { method: 'GET', path: '/api/runner/policy', content: 'none', statuses: { 200: true, 304: false } },
   getExecutionHolds: { method: 'GET', path: '/api/runner/holds', content: 'none', statuses: { 200: true } },
+  getClaimWaits: { method: 'GET', path: '/api/runner/jobs/waits', content: 'none', statuses: { 200: true } },
   getCommands: { method: 'GET', path: '/api/runner/commands', content: 'none', statuses: { 200: true } },
   checkCleanupWrite: { method: 'GET', path: '/api/runner/commands/{id}/external-write', content: 'none', statuses: { 204: false } },
   reportCommandResult: { method: 'POST', path: '/api/runner/commands/{id}/result', content: 'json', statuses: { 204: false } },

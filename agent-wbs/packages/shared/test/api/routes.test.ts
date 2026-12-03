@@ -245,7 +245,9 @@ test('원본·계획에 없는 경로를 만들지 않았다', () => {
     // owner 결정(2026-12-02, 설계 가이드 밖): 초안의 의견 다른 항목만 다시 판단·팀장 결정과 그 Runner 결과 보고. contracts §2.2·§3.3에 반영.
     'POST /api/project/bootstrap/rejudge', 'POST /api/project/bootstrap/lead-decision', 'POST /api/planning/bootstrap/:jobId/rejudge',
     // owner 결정(2026-12-02, 설계 가이드 밖): 승인 전 초안 부분 수정과 그 Runner 결과 보고. contracts §2.2·§3.3에 반영.
-    'POST /api/project/bootstrap/revise', 'POST /api/planning/bootstrap/:jobId/revise'];
+    'POST /api/project/bootstrap/revise', 'POST /api/planning/bootstrap/:jobId/revise',
+    // 2026-12-03 reverify-stuck(조정자 지시): 시작하지 못하는 job의 사유를 Runner 로그에 같은 job·같은 사유 1회 남긴다. contracts §3.2에 반영.
+    'GET /api/runner/jobs/waits'];
   const known = new Set([
     'GET /health',
     'GET /health/db',

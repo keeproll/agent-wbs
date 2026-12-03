@@ -5,6 +5,7 @@ import { ProjectError } from './errors.ts';
 import { BOOT_STEPS, INPUT_STEPS, LEAD_STEPS, waitingForLead, type StepStatus } from './steps.ts';
 import { techSnapshot, wbsSnapshot } from '../planning/job-snapshot.ts';
 import { splitSettings } from './service.ts';
+import { allowedModels } from '../policy/allowed-models.ts';
 
 /*
  * Planning 작업(planning_jobs)과 Runner job(runner_jobs)의 관계.
@@ -147,6 +148,8 @@ export async function followUpJob(db: Db, job: PlanningJob, epoch: number, chang
     subagentDefs: await subagentDesignationAllowed(db)
       ? (await db.query('select distinct on (def_key) id,def_key as "defKey",version,agent,role from subagent_defs where allowed order by def_key,version desc')).rows
       : [],
+    // 초안 등급은 이 목록의 모델만 고른다(2026-12-03 reverify-stuck). 서버 초안 등록도 같은 목록으로 검사한다(gradeModelErrors).
+    allowedModels: await allowedModels(db),
     ...await techSnapshot(db, job.project_id),
   };
   const payload = { ...context, ...change.base, planningJobId: job.id, runNo: job.run_no, version: input.v, commit: input.commit_sha,

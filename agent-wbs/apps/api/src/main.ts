@@ -10,6 +10,7 @@ import { installProjectRunner } from './project/runner-routes.ts';
 import { startNotifyWorker } from './notify/worker.ts';
 import { installCiRunner } from './ci/routes.ts';
 import { startCompletionRecheck } from './execution/recheck.ts';
+import { startupRejudge } from './policy/startup-rejudge.ts';
 
 const config = loadConfig(process.env);
 const pool = createPool(config.databaseUrl, {
@@ -60,6 +61,12 @@ try {
   }
   // 연결을 기다리는 동안 종료 신호를 받았으면 열지 않는다.
   if (!isStopping()) await app.listen({ host: config.host, port: config.port });
+  // 허용 해제 뒤에 남은 허용 밖 등급을 Planning 재판단에 맡긴다(2026-12-03 reverify-stuck). 실패해도 서버는 계속 연다.
+  if (!isStopping()) {
+    await startupRejudge(pool).then((result) => {
+      if (result.targets) app.log.warn({ jobId: result.jobId, targets: result.targets }, '허용 모델이 아닌 등급을 Planning 재판단에 맡김');
+    }, (error: unknown) => { app.log.error({ err: error }, '허용 밖 등급 재판단 요청 실패'); });
+  }
 } catch (error) {
   // 종료 신호 때문에 중단된 것은 실패가 아니다.
   if (!isStopping()) {

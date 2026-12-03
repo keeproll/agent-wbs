@@ -247,8 +247,8 @@ export type RejudgeCode = 'model_disallowed' | 'floor_changed' | 'subagent_disal
  * 3) Task마다 「재판단 필요」 이력. 4) 재판단 작업(job kind=estimate) 1개에 대상 Task·역할을 싣는다.
  * 결과(새 등급)는 Planning 보고가 `applyRegrade`로 저장한다(submitTaskPlan 라우트는 M2-07/M5 몫).
  */
-async function requestRejudge(client: PoolClient, changes: ChangeBatch, targets: readonly (Rejudge | { taskId: string; taskKey: string; role: 'dev' | 'qa'; grade?: undefined; locked?: undefined; reason: 'SUBAGENT_NOT_ALLOWED' })[], code: RejudgeCode, why: string) {
-  if (!targets.length) return;
+async function requestRejudge(client: PoolClient, changes: ChangeBatch, targets: readonly (Rejudge | { taskId: string; taskKey: string; role: 'dev' | 'qa'; grade?: undefined; locked?: undefined; reason: 'SUBAGENT_NOT_ALLOWED' })[], code: RejudgeCode, why: string, actor = LEAD): Promise<string | null> {
+  if (!targets.length) return null;
   const taskIds = [...new Set(targets.map((t) => t.taskId))].sort();
   const locked = (await client.query<{ id: string; project_id: string; task_key: string }>('select id,project_id,task_key from tasks where id=any($1::uuid[]) order by id for update', [taskIds])).rows;
   const projectOf = new Map(locked.map((t) => [t.id, t.project_id]));
@@ -258,11 +258,11 @@ async function requestRejudge(client: PoolClient, changes: ChangeBatch, targets:
     const ref = { taskKey: target.taskKey, role: target.role, rejudge: code };
     if (target.grade && target.locked) {
       await client.query('update task_grades set locked=false,locked_by=null where task=$1 and role=$2', [target.taskId, target.role]);
-      await taskHistory(client, { projectId, taskId: target.taskId, actor: LEAD, ref,
+      await taskHistory(client, { projectId, taskId: target.taskId, actor, ref,
         text: `${target.role === 'dev' ? '개발' : '검증'} 등급 — ${why} — 고정 등급의 모델이 허용 목록에서 빠짐, 고정 해제 후 Planning Agent 재판단`,
         before: { ...target.grade, locked: true }, after: { ...target.grade, locked: false } });
     } else {
-      await taskHistory(client, { projectId, taskId: target.taskId, actor: LEAD, ref,
+      await taskHistory(client, { projectId, taskId: target.taskId, actor, ref,
         text: `${target.role === 'dev' ? '개발' : '검증'} ${target.grade ? '등급' : '하위 Agent 지정'} — ${why} — Planning Agent 재판단 필요`,
         before: target.grade ? { ...target.grade, locked: false } : null, after: null });
     }
@@ -282,8 +282,39 @@ async function requestRejudge(client: PoolClient, changes: ChangeBatch, targets:
   const projectId = groups[0]?.projectId ?? null;
   const epoch = (await client.query<{ epoch: number }>('select epoch from system_state where id=1')).rows[0]?.epoch ?? 0;
   if (!projectId) throw new Error('재판단 프로젝트가 없습니다.');
-  await requestEstimate(client, projectId, [...byTask.keys()], { reason: code, trigger: why, targets: groups.map((g) => ({ taskKey: g.taskKey, roles: [...g.roles].sort() })) }, epoch, `rejudge:${crypto.randomUUID()}`);
+  const jobId = await requestEstimate(client, projectId, [...byTask.keys()], { reason: code, trigger: why, targets: groups.map((g) => ({ taskKey: g.taskKey, roles: [...g.roles].sort() })) }, epoch, `rejudge:${crypto.randomUUID()}`);
   changes.add(projectId, 'planning', { key: 'rejudge' });
+  return jobId;
+}
+
+/**
+ * 아직 재판단을 맡기지 않은 허용 밖 등급을 찾아 Planning 재판단(model_disallowed)을 맡긴다(2026-12-03 reverify-stuck).
+ * 왜: putModels는 「해제하는 그 순간」 있던 등급만 재판단에 넘긴다. 해제 뒤에 저장된 등급(초기 WBS 승인 등)은
+ * 영영 재판단되지 않아 claim이 MODEL_NOT_ALLOWED로 끝없이 거절했다(운영 QA 등급 104건 gpt-6.1-sol).
+ * 가이드 G§7.2 「허용을 해제하면 그 모델을 쓰던 Task는 다른 허용 모델로 다시 판단」을 해제 뒤 생긴 등급에도 적용한다.
+ * - 같은 등급(Task·역할·모델·Effort, 그 등급이 정해진 뒤)에 재판단을 이미 맡겼으면 다시 맡기지 않는다(유료 호출 반복 방지).
+ *   재판단이 실패해 등급이 그대로면 claim 경고(「팀장 확인 필요」)로 팀장이 고친다.
+ * - 대상 전체를 job 하나(estimate)에 싣는다. 서버 기동·초기 WBS 승인·claim 거절이 부른다.
+ */
+export async function rejudgeDisallowed(client: PoolClient, options: { taskIds?: readonly string[]; why: string }): Promise<{ jobId: string | null; targets: number }> {
+  // 허용 모델 저장(putModels)과 같은 행을 먼저 잡아 동시에 같은 등급을 두 번 맡기지 않는다.
+  await appRow(client, true);
+  const { grades, catalogs } = await gradeState(client);
+  const scoped = options.taskIds ? grades.filter((g) => options.taskIds?.includes(g.taskId)) : grades;
+  const found = gradesToRejudge(scoped, catalogs, (await execRow(client)).floors).filter((item) => item.reason === 'MODEL_NOT_ALLOWED');
+  if (!found.length) return { jobId: null, targets: 0 };
+  const asked = new Set((await client.query<{ task: string; role: string }>(
+    `select g.task::text as task,g.role::text as role from task_grades g
+     where g.task=any($1::uuid[]) and exists(select 1 from task_history h where h.task=g.task and h.kind='실행 등급'
+       and h.ref->>'role'=g.role::text and h.ref->>'rejudge'='model_disallowed' and h.at>=g.effective_from
+       and h.before->>'modelId'=g.model_id and h.before->>'effort'=g.effort)`,
+    [[...new Set(found.map((item) => item.taskId))]])).rows.map((row) => `${row.task}:${row.role}`));
+  const targets = found.filter((item) => !asked.has(`${item.taskId}:${item.role}`));
+  if (!targets.length) return { jobId: null, targets: 0 };
+  const changes = new ChangeBatch();
+  const jobId = await requestRejudge(client, changes, targets, 'model_disallowed', options.why, '시스템');
+  await changes.emit(client);
+  return { jobId, targets: targets.length };
 }
 
 export interface RegradeInput { taskKey: string; role: 'dev' | 'qa'; modelId: string; effort: string; reason: string; actor?: string }

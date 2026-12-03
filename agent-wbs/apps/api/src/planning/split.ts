@@ -10,6 +10,7 @@ import { assertEditable, assertVersion, changed, LEAD, lockGraph, lockTask, reco
 import { ApiError } from '../changes/http.ts';
 import { applyRegrade } from '../policy/service.ts';
 import { capPlanningGrade } from '../policy/effort-cap.ts';
+import { allowedModelProblem, allowedModels } from '../policy/allowed-models.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { judgedTasks } from '../policy/judged.ts';
 import { assertGradeChange, assertJob } from './jobs.ts';
@@ -164,6 +165,11 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
         }
         continue;
       }
+      // 허용 밖 모델을 새로 저장하지 않는다(2026-12-03 reverify-stuck). 저장하면 실행이 MODEL_NOT_ALLOWED로 끝없이 거절된다.
+      // 이미 저장된 모델을 그대로 두는 답(근거만 바뀜)은 막지 않는다. 그 등급은 재판단(rejudgeDisallowed)·claim 경고가 다룬다.
+      const roleAgent = agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent);
+      const problem = roleAgent && current?.model_id !== grade.modelId && allowedModelProblem(await allowedModels(client), roleAgent, grade.modelId);
+      if (problem) throw new TaskError('VALIDATION_FAILED', {}, [{ path: `grades.${role}.modelId`, rule: 'allowedModel', message: `${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` }]);
       await client.query(`insert into task_grades(project_id,task,role,model_id,effort,reason,locked,effective_from) values($1,$2,$3,$4,$5,$6,false,clock_timestamp())
         on conflict (task,role) do update set model_id=excluded.model_id,effort=excluded.effort,reason=excluded.reason,effective_from=excluded.effective_from`,
       [projectId, task.id, role, grade.modelId, grade.effort, grade.reason]);
