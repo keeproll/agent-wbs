@@ -19,6 +19,7 @@ import { subjectHash } from '../src/project/hash.ts';
 import { snapshotHash, wbsSnapshot } from '../src/planning/job-snapshot.ts';
 import { judgedContentHash } from '../src/tasks/hash.ts';
 import { RUNNER_BLOCKS_SUBAGENTS } from '../src/policy/subagents-enabled.ts';
+import { startupRejudge } from '../src/policy/startup-rejudge.ts';
 
 /*
  * M2-03 프로젝트 등록·기술 결정·bootstrap·초기 WBS 승인·입력 변경·분석 안 함(G§4.2, contracts §2.2·§3.3).
@@ -150,6 +151,10 @@ async function progress(jobId: string, fence: number, stepKey: string, status = 
   const response = await runner(`/api/runner/bootstrap/${jobId}/progress`, { fence, stepKey, status, at: new Date().toISOString(), ...(note && { note }) });
   expect(response.statusCode, response.body).toBe(204);
 }
+async function seedFixtureModel() {
+  await ownerPool.query(`insert into agent_models(agent,model_id,rank,allowed,report) values('Claude','m',1,true,$1),('Codex','m',1,true,$1)
+    on conflict (agent,model_id) do update set allowed=true`, [{ id: 'm', label: '시험', efforts: ['high'] }]);
+}
 async function resetDb() {
   await ownerPool.query("select public.reset_project((select epoch from system_state where id=1),(select name from projects),true,'test') where exists(select 1 from projects)");
   await ownerPool.query("update system_state set cleanup_status='none' where id=1");
@@ -172,6 +177,8 @@ beforeAll(async () => {
   // M2-05: 초기 분석·차이 분석은 외부 효과 job이라 현재 PC가 외부 쓰기 권한을 가져야 보고를 받는다.
   await ownerPool.query("insert into external_write_authority(singleton,host_id,generation,state) values(true,'host-1',1,'granted')");
   await ownerPool.query("insert into github_settings(mode,status,scopes) values('gh','ok',$1) on conflict(singleton) do nothing", [{ contents: 'verified', pulls: 'verified', statuses: 'verified', metadata: 'verified' }]);
+  // 초안 등급은 허용 모델만 받는다(허용 모델이 없으면 막는다, Codex 리뷰 P2). 공용 초안(project-fixture)의 등급 모델 'm'을 두 Agent 모두 허용한다.
+  await seedFixtureModel();
 // 테스트 DB를 새로 만들고 마이그레이션 전체를 돌린다. 다른 작업과 PC를 함께 쓸 때 기본 10초를 넘긴 적이 있어 넉넉히 둔다.
 }, 60_000);
 afterAll(async () => { await app.close(); await pool.end(); await ownerPool.end(); });
@@ -729,6 +736,11 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
   // FIX-S 리뷰 1: 전역 사용 기본 꺼짐이고 Runner가 하위 Agent를 막는 동안(RUNNER_BLOCKS_SUBAGENTS)은 허용 정의가 있어도 초안 요청에 넘기지 않는다.
   const allowedSubagentDefs = async () => (RUNNER_BLOCKS_SUBAGENTS ? [] : (await ownerPool.query(`select distinct on (def_key) id,def_key as "defKey",version,agent,role
     from subagent_defs where allowed order by def_key,version desc`)).rows) as Record<string, unknown>[];
+  // 2026-12-03 reverify-stuck: 초안 등급은 허용 모델만 고르도록 Agent별 허용 모델 목록을 함께 준다.
+  const allowedModelIds = async () => {
+    const rows = (await ownerPool.query<{ agent: string; model_id: string }>('select agent,model_id from agent_models where allowed order by agent,model_id')).rows;
+    return { Claude: rows.filter((r) => r.agent === 'Claude').map((r) => r.model_id), Codex: rows.filter((r) => r.agent === 'Codex').map((r) => r.model_id) };
+  };
   async function confirmed() {
     await resetDb();
     forgetRunnerView();
@@ -742,6 +754,7 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
       splitSettings: { maxHours: 4, maxFiles: 8 },
       planningJobId: (await state()).bootstrap.jobId, runNo: 1, version: 1, commit: SHA1, previousCommit: null,
       instruction: '계약 먼저', resumeStep: null, techConstraints: constraints, subagentDefs: await allowedSubagentDefs(),
+      allowedModels: await allowedModelIds(),
       techDecisions: [], techDecisionVersion: snapshotHash([]),
     });
     expect(constraints).toEqual([{ id: expect.any(String), name: 'QuestDB', level: 'cond', condition: '시계열 데이터가 있으면' }]);
@@ -788,6 +801,90 @@ describe('서버 후속 4: Runner 계약과 분석 완료', () => {
     expect(response.statusCode, response.body).toBe(202);
     return claim('input_diff');
   }
+
+  /*
+   * 2026-12-03 reverify-stuck 재현(운영 순서): Codex gpt-6.1-sol 허용 해제 → 초기 분석 초안이 gpt-6.1-sol QA 등급으로 옴 → 승인 → 재검증 claim 무한 거절.
+   * 고친 뒤: 초안 등록이 허용 밖 모델을 거부하고, 등록 뒤 해제된 모델은 승인 때 Planning 재판단(model_disallowed)에 맡긴다.
+   */
+  describe('허용 밖 모델 등급(2026-12-03 reverify-stuck)', () => {
+    const grades = (qa: string) => ({ dev: { modelId: 'claude-opus-5-5', effort: 'high', reason: '개발 근거' }, qa: { modelId: qa, effort: 'high', reason: '모델은 §6.7 검증 기록의 Codex 설정값' } });
+    const sol = (qa = 'gpt-6.1-sol') => draft([task('t1', { grades: grades(qa) }), task('t2', { grades: grades(qa) })]);
+    async function models(allowed61: boolean) {
+      expect((await runner('/api/runner/models', { agent: 'Claude', models: [{ id: 'claude-opus-5-5', label: 'Opus', efforts: ['high', 'max'] }] })).statusCode).toBe(200);
+      expect((await runner('/api/runner/models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['high', 'xhigh'] }] })).statusCode).toBe(200);
+      await ownerPool.query("update agent_models set allowed=case model_id when 'm' then false when 'gpt-6.1-sol' then $1 else true end", [allowed61]);
+    }
+    const rejudgeJobs = async () => (await ownerPool.query<{ payload: { tasks: { taskKey: string }[]; policy: { rejudge: { reason: string; targets: { taskKey: string; roles: string[] }[] }; allowedModels: Record<string, string[]> } } }>(
+      "select payload from runner_jobs where kind='estimate' and payload->'policy'->'rejudge'->>'reason'='model_disallowed' order by created_at")).rows.map((r) => r.payload);
+    // 뒤 시험의 초안 등급(모델 'm')만 허용으로 되돌린다.
+    afterAll(async () => {
+      await ownerPool.query("update agent_models set allowed=(model_id='m')");
+      await seedFixtureModel();
+    });
+
+    test('허용 해제 뒤 초안 등록은 허용 밖 모델 등급을 받지 않고, 초안 요청에 허용 모델을 준다', async () => {
+      await models(false);
+      const { job } = await confirmed();
+      expect(job.payload.allowedModels).toEqual({ Claude: ['claude-opus-5-5'], Codex: ['gpt-6.2-sol'] });
+      const rejected = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...sol() });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(errorOf(rejected).errors).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'tasks.0.grades.qa.modelId', rule: 'allowedModel' })]));
+      expect(JSON.stringify(errorOf(rejected).errors)).toContain('허용 모델(gpt-6.2-sol)');
+      expect(await count('select count(*) n from wbs_drafts')).toBe(0);
+      const ok = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...sol('gpt-6.2-sol') });
+      expect(ok.statusCode, ok.body).toBe(201);
+    });
+
+    // Codex 리뷰 P2: 보고된 모델이 모두 미허용(허용 목록이 빔)이면 검사가 풀려 미보고 모델까지 저장했다.
+    test('그 Agent에 허용 모델이 하나도 없으면 초안 등급을 받지 않는다', async () => {
+      await models(true);
+      await ownerPool.query("update agent_models set allowed=false where agent='Codex'");
+      const { job } = await confirmed();
+      expect(job.payload.allowedModels).toEqual({ Claude: ['claude-opus-5-5'], Codex: [] });
+      const rejected = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...sol('unreported-model') });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+      expect(errorOf(rejected).errors).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'tasks.0.grades.qa.modelId', rule: 'allowedModel',
+        message: 't1 검증 등급 — Codex의 허용 모델이 없습니다. 설정 → 허용 모델에서 Codex의 허용 모델을 먼저 설정하세요.' })]));
+      expect(await count('select count(*) n from wbs_drafts')).toBe(0);
+    });
+
+    test('초안 등록 뒤 허용을 해제하면 승인은 Task를 만들고 그 등급을 Planning 재판단 job 하나에 맡긴다(재기동해도 다시 맡기지 않는다)', async () => {
+      await models(true);
+      const { job } = await confirmed();
+      const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...sol() });
+      expect(submitted.statusCode, submitted.body).toBe(201);
+      await ownerPool.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+      const approved = await lead('POST', '/api/project/bootstrap/approve', { revision: submitted.json<{ revision: number }>().revision });
+      expect(approved.statusCode, approved.body).toBe(200);
+      const jobs = await rejudgeJobs();
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]?.policy.rejudge.targets).toEqual([{ taskKey: 'TASK-0001', roles: ['qa'] }, { taskKey: 'TASK-0002', roles: ['qa'] }]);
+      expect(jobs[0]?.policy.allowedModels.Codex).toEqual(['gpt-6.2-sol']);
+      expect((await ownerPool.query("select actor,text from task_history where kind='실행 등급' order by text")).rows).toEqual([
+        { actor: '시스템', text: '검증 등급 — 초기 WBS 승인 — 초안 등급의 모델이 허용 목록에 없음 — Planning Agent 재판단 필요' },
+        { actor: '시스템', text: '검증 등급 — 초기 WBS 승인 — 초안 등급의 모델이 허용 목록에 없음 — Planning Agent 재판단 필요' },
+      ]);
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+      expect(await rejudgeJobs()).toHaveLength(1);
+    });
+
+    test('운영 복구: 재판단을 맡기지 않은 채 남은 허용 밖 등급은 서버 기동 점검이 한 job으로 모아 맡긴다', async () => {
+      // 고치기 전 운영 상태: 승인 때 검사가 없어 gpt-6.1-sol QA 등급이 저장됐고 재판단 이력이 없다.
+      await models(true);
+      const { job } = await confirmed();
+      const submitted = await runner(`/api/planning/bootstrap/${job.id}/draft`, { fence: job.fence, ...sol() });
+      expect((await lead('POST', '/api/project/bootstrap/approve', { revision: submitted.json<{ revision: number }>().revision })).statusCode).toBe(200);
+      await ownerPool.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+      expect(await rejudgeJobs()).toHaveLength(0);
+      const first = await startupRejudge(pool);
+      expect(first).toEqual({ jobId: expect.any(String), targets: 2 });
+      const jobs = await rejudgeJobs();
+      expect(jobs.map((p) => p.policy.rejudge.targets)).toEqual([[{ taskKey: 'TASK-0001', roles: ['qa'] }, { taskKey: 'TASK-0002', roles: ['qa'] }]]);
+      expect(jobs[0]?.tasks.map((t) => t.taskKey)).toEqual(['TASK-0001', 'TASK-0002']);
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+      expect(await rejudgeJobs()).toHaveLength(1);
+    });
+  });
 
   test('조건부 제약의 실제 claim→제안→반려 후, 결정이 바뀌면 옛 초안을 거부한다', async () => {
     const { job, decisions } = await confirmed();

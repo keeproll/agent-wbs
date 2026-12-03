@@ -5,6 +5,7 @@ import { loadConfig } from '../config.ts';
 import { issueRunnerToken, listRememberedDevices, revokeRememberedDevice, revokeRunnerToken, unlockLogin } from './credentials.ts';
 import { gradesCommand } from './grades-cli.ts';
 import { jobsCommand } from './jobs-cli.ts';
+import { taskGradesCommand } from './task-grades-cli.ts';
 import { JobsError } from './jobs.ts';
 import { runnerPublicKey } from './runner-key.ts';
 
@@ -40,6 +41,10 @@ try {
       await gradesCommand(pool, process.argv.slice(3), text => process.stdout.write(text));
       break;
     }
+    case 'task-grades': {
+      await taskGradesCommand(pool, process.argv.slice(3), text => process.stdout.write(text));
+      break;
+    }
     case 'runner-token': {
       if (!runnerId || !publicKeyPath) throw new Error('Runner ID와 공개키 파일 경로가 필요합니다.');
       const publicKey = runnerPublicKey(await readFile(publicKeyPath, 'utf8')).export({ type: 'spki', format: 'pem' });
@@ -52,7 +57,7 @@ try {
       process.stdout.write('Runner 토큰을 폐기했습니다.\n');
       break;
     }
-    default: throw new JobsError('명령: unlock-login [--forget-devices] | devices list | devices revoke <기기 ID|all> | runner-token <ID> <공개키 파일> | revoke-runner(표준 입력) | jobs open | jobs reissue | grades list | grades set | grades unset');
+    default: throw new JobsError('명령: unlock-login [--forget-devices] | devices list | devices revoke <기기 ID|all> | runner-token <ID> <공개키 파일> | revoke-runner(표준 입력) | jobs open | jobs reissue | grades list | grades set | grades unset | task-grades replace-model | task-grades rejudge-disallowed');
   }
 } catch (error) {
   process.stderr.write(error instanceof JobsError ? `${error.message}\n` : '관리 명령 실패: 명령·입력·DB 연결 상태를 확인하세요.\n');

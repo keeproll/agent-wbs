@@ -1,5 +1,5 @@
 import type { ErrorObject } from 'ajv';
-import type { DraftContent, DraftRequest, PlanningAgent, ProposalContent, ProposalRequest, ReviseContent, SplitContent, SplitRequest } from './agents.ts';
+import type { AgentName, DraftContent, DraftRequest, PlanningAgent, ProposalContent, ProposalRequest, ReviseContent, SplitContent, SplitRequest, TaskPlan, TaskPlanRequest } from './agents.ts';
 import { reviseProblem } from './revise.ts';
 import { estimateProblem } from './consensus.ts';
 import { isAnalysis, isCross, normalizeCross } from './guards.ts';
@@ -34,12 +34,14 @@ export function normalizeOutput(method: PlanningMethod, value: unknown): unknown
 const ROLE: Record<'dev' | 'qa', string> = { dev: '개발', qa: '검증' };
 
 /** 초안 Task의 하위 Agent는 요청에 준 정의 id만 쓴다. 다른 id는 서버가 거부한다(bootstrap.ts buildDraft와 같은 검사). */
-export function draftProblem(content: Pick<DraftContent, 'tasks' | 'deps'>, request: Pick<DraftRequest, 'subagentDefs'> & Partial<Pick<DraftRequest, 'pipeline'>>): string | null {
+export function draftProblem(content: Pick<DraftContent, 'tasks' | 'deps'>, request: Pick<DraftRequest, 'subagentDefs'> & Partial<Pick<DraftRequest, 'pipeline' | 'allowedModels'>>): string | null {
   // 검사 정의가 기본 틀이면 맨 앞 「빌드·검사 정의」 Task가 있어야 한다. 서버도 같은 규칙으로 초안을 받지 않는다.
   if ((request as Partial<DraftRequest> | undefined)?.pipeline === 'skeleton') {
     const problem = pipelineTaskProblem(content);
     if (problem) return problem;
   }
+  const grade = gradeModelProblem(content.tasks, (request as Partial<DraftRequest> | undefined)?.allowedModels);
+  if (grade) return grade;
   // 요청에 정의 목록이 없으면 대조할 기준이 없다. 형식 오류로 보고 유료 재요청하지 않는다(뒤 단계가 실제 요청으로 다시 검사한다).
   if (!Array.isArray((request as Partial<DraftRequest> | undefined)?.subagentDefs)) return null;
   const allowed = new Set(request.subagentDefs.map((d) => d.id));
@@ -48,6 +50,45 @@ export function draftProblem(content: Pick<DraftContent, 'tasks' | 'deps'>, requ
       const unknown = task.subagents[role].find((id) => !allowed.has(id));
       if (unknown) return `${task.ref}의 ${ROLE[role]} 하위 Agent ${unknown}는 허용된 정의가 아닙니다.`;
     }
+  }
+  return null;
+}
+
+/**
+ * 등급 모델이 그 Agent의 허용 모델인지(2026-12-03 reverify-stuck). 서버 project/service.ts gradeModelErrors와 같은 규칙이다.
+ * 허용 목록 필드가 없으면(이전 서버의 job) 대조하지 않는다. 필드가 있는데 그 Agent의 목록이 비었으면 오류다(서버도 저장하지 않는다, Codex 리뷰 P2).
+ */
+const emptyAllowed = (agent: AgentName) => `${agent}의 허용 모델이 없습니다. 팀장이 설정 → 허용 모델에서 ${agent}의 허용 모델을 먼저 설정해야 합니다.`;
+
+export function gradeModelProblem(tasks: readonly Pick<DraftContent['tasks'][number], 'ref' | 'assigneeAgent' | 'verifierAgent' | 'grades'>[], allowed: Partial<Record<AgentName, string[]>> | undefined): string | null {
+  if (!allowed) return null;
+  for (const task of tasks) {
+    for (const role of ['dev', 'qa'] as const) {
+      const agent = role === 'dev' ? task.assigneeAgent : task.verifierAgent;
+      const list = allowed[agent] ?? [];
+      const modelId = task.grades[role].modelId;
+      if (!list.length) return emptyAllowed(agent);
+      if (!list.includes(modelId)) return `${task.ref}의 ${ROLE[role]} 등급 모델 ${modelId}은(는) ${agent} 허용 모델이 아닙니다. 허용 모델(${list.join(', ')}) 중에서 고르세요.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 등급 재판단(estimate job의 policy.rejudge)·Task 판단의 답: 다시 묻는 역할(roles)의 등급 모델이 허용 모델인지.
+ * 허용 목록은 서버가 policy.allowedModels로 준다. 없으면 대조하지 않고, 있는데 그 Agent의 목록이 비었으면 오류다.
+ */
+export function planTaskProblem(plan: TaskPlan, request: TaskPlanRequest | undefined): string | null {
+  const allowed = (request?.policy as { allowedModels?: Partial<Record<AgentName, string[]>> } | undefined)?.allowedModels;
+  const content = request?.content as { assigneeAgent?: AgentName | null; verifierAgent?: AgentName | null } | undefined;
+  if (!allowed || !content || !Array.isArray(request?.roles)) return null;
+  for (const role of request.roles) {
+    if (role !== 'dev' && role !== 'qa') continue;
+    const agent = role === 'dev' ? content.assigneeAgent : content.verifierAgent;
+    const list = agent ? allowed[agent] ?? [] : [];
+    const modelId = plan.grades[role].modelId;
+    if (agent && !list.length) return emptyAllowed(agent);
+    if (agent && !list.includes(modelId)) return `${ROLE[role]} 등급 모델 ${modelId}은(는) ${agent} 허용 모델이 아닙니다. 허용 모델(${list.join(', ')}) 중에서 고르세요.`;
   }
   return null;
 }
@@ -109,6 +150,7 @@ export function outputProblem(method: PlanningMethod, value: unknown, request: u
     }
     case 'draft': return draftProblem(value as DraftContent, request as DraftRequest);
     case 'reviseDraft': return reviseProblem(value as ReviseContent, request);
+    case 'planTask': return planTaskProblem(value as TaskPlan, request as TaskPlanRequest);
     case 'proposeChanges': return changesProblem(value as ProposalContent, request as ProposalRequest);
     case 'proposeSplit': return splitProblem(value as SplitContent) ?? changesProblem(value as SplitContent, request as SplitRequest);
     default: return null;

@@ -71,6 +71,11 @@ export interface DraftRequest {
   decisionGuide: string;
   /** 초안 Task의 하위 Agent는 이 목록의 id만 고른다. */
   subagentDefs: SubagentDef[];
+  /**
+   * Agent별 허용 모델(설정 → 허용 모델). 등급(grades)의 모델은 담당·검증 Agent의 이 목록에서만 고른다(2026-12-03 reverify-stuck).
+   * 서버가 같은 목록으로 초안을 거부한다. 옛 job에는 없다.
+   */
+  allowedModels?: Record<AgentName, string[]>;
   /** main의 검사 정의(.agentwbs/pipeline.yaml) 상태. skeleton이면 맨 앞에 「빌드·검사 정의」 Task를 둬야 한다(pipelineGuide). */
   pipeline?: 'skeleton' | 'defined';
   /** pipeline이 skeleton일 때 초안 작성자가 따를 규칙 글(`instructions.ts`의 `pipelineGuide`). 실제 CLI 어댑터는 요청에 그대로 넣는다. */
@@ -118,6 +123,8 @@ export interface ReviseRequest {
   holds: { ref: string; rule: SplitRule; reason: string }[];
   draft: { phases: DraftContent['phases']; wps: DraftContent['wps']; tasks: unknown[]; deps: DraftContent['deps'] };
   subagentDefs: SubagentDef[]; decisionGuide: string; workloadGuide?: string; splitSettings?: { maxHours: number; maxFiles: number };
+  /** DraftRequest.allowedModels와 같다. */
+  allowedModels?: Record<AgentName, string[]>;
 }
 /** 고친 Task·새 Task만(전체 내용, 추정·판단 기록 없음)과 선행 관계 변경 */
 export interface ReviseContent {

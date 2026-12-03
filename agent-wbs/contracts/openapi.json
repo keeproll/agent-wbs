@@ -31952,6 +31952,134 @@
         }
       }
     },
+    "/api/runner/jobs/waits": {
+      "get": {
+        "operationId": "getClaimWaits",
+        "summary": "시작하지 못하고 기다리는 job(저절로 풀리지 않는 등급 사유, 또는 10분 넘은 claim 거절)과 사람이 읽는 사유. Runner 로그용 읽기 전용",
+        "tags": [
+          "runner"
+        ],
+        "security": [
+          {
+            "runnerToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectEpoch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "시작하지 못하고 기다리는 job(저절로 풀리지 않는 등급 사유, 또는 10분 넘은 claim 거절)과 사람이 읽는 사유. Runner 로그용 읽기 전용",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "jobId",
+                          "kind",
+                          "taskKey",
+                          "needsLead",
+                          "message",
+                          "since"
+                        ],
+                        "properties": {
+                          "jobId": {
+                            "$ref": "#/components/schemas/Id"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "taskKey": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/TaskKey"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "needsLead": {
+                            "type": "boolean"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "since": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/Timestamp"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "VALIDATION_FAILED"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "RUNNER_UNAUTHORIZED"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "EPOCH_MISMATCH"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "RATE_LIMITED"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error",
+            "description": "INTERNAL"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "UNAVAILABLE"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "VALIDATION_FAILED"
+          ],
+          "401": [
+            "RUNNER_UNAUTHORIZED"
+          ],
+          "409": [
+            "EPOCH_MISMATCH"
+          ],
+          "429": [
+            "RATE_LIMITED"
+          ],
+          "500": [
+            "INTERNAL"
+          ],
+          "503": [
+            "UNAVAILABLE"
+          ]
+        }
+      }
+    },
     "/api/runner/commands": {
       "get": {
         "operationId": "getCommands",
@@ -40114,6 +40242,27 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "\\S"
+                        }
+                      }
+                    }
+                  },
+                  "allowedModels": {
+                    "type": "object",
+                    "required": [
+                      "Claude",
+                      "Codex"
+                    ],
+                    "properties": {
+                      "Claude": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "Codex": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
                         }
                       }
                     }

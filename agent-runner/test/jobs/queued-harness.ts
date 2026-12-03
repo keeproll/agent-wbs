@@ -69,6 +69,7 @@ export function queuedServer(jobs: ClaimedJob[], extra: (operation: OperationId)
     if (operation === 'renewJob') result = { leaseUntil: new Date(Date.now() + 60_000).toISOString() };
     if (operation === 'startJob') result = {};
     if (operation === 'getExecutionHolds') result = { holds: [...holds.values()].filter(hold => !hold.closed_at) };
+    if (operation === 'getClaimWaits') result = { items: [] };
     if (operation === 'reportJobProcess' && hold) { hold.slot_state = 'active'; hold.pgid = Number(body.processGroup); hold.cgroup = body.cgroup as string | null; }
     if (operation === 'releaseJobSlots' && hold) { hold.slot_state = 'none'; hold.release_proof = (body.proof as ExecutionHold['release_proof']); }
     if (operation === 'acquireJobSlots' && hold) { hold.slot_state = 'reserved'; hold.pgid = null; hold.cgroup = null; hold.agent = body.agent as 'Codex' | 'Claude' ?? hold.agent; }

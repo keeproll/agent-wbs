@@ -51,6 +51,7 @@ import { PaidCalls, paidCallDetail, paidRoom, type CallLimit } from './exec/paid
 import { usageLimitText } from './cli/usage-limit.ts';
 import { githubStatusBody, type GithubStatusReport } from './github/connector.ts';
 import { parseRepoUrl } from './github/client.ts';
+import { ClaimWaitLog } from './jobs/claim-waits.ts';
 
 /** 세션 실행 계층(M5)이 시도 하나를 실행하는 동안 등록하는 보유. 지금(M4)은 비어 있다. */
 export interface ActiveSession extends SessionState {
@@ -163,6 +164,7 @@ export class RunnerApp {
   readonly github: { client: GitHubClient; connector: GithubConnector; mode: GithubMode; checkDeployKeys(): Promise<void> } | undefined;
   readonly bins: { codex: string; claude: string };
   readonly inputs: InputChangeReporter;
+  readonly claimWaits: ClaimWaitLog;
   readonly paidCalls: PaidCalls;
   readonly queued: QueuedJobs;
   #repo: Promise<GitRepository> | undefined;
@@ -207,6 +209,7 @@ export class RunnerApp {
     this.#run = cliAwareRun(base, cli, this.bins);
     this.heavy = new HeavySemaphore(0);
     this.inputs = new InputChangeReporter({ api: d.api, epoch: () => d.state.snapshot.epoch, warn: d.warn, recheck: () => this.runner.policy?.inputRecheck });
+    this.claimWaits = new ClaimWaitLog({ api: d.api, epoch: () => d.state.snapshot.epoch, warn: d.warn });
     const runnerId = () => d.state.snapshot.runnerId;
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- 아래 getter가 생성 중에도 현재 식별자를 읽는다.
     const app = this;
@@ -746,6 +749,8 @@ export class RunnerApp {
     }, { onError: onError('매일 점검') }));
     this.#timers.push(scheduleDaily(whenReady(() => this.reportConcurrency()), { intervalMs: 60_000, onError: onError('동시 실행 보고') }));
     this.#timers.push(scheduleDaily(whenReady(() => this.reportPaidCalls()), { intervalMs: 5000, onError: onError('유료 호출 상태 보고') }));
+    // 시작하지 못하고 기다리는 job의 사유를 같은 job·같은 사유마다 한 번 로그에 남긴다(2026-12-03 reverify-stuck).
+    this.#timers.push(scheduleDaily(whenReady(() => this.claimWaits.check()), { intervalMs: 60_000, onError: onError('시작 대기 사유 조회') }));
     this.#timers.push(scheduleDaily(() => this.queued.runNext(this.reporter.caps?.total ?? 0, signal), { intervalMs: 1000, onError: onError('저장소·연결·계획·추가 작업') }));
     this.#timers.push(scheduleDaily(whenReady(() => this.reporter.reportUsage(this.usage)), { intervalMs: 60_000, onError: onError('사용량 보고') }));
     if (this.#ci || this.#d.ciAuto) this.#timers.push(scheduleDaily(async () => {

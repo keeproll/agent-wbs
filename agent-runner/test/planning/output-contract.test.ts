@@ -204,6 +204,35 @@ describe('형식 수정 루프: 저장 검사에 걸릴 답은 루프 안에서 
     expect(calls[1]?.prompt).toContain('허용된 정의가 아닙니다');
   });
 
+  // 2026-12-03 reverify-stuck: Planning Agent가 설계 문서 속 gpt-6.1-sol(허용 해제)을 QA 등급으로 골랐고 실행이 끝없이 거절됐다.
+  test('허용 모델이 아닌 등급을 고른 초안은 형식 수정 요청으로 고치고, 요청에 허용 모델 목록을 싣는다', async () => {
+    const schema = planningOutputSchema('draft') as Schema;
+    const draft = minimal(schema, schema, 1) as DraftContent;
+    const withQa = (modelId: string) => ({ ...draft, tasks: draft.tasks.map((t) => ({ ...t, subagents: { dev: [], qa: [], basis: '' }, verifierAgent: 'Codex' as const,
+      grades: { ...t.grades, dev: { ...t.grades.dev, modelId: t.assigneeAgent === 'Codex' ? 'gpt-6.2-sol' : 'claude-opus-5-5' }, qa: { ...t.grades.qa, modelId } } })) });
+    const allowedModels = { Claude: ['claude-opus-5-5'], Codex: ['gpt-6.2-sol'] };
+    const { agents, calls } = cliAgents(() => (calls.length === 1 ? withQa('gpt-6.1-sol') : withQa('gpt-6.2-sol')));
+    await agents.Claude.draft({ subagentDefs: [], allowedModels } as never);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.prompt).toContain('"allowedModels":{"Claude":["claude-opus-5-5"],"Codex":["gpt-6.2-sol"]}');
+    expect(calls[0]?.prompt).toContain('등급(grades)의 모델은 그 Agent의 목록에서만 고르세요');
+    expect(calls[1]?.prompt).toContain('검증 등급 모델 gpt-6.1-sol은(는) Codex 허용 모델이 아닙니다');
+    // 허용 목록 필드가 없는 옛 요청은 대조하지 않는다. 필드가 있는데 목록이 비면 오류다(Codex 리뷰 P2: 서버도 저장하지 않는다).
+    expect(draftProblem(withQa('gpt-6.1-sol'), { subagentDefs: [] })).toBeNull();
+    expect(draftProblem(withQa('gpt-6.2-sol'), { subagentDefs: [], allowedModels: { Claude: ['claude-opus-5-5'], Codex: [] } }))
+      .toBe('Codex의 허용 모델이 없습니다. 팀장이 설정 → 허용 모델에서 Codex의 허용 모델을 먼저 설정해야 합니다.');
+  });
+
+  test('등급 재판단(planTask) 답도 다시 묻는 역할의 모델이 허용 목록 밖이면 형식 수정으로 고친다', () => {
+    const request = { jobId: 'j', taskKey: 'TASK-0001', roles: ['qa'], content: { assigneeAgent: 'Claude', verifierAgent: 'Codex' }, policy: { allowedModels: { Claude: ['claude-opus-5-5'], Codex: ['gpt-6.2-sol'] } } };
+    const plan = (qa: string) => ({ grades: { dev: { modelId: 'gpt-6.1-sol', effort: 'high', reason: 'r' }, qa: { modelId: qa, effort: 'high', reason: 'r' } }, subagents: { dev: [], qa: [], basis: '' } });
+    expect(outputProblem('planTask', plan('gpt-6.1-sol'), request)).toBe('검증 등급 모델 gpt-6.1-sol은(는) Codex 허용 모델이 아닙니다. 허용 모델(gpt-6.2-sol) 중에서 고르세요.');
+    // 다시 묻지 않은 역할(dev)은 보지 않는다. 서버가 그 등급을 바꾸지 않는다.
+    expect(outputProblem('planTask', plan('gpt-6.2-sol'), request)).toBeNull();
+    expect(outputProblem('planTask', plan('gpt-6.2-sol'), { ...request, policy: { allowedModels: { Claude: ['claude-opus-5-5'], Codex: [] } } }))
+      .toBe('Codex의 허용 모델이 없습니다. 팀장이 설정 → 허용 모델에서 Codex의 허용 모델을 먼저 설정해야 합니다.');
+  });
+
   test('두 번 모두 틀리면 화면 문구는 어떤 항목이 왜 틀렸는지 문장으로 말하고 코드값을 내지 않는다', async () => {
     const broken = { ...cross14, tech: { conditionJudgements: [] } };
     const { agents, calls } = cliAgents(() => broken);

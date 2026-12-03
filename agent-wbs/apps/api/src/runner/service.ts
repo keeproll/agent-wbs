@@ -14,6 +14,7 @@ import { subagentsEnabled } from '../policy/subagents-enabled.ts';
 import { resourcePressure, type PressureResources } from './swap.ts';
 import { isPipelineTask } from '../execution/pipeline-approval.ts';
 import { usageWaits } from './usage.ts';
+import { recordClaimRejection, resolveClaimWait } from './claim-wait.ts';
 
 export const EXTERNAL_JOBS = ['integrate', 'deploy_check', 'ci_retry', 'design_apply', 'merge_followup', 'bootstrap', 'input_diff'];
 export const HEAD_JOBS = ['attempt', 'integrate', 'deploy_check', 'ci_retry'];
@@ -216,11 +217,13 @@ export async function claim(repo: RunnerRepository, kinds: string[], capacity: n
       // 조회 전용 작업은 이전 임대의 프로세스를 보유하지 않는다.
       if (!NO_SLOT_JOBS.includes(job.kind)) await repo.reserve(job, cfg.host.host_id, required(cfg.host.boot_id), agent, slots, job.kind !== 'attempt', task);
       await repo.event(job, 'prepared');
+      await resolveClaimWait(repo.client, job.id);
       return { id: job.id, kind: job.kind, payload: job.payload, fence: job.fence, leaseUntil: required(job.lease_until).toISOString() };
     } catch (error) {
       if (!(error instanceof PlatformError) || error.code !== 'CLAIM_REJECTED') throw error;
-      // 대기 사유를 같은 job 이력에 남겨 화면에서 원인을 확인할 수 있게 한다.
-      await repo.event(candidate, 'prepared', error.code, error.details);
+      // 대기 사유를 같은 job 이력에 남겨 화면에서 원인을 확인할 수 있게 한다. 같은 사유의 반복은 남기지 않고,
+      // 저절로 풀리지 않는 사유·오래 이어진 대기는 팀장 경고로 드러낸다(runner/claim-wait.ts).
+      await recordClaimRejection(repo, candidate, task, error.details);
     }
   }
   return null;

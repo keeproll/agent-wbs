@@ -90,7 +90,7 @@ export interface Revised {
 }
 
 /** 작성자 답을 초안에 합친다. 범위를 어기면 problem. 서버 mergeRevision과 같은 규칙이다. */
-export function mergeRevise(request: Pick<ReviseRequest, 'draft' | 'targets' | 'neighbors' | 'subagentDefs'>, content: ReviseContent): { revised: Revised } | { problem: string } {
+export function mergeRevise(request: Pick<ReviseRequest, 'draft' | 'targets' | 'neighbors' | 'subagentDefs'> & Partial<Pick<ReviseRequest, 'allowedModels'>>, content: ReviseContent): { revised: Revised } | { problem: string } {
   const original = new Map((request.draft.tasks as NewTask[]).map((task) => [task.ref, task]));
   const targets = new Set(request.targets);
   const editable = new Set([...request.targets, ...request.neighbors]);
@@ -172,7 +172,7 @@ export function mergeRevise(request: Pick<ReviseRequest, 'draft' | 'targets' | '
     const problem = pipelineTaskProblem({ tasks, deps: finalDeps });
     if (problem) return { problem };
   }
-  const subagents = draftProblem({ tasks: [...changed.values(), ...added.values()], deps: finalDeps }, { subagentDefs: request.subagentDefs });
+  const subagents = draftProblem({ tasks: [...changed.values(), ...added.values()], deps: finalDeps }, { subagentDefs: request.subagentDefs, ...(request.allowedModels && { allowedModels: request.allowedModels }) });
   if (subagents) return { problem: subagents };
   const relationOnly = [...relations].filter((ref) => original.has(ref) && !changed.has(ref));
   if (!changed.size && !added.size && !relationOnly.length) return { problem: '고친 내용이 없습니다. 수정 지시대로 고른 Task를 고치세요.' };
@@ -196,7 +196,7 @@ export async function runRevise(run: JobRun<BootJob>, payload: BootstrapPayload,
   const request: Omit<ReviseRequest, 'jobId'> = {
     guide: REVISE_GUIDE, instruction: ask.instruction, targets: ask.targets, neighbors: reviseNeighbors(draft.deps, ask.targets),
     holds: ask.holds, draft, subagentDefs: payload.subagentDefs, decisionGuide, workloadGuide: WORKLOAD_GUIDE,
-    ...(payload.splitSettings && { splitSettings: payload.splitSettings }),
+    ...(payload.splitSettings && { splitSettings: payload.splitSettings }), ...(payload.allowedModels && { allowedModels: payload.allowedModels }),
   };
   // 관계만 바뀐 Task는 내용이 그대로라 판단 대상은 payload 초안의 그 Task다. 진행 기록에서 다시 읽은 본문도 이 값으로 대조한다.
   const kept = new Map((draft.tasks as NewTask[]).map((task) => [task.ref, judgedOfDraftTask(task as never)]));

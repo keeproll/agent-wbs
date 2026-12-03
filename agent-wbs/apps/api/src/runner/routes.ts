@@ -18,6 +18,7 @@ import { waitingForLead } from '../project/steps.ts';
 import { designApplyContext } from '../design/service.ts';
 import { deferChange } from '../changes/events.ts';
 import { subagentsEnabled } from '../policy/subagents-enabled.ts';
+import { claimWaits } from './claim-wait.ts';
 
 const params = (r: FastifyRequest) => r.params as { id: string; taskKey: string; attemptId: string };
 const body = <T>(r: FastifyRequest) => r.body as T;
@@ -89,6 +90,8 @@ export function installRunner(app: FastifyInstance, pool: Pool) {
     if (defs.some(d => !d.allowed)) throw new PlatformError('CLAIM_REJECTED', { reasons: ['지정한 하위 Agent의 재판단이 필요합니다.'] });
     return { enabled: defs.length > 0, items: defs.map(d => ({ id: d.id, key: d.def_key, agent: d.agent, version: d.version, hash: d.hash, file: d.text, sandbox: d.sandbox })) };
   });
+  // 시작 대기 경고(runner/claim-wait.ts)를 Runner가 읽어 같은 job·같은 사유를 한 번만 로그에 남긴다.
+  route('getClaimWaits', (repo) => claimWaits(repo.client));
   route('claimJob', async (repo, r) => {
     const b = body<{ kinds: string[]; capacity: number }>(r);
     const job = await claim(repo, b.kinds, b.capacity, required(r.platform).epoch, principal(r));

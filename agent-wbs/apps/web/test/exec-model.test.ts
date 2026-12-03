@@ -193,6 +193,17 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     expect(n.text).toBe('ATT-0005-1 개발 중단 — 실행이 끊겼습니다. 같은 작업을 새 실행 시도로 이어서 진행합니다 (기존 시도 기록 보존).');
     expect(n.action).toEqual({ op: 'resume', attempt: a, label: 'Claude 개발 재개 요청' });
   });
+  // 2026-12-03 reverify-stuck: 재검증 job이 허용 해제 모델 등급으로 끝없이 거절돼도 화면은 「Runner 실행을 기다립니다」만 보였다.
+  it('재검증 대기 중 시작 대기 경고(claim-wait)가 있으면 그 사유를 대기 문구에 붙인다', () => {
+    const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
+    const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z');
+    const rw = at('A-3', 'rework', 'completed', '2026-11-01T02:00:00Z');
+    const task = { ...T, lifecycleStatus: 'verifying' } as const;
+    const why = '팀장 확인 필요 — TASK-0007 재검증 실행을 시작하지 못합니다. 검증 등급 gpt-6.1-sol · high: 등급의 모델이 허용 모델 목록에 없습니다.';
+    const n = nextStep({ ...base, alerts: [{ key: 'claim-wait:j1', text: why }], task, flow: flowOf(task, [dev, qa, rw], [vf(qa, 'FAIL')]), attempts: [dev, qa, rw], verifications: [vf(qa, 'FAIL')] });
+    expect(n.text).toBe(`재작업 완료 — 서버가 Codex 재검증를 자동으로 요청합니다. 아직 시작하지 못했습니다 — ${why}`);
+    expect(n.action).toBeNull();
+  });
   it('QA 대기는 서버 자동 — 버튼 없음', () => {
     const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
     const task = { ...T, lifecycleStatus: 'qa' } as const;

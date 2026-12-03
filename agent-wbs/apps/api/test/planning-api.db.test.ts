@@ -74,6 +74,10 @@ beforeAll(async () => {
   cookie = String(login.headers['set-cookie']).split(';')[0] ?? '';
   csrf = (await app.inject({ url: '/api/session', headers: { cookie } })).json<{ csrfToken: string }>().csrfToken;
   bearer = await issueRunnerToken(pool, 'planning-api-runner', 'fake');
+  // Task 판단 보고는 허용 모델 밖 등급을 저장하지 않고, 허용 모델이 없으면 막는다(Codex 리뷰 P2). 시험 등급의 모델을 허용해 둔다.
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+  await ownerPool.query(`insert into agent_models(agent,model_id,rank,allowed,report) values('Claude','claude-sonnet-5-5',1,true,$1),('Codex','gpt-5.5',1,true,$2)
+    on conflict (agent,model_id) do update set allowed=true,report=excluded.report`, [{ id: 'claude-sonnet-5-5', label: '시험', efforts }, { id: 'gpt-5.5', label: '시험', efforts }]);
 });
 afterAll(async () => { await app.close(); await pool.end(); await ownerPool.end(); });
 
@@ -282,8 +286,89 @@ describe('planning Task 판단 보고(/plan)', () => {
     expect((await detail(key)).grades.dev?.modelId).toBe('claude-sonnet-5-5');
     const rows = (await ownerPool.query<{ kind: string; actor: string; ref: { role?: string; field?: string } }>('select kind,actor,ref from task_history where task=$1 order by at', [await idOf(key)])).rows;
     expect(rows).toContainEqual(expect.objectContaining({ kind: '실행 등급', actor: 'Planning Agent', ref: expect.objectContaining({ role: 'dev' }) }));
-    // 재판단 대상이 아닌 역할(qa)은 원래 Planning 판단 경로(「등급」 이력)로 저장한다.
-    expect(rows).toContainEqual(expect.objectContaining({ kind: '등급', ref: expect.objectContaining({ field: 'grades.qa' }) }));
+    // 재판단 대상이 아닌 역할(qa)의 답은 저장하지 않는다(Codex 리뷰 P1: 역할을 지정한 재판단 job은 그 역할만 바꾼다).
+    expect(rows).not.toContainEqual(expect.objectContaining({ ref: expect.objectContaining({ field: 'grades.qa' }) }));
+    expect((await detail(key)).grades).toMatchObject({ qa: null });
+  });
+
+  /*
+   * Codex 리뷰 P1(PR #60): 허용 밖 등급의 근거만 바꾸는 답이 effective_from을 새로 찍어, 이미 맡긴 재판단 이력이 옛 것이 되고
+   * 다음 서버 기동 점검이 같은 Task·역할·모델·Effort를 다시 유료 재판단에 맡겼다. 다른 역할 재판단 job의 답도 같은 일을 했다.
+   */
+  describe('허용 밖 등급의 근거 갱신 뒤 재판단을 다시 맡기지 않는다(Codex 리뷰 P1)', () => {
+    const efforts = ['high', 'xhigh'];
+    const rejudgeCount = async () => Number((await ownerPool.query<{ n: string }>(
+      "select count(*) n from runner_jobs where kind='estimate' and payload->'policy'->'rejudge'->>'reason'='model_disallowed'")).rows[0]?.n);
+    async function stuckTask() {
+      await ownerPool.query(`insert into agent_models(agent,model_id,rank,allowed,report) values('Codex','gpt-6.1-sol',2,true,$1),('Codex','gpt-6.2-sol',3,true,$2)
+        on conflict (agent,model_id) do update set allowed=true,report=excluded.report`, [{ id: 'gpt-6.1-sol', label: '6.1', efforts }, { id: 'gpt-6.2-sol', label: '6.2', efforts }]);
+      const key = await task({ assigneeAgent: 'Codex', verifierAgent: 'Codex' });
+      const id = await idOf(key);
+      for (const role of ['dev', 'qa']) {
+        await ownerPool.query("insert into task_grades(project_id,task,role,model_id,effort,reason,locked,effective_from) values($1,$2,$3,'gpt-6.1-sol','high','설계 문서 예시',false,now()-interval '1 hour')",
+          [projectId, id, role]);
+      }
+      await ownerPool.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+      return { key, id };
+    }
+    const grades = async (id: string) => (await ownerPool.query('select role::text,model_id,effort,reason,effective_from from task_grades where task=$1 order by role', [id])).rows;
+    afterAll(async () => { await ownerPool.query("update agent_models set allowed=false where model_id in ('gpt-6.1-sol','gpt-6.2-sol')"); });
+
+    test('일반 Task 판단이 근거만 바꾸면 effective_from을 두고, 기동 점검을 되풀이해도 재판단 job은 처음 하나뿐이다', async () => {
+      const { key, id } = await stuckTask();
+      const { startupRejudge } = await import('../src/policy/startup-rejudge.ts');
+      const first = rejudgeCount();
+      expect(await startupRejudge(pool)).toMatchObject({ targets: 2 });
+      expect(await rejudgeCount()).toBe(await first + 1);
+      const before = await grades(id);
+      const same = { modelId: 'gpt-6.1-sol', effort: 'high' };
+      const ok = await plan(key, { grades: { dev: { ...same, reason: '새 근거 1' }, qa: { ...same, reason: '새 근거 2' } } });
+      expect(ok.statusCode, ok.body).toBe(204);
+      const after = await grades(id);
+      expect(after.map((g) => g.reason)).toEqual(['새 근거 1', '새 근거 2']);
+      expect(after.map((g) => g.effective_from)).toEqual(before.map((g) => g.effective_from));
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+      expect(await rejudgeCount()).toBe(await first + 1);
+      // 허용 밖 모델을 그대로 두고 Effort만 바꾸는 답은 받지 않는다(같은 모델 예외를 좁힘).
+      const effort = await plan(key, { grades: { dev: { modelId: 'gpt-6.1-sol', effort: 'medium', reason: 'r' }, qa: { ...same, reason: '새 근거 2' } } });
+      expect(effort.statusCode, effort.body).toBe(400);
+      expect(errorOf(effort).errors).toEqual([expect.objectContaining({ path: 'grades.dev.modelId', rule: 'allowedModel' })]);
+    });
+
+    // Codex 리뷰 P2: 허용 모델이 하나도 없으면(보고된 모델이 모두 미허용) 검사가 풀려 미보고 모델까지 저장했다.
+    test('그 Agent에 허용 모델이 하나도 없으면 Task 판단 등급을 저장하지 않는다', async () => {
+      const key = await task({ assigneeAgent: 'Claude', verifierAgent: 'Codex' });
+      const allowed = (await ownerPool.query<{ model_id: string }>("select model_id from agent_models where agent='Codex' and allowed")).rows.map((r) => r.model_id);
+      await ownerPool.query("update agent_models set allowed=false where agent='Codex'");
+      try {
+        const rejected = await plan(key, { grades: { dev: { modelId: 'claude-sonnet-5-5', effort: 'high', reason: 'r' }, qa: { modelId: 'unreported-model', effort: 'high', reason: 'r' } } });
+        expect(rejected.statusCode, rejected.body).toBe(400);
+        expect(errorOf(rejected).errors).toEqual([expect.objectContaining({ path: 'grades.qa.modelId', rule: 'allowedModel',
+          message: '검증 등급 — Codex의 허용 모델이 없습니다. 설정 → 허용 모델에서 Codex의 허용 모델을 먼저 설정하세요.' })]);
+        expect((await ownerPool.query('select 1 from task_grades where task=$1', [await idOf(key)])).rowCount).toBe(0);
+      } finally {
+        await ownerPool.query('update agent_models set allowed=true where model_id=any($1)', [allowed]);
+      }
+    });
+
+    test('다른 역할만 다시 묻는 재판단 job의 답은 대상이 아닌 역할을 저장하지 않아 그 역할의 재판단을 다시 맡기지 않는다', async () => {
+      const { key, id } = await stuckTask();
+      const { startupRejudge } = await import('../src/policy/startup-rejudge.ts');
+      expect(await startupRejudge(pool)).toMatchObject({ targets: 2 });
+      const count = await rejudgeCount();
+      const before = await grades(id);
+      const devOnly = (await ownerPool.query<{ id: string }>(
+        "insert into runner_jobs(project_id,kind,payload,state,fence,epoch,dedup_key,lease_owner,lease_until) values($1,'estimate',$2,'leased',1,$3,$4,'r',now()+interval '1 minute') returning id",
+        [projectId, { tasks: [], policy: { rejudge: { reason: 'floor_changed', trigger: '시험', targets: [{ taskKey: key, roles: ['dev'] }] } } }, epoch, `test:${randomUUID()}`])).rows[0]?.id;
+      const ok = await runner(`/api/planning/tasks/${key}/plan`, { jobId: devOnly, fence: 1, subagents: { dev: [], qa: [], basis: '' }, conflictGroup: null,
+        grades: { dev: { modelId: 'gpt-6.2-sol', effort: 'high', reason: '허용 모델' }, qa: { modelId: 'gpt-6.1-sol', effort: 'high', reason: '근거만 바꿈' } } });
+      expect(ok.statusCode, ok.body).toBe(204);
+      const after = await grades(id);
+      expect(after[0]).toMatchObject({ role: 'dev', model_id: 'gpt-6.2-sol' });
+      expect(after[1]).toEqual(before[1]);
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+      expect(await rejudgeCount()).toBe(count);
+    });
   });
 
   test('고정된 등급은 Planning 판단으로 바꾸지 않는다', async () => {

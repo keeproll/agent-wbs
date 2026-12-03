@@ -14,6 +14,8 @@ import { draftErrors, draftHolds, draftSplitSummary, keptDisagreements, storeDra
 import { ProjectError, type InputError } from './errors.ts';
 import { draftRefText, leadDecisionHistory } from './rejudge.ts';
 import { capPlanningGrade, effortCap } from '../policy/effort-cap.ts';
+import { allowedModelProblem, allowedModels } from '../policy/allowed-models.ts';
+import { rejudgeDisallowed } from '../policy/service.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { nextMdList, type PathChange } from './inputs.ts';
 import {
@@ -345,6 +347,7 @@ export async function submitDraft(db: Db, jobId: string, body: DraftInput & { fe
   const pipelineProblem = body.pipeline === 'skeleton' ? pipelineTaskProblem(draft) : null;
   if (pipelineProblem) errors.push({ path: 'tasks', rule: 'pipelineTask', message: pipelineProblem });
   errors.push(...await subagentErrors(db, draft.tasks));
+  errors.push(...await gradeModelErrors(db, draft.tasks));
   if (errors.length) throw new ProjectError('VALIDATION_FAILED', { errors });
   const capped = capDraftGrades(draft.tasks);
   const plain = storeDraft(draft);
@@ -384,6 +387,22 @@ export async function subagentErrors(db: Db, tasks: readonly DraftInput['tasks']
       }
     });
   }
+  return errors;
+}
+
+/**
+ * 초안 Task 등급의 모델이 담당·검증 Agent의 허용 모델인지 본다. 초안 등록과 「부분 수정」이 같은 규칙을 쓴다(2026-12-03 reverify-stuck).
+ * 허용 밖 모델을 저장하면 승인 뒤 실행이 MODEL_NOT_ALLOWED로 막힌다. Runner도 같은 목록(payload.allowedModels)으로 먼저 검사해 형식 수정으로 고쳐 받는다.
+ */
+export async function gradeModelErrors(db: Db, tasks: readonly DraftInput['tasks'][number][], path = (i: number) => `tasks.${String(i)}`): Promise<InputError[]> {
+  const allowed = await allowedModels(db);
+  const errors: InputError[] = [];
+  tasks.forEach((task, i) => {
+    for (const role of ['dev', 'qa'] as const) {
+      const problem = allowedModelProblem(allowed, role === 'dev' ? task.assigneeAgent : task.verifierAgent, task.grades[role].modelId);
+      if (problem) errors.push({ path: `${path(i)}.grades.${role}.modelId`, rule: 'allowedModel', message: `${task.ref} ${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` });
+    }
+  });
   return errors;
 }
 
@@ -511,6 +530,10 @@ export async function approveBootstrap(db: Db, revision: number) {
   await db.query("update planning_jobs set status='done' where id=$1", [job.id]);
   await log(db, job, `초기 WBS 승인 (팀장) — Task ${String(content.tasks.length)}건 · 기준 일정 v${String(baselineVersion)}`);
   await db.query("update projects set phase='active' where id=$1", [project.id]);
+  // 초안 등록 뒤 승인 전에 허용을 해제한 모델의 등급은 허용 해제와 같은 규칙(G§7.2)으로 Planning 재판단에 맡긴다(2026-12-03 reverify-stuck).
+  // 왜 승인을 막지 않나: 등급은 Planning이 정한다(G§7.1). 승인을 막으면 팀장이 고칠 길이 유료 재분석뿐이다.
+  const rejudge = await rejudgeDisallowed(db as PoolClient, { taskIds: [...keyOf.values()].map((t) => t.id), why: '초기 WBS 승인 — 초안 등급의 모델이 허용 목록에 없음' });
+  if (rejudge.targets) await log(db, job, `허용 모델이 아닌 초안 등급 ${String(rejudge.targets)}개 — Planning 재판단 요청`);
   await touchProject(db, project.id);
   await changeEvent(db, project.id, { kind: 'wbs', event: 'approved' }, 'task');
   return { baselineVersion: 1 as const, taskCount: content.tasks.length };

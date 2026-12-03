@@ -128,6 +128,12 @@ beforeAll(async () => {
   await ownerPool.query('update schedule_policy set assume_rate=0.5');
   await ownerPool.query("insert into external_write_authority(singleton,host_id,generation,state) values(true,'host-1',1,'granted')");
   await ownerPool.query("insert into github_settings(mode,status,scopes) values('gh','ok',$1) on conflict(singleton) do nothing", [{ contents: 'verified', pulls: 'verified', statuses: 'verified', metadata: 'verified' }]);
+  // 등급 저장 경계는 허용 모델만 받고 허용 모델이 없으면 막는다(Codex 리뷰 P2). 가짜 Agent·시험 본문이 쓰는 등급 모델을 두 Agent 모두 허용한다.
+  for (const agent of ['Claude', 'Codex']) {
+    for (const model of ['claude-sonnet', 'claude-opus-5-5', 'gpt-5', 'm']) {
+      await ownerPool.query('insert into agent_models(agent,model_id,rank,allowed,report) values($1,$2,1,true,$3)', [agent, model, { id: model, label: model, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }]);
+    }
+  }
   ({ home, cleanup: cleanupHome } = await tempHome());
 }, 60_000);
 afterAll(async () => { await cleanupHome(); await app.close(); await pool.end(); await ownerPool.end(); });

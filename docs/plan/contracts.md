@@ -774,6 +774,7 @@ Runner가 일을 받아 처리하는 API다. 「명령」은 초기화 뒤 정�
 GET  /api/runner/commands                → {currentEpoch, commands:[{id,kind:"reset-cleanup",epoch,payload}]}
 POST /api/runner/commands/:id/result {status, items:[{name,ok,detail}], holds[]} → 204
 POST /api/runner/jobs/claim {kinds[],capacity} → 200 {job:{id,kind,payload,leaseUntil,fence}} | 204
+GET  /api/runner/jobs/waits              → {items:[{jobId,kind,taskKey,needsLead,message,since}]}  시작 대기 사유(로그용, 아래)
 POST /api/runner/jobs/:id/renew {fence}  → {leaseUntil}         409 LEASE_LOST
 POST /api/runner/jobs/:id/return {fence,hostId,bootId,reason:'resources'|'cli_report'} → 204
 POST /api/runner/jobs/:id/start {fence,hostId,bootId,headSha?,installedSubagents[]} → {attemptId?}
@@ -784,6 +785,14 @@ POST /api/runner/jobs/:id/release {fence,hostId,proof,at}            → 잔여 
 POST /api/runner/jobs/:id/reconcile {fence,evidence}                  → 외부 상태 대조 결과
 POST /api/runner/jobs/:id/finish {fence,status,result?,error?}
 ```
+
+**시작하지 못하는 job(2026-12-03 reverify-stuck)**
+
+- claim 거절(CLAIM_REJECTED)은 같은 job의 직전 거절과 사유가 다를 때만 `runner_job_events`에 남긴다.
+- 사람이 바꾸기 전에는 풀리지 않는 등급 사유(허용 해제·미보고 모델, Effort 대응 없음·미보고, 최저선, 최대 Effort 상한, 등급 없음)는 곧바로, 그 밖의 사유는 같은 job이 10분 넘게 거절되면
+  경고 `claim-wait:<job>`(alerts, 사람 문장·코드값 없음, Task 경고)로 띄운다. job이 임대되거나 끝나면 닫는다.
+- 허용 해제 모델 사유면 그 등급을 Planning 재판단(`model_disallowed`)에 맡긴다. 같은 등급에는 한 번만 맡긴다. 서버 기동 때도 남은 허용 밖 등급을 한 job으로 모아 맡긴다.
+- Runner는 `jobs/waits`를 1분마다 읽어 같은 job·같은 사유를 한 번만 warn 로그로 남긴다.
 
 **정리 명령 `reset-cleanup`의 payload** (M4 통합 교차 리뷰 P1-1 반영)
 

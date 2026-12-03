@@ -104,7 +104,7 @@ export async function runBootstrap(run: JobRun<BootJob>, payload: BootstrapPaylo
           const pipeline = await ws.pipelineState();
           // 확정 결정 스냅샷(계약 3)과 허용된 하위 Agent 정의(계약 4)를 넘긴다. 교차 검토의 tech는 팀장이 정하기 전의 「제안」일 뿐이다.
           const built = await buildDraft(run, { ...base(), cross: required(checkpoint.output('cross', isCross)), analyses: analyses(), decisions: decisionSnapshot, decisionGuide: guide ?? decisionGuide(decisionSnapshot), subagentDefs,
-            workloadGuide: WORKLOAD_GUIDE, ...(payload.splitSettings && { splitSettings: payload.splitSettings }),
+            workloadGuide: WORKLOAD_GUIDE, ...(payload.splitSettings && { splitSettings: payload.splitSettings }), ...(payload.allowedModels && { allowedModels: payload.allowedModels }),
             pipeline, ...(pipeline === 'skeleton' && { pipelineGuide: pipelineGuide() }) });
           await checkpoint.saveOutput(`draft:${job.id}`, { disagreements: built.disagreements }, isDisagreements);
           // 결론이 갈린 판단은 기록하지 않지만(합의 위장 금지), 어느 Agent가 어떤 결론인지는 서버에 알려 화면이 「서로 의견 다름」으로 보이게 한다.

@@ -215,8 +215,8 @@ export interface NextInput {
   flow: Flow;
   attempts: readonly ExecAttempt[];
   verifications: readonly ExecVerification[];
-  /** 이 Task의 열린 알림(GET /api/alerts) */
-  alerts: readonly { key: string }[];
+  /** 이 Task의 열린 알림(GET /api/alerts). text는 서버가 만든 알림 문장(시작 대기 사유 claim-wait:에 쓴다). */
+  alerts: readonly { key: string; text?: string }[];
   /** runnerReason 결과 */
   reason: string;
   /** 자동 재시도 총 횟수·자동 재작업 횟수(설정 exec-policy, 기본 3·3) */
@@ -234,6 +234,9 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
   const out = (text: string, action: NextAction | null = null, why = '', blocked = false): NextStep =>
     ({ text, action, reason: action ? why : '', disabled: action !== null && (blocked || offline) });
   const { stage, running, last } = flow;
+  // 서버가 자동으로 넣은 job이 시작하지 못하면(저절로 풀리지 않는 등급 사유·10분 넘은 대기) 그 사유를 대기 문구에 붙인다(2026-12-03 reverify-stuck).
+  const claimWait = alerts.find((a) => a.key.startsWith('claim-wait:'))?.text;
+  const waiting = (text: string) => out(claimWait ? `${text.replace(/ Runner (실행|배정)을 기다립니다\.$/, '')} 아직 시작하지 못했습니다 — ${claimWait}` : text);
 
   if (stage === 'done') return out('완료된 Task입니다. 실행 · 검증 기록은 아래에서 확인합니다.');
   if (running) {
@@ -253,12 +256,12 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
     // 서버가 실제로 한 일(Attempt.autoRetry)만 따른다. 경고 종류(retry:·rework-limit:)로 짐작하지 않는다(2026-12-02 TASK-0001 ATT-0001-1).
     switch (last.autoRetry) {
       case 'scheduled': {
-        if (checkFailed) return out(`${head} 서버가 Task 검사 실패 내용을 ${dev}에게 전달하고 재작업을 새 시도로 자동 실행합니다. Runner 배정을 기다립니다.`);
+        if (checkFailed) return waiting(`${head} 서버가 Task 검사 실패 내용을 ${dev}에게 전달하고 재작업을 새 시도로 자동 실행합니다. Runner 배정을 기다립니다.`);
         const c = attemptCounters(attempts, verifications);
         return out(`${head} 서버가 자동으로 다시 시도합니다 (연속 실패 ${String(c.consecutiveFails)}/${String(limits.retry)}회).`);
       }
       case 'requested':
-        return out(`${head} 재실행 요청이 접수되어 Runner 배정을 기다립니다.`);
+        return waiting(`${head} 재실행 요청이 접수되어 Runner 배정을 기다립니다.`);
       case 'deciding':
         return out(`${head} 서버가 실행 정리를 마친 뒤 자동으로 다시 시도할지 정합니다.`);
       default: {
@@ -292,7 +295,7 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
       return out(`${v.id} BLOCKED — 차단 원인을 해결한 뒤 ${qa} ${label}를 요청합니다. BLOCKED는 자동으로 반복하지 않습니다.`,
         { op: 'run', kind: stage, label: `${qa} ${label} 요청` }, reason);
     }
-    return out(`${stage === 'qa' ? '개발' : '재작업'} 완료 — 서버가 ${qa} ${label}를 자동으로 요청합니다. Runner 실행을 기다립니다.`);
+    return waiting(`${stage === 'qa' ? '개발' : '재작업'} 완료 — 서버가 ${qa} ${label}를 자동으로 요청합니다. Runner 실행을 기다립니다.`);
   }
   if (stage === 'rework') {
     const c = attemptCounters(attempts, verifications);
@@ -301,7 +304,7 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
       return out(`${fail}자동 재작업 한도(${String(limits.rework)}회)를 넘었습니다. 실패 항목을 ${dev}에게 지시하고 재작업을 1회 실행할 수 있습니다. 기존 검증 결과는 그대로 보존됩니다.`,
         { op: 'rework', label: '재작업 지시 작성' }, reason);
     }
-    return out(`${fail}서버가 실패 항목을 ${dev}에게 전달하고 재작업을 새 시도로 자동 실행합니다 (자동 재작업 ${String(c.reworks)}/${String(limits.rework)}회). 기존 검증 결과는 그대로 보존됩니다.`);
+    return waiting(`${fail}서버가 실패 항목을 ${dev}에게 전달하고 재작업을 새 시도로 자동 실행합니다 (자동 재작업 ${String(c.reworks)}/${String(limits.rework)}회). 기존 검증 결과는 그대로 보존됩니다.`);
   }
   return out('Verification PASS — Completion Gate 조건을 확인합니다. 조건이 모두 충족되면 서버가 통합 확인 · 병합 뒤 자동으로 완료합니다.');
 }

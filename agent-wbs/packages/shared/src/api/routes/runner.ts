@@ -192,6 +192,11 @@ export const ClaimedJob = Type.Union(
       techConstraints: List(Type.Object({ id: c.Id, name: Text, level: AnyOf('must', 'ban', 'cond'), condition: Nullable(Type.String()) })),
       subagentDefs: List(Type.Object({ id: c.Id, defKey: Text, version: c.PositiveInt4, agent: c.Agent, role: Text })),
       /**
+       * Agent별 허용 모델(설정 → 허용 모델). 초안·부분 수정의 등급은 이 목록의 모델만 고른다(2026-12-03 reverify-stuck).
+       * 서버 초안 등록도 같은 목록으로 거부한다. 이미 발급한 job에는 없으므로 선택 항목이다.
+       */
+      allowedModels: Opt(Type.Object({ Claude: List(Type.String()), Codex: List(Type.String()) })),
+      /**
        * 「의견 다른 항목만 다시 판단」(resumeStep=rejudge, 2026-12-02 owner 결정). 승인 대기 초안 내용과 다시 물을 (Task, 규칙)·앞선 두 결론.
        * Runner는 이 초안으로 판단 대상 내용·관계를 만들어 두 Agent에게 한 번씩 묻고 submitRejudge로 보고한다.
        */
@@ -871,6 +876,18 @@ export const runnerOperations = [
     path: '/api/runner/holds',
     summary: '현재 Runner principal·epoch의 미해제 실행 보유. 읽기 전용 재시작 대조',
     responses: { 200: Type.Object({ holds: List(m.ExecutionHold) }) },
+  }),
+  operation({
+    ...runner,
+    id: 'getClaimWaits',
+    method: 'GET',
+    path: '/api/runner/jobs/waits',
+    summary: '시작하지 못하고 기다리는 job(저절로 풀리지 않는 등급 사유, 또는 10분 넘은 claim 거절)과 사람이 읽는 사유. Runner 로그용 읽기 전용',
+    responses: { 200: Type.Object({ items: List(Type.Object({
+      jobId: c.Id, kind: Type.String(), taskKey: Nullable(c.TaskKey), needsLead: Type.Boolean(), message: Type.String(), since: Nullable(c.Timestamp),
+    })) }) },
+    // 공통 인증이 epoch 헤더가 없거나 형식이 틀리면 400을 돌려준다(Codex 리뷰 P2).
+    errors: ['VALIDATION_FAILED'],
   }),
   operation({
     ...runner,

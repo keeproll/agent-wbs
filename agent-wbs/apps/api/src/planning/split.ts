@@ -10,6 +10,7 @@ import { assertEditable, assertVersion, changed, LEAD, lockGraph, lockTask, reco
 import { ApiError } from '../changes/http.ts';
 import { applyRegrade } from '../policy/service.ts';
 import { capPlanningGrade } from '../policy/effort-cap.ts';
+import { allowedModelProblem, allowedModels } from '../policy/allowed-models.ts';
 import { subagentDesignationAllowed } from '../policy/subagents-enabled.ts';
 import { judgedTasks } from '../policy/judged.ts';
 import { assertGradeChange, assertJob } from './jobs.ts';
@@ -129,8 +130,8 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
     const task = await lockTask(client, keyOf(request));
     await assertGradeChange(client, job.payload, task.id);
     // 등급 재판단 작업(M2-08 requestRejudge가 만든 estimate job의 policy.rejudge)의 대상 역할이면 결과를 applyRegrade로 저장한다(G§7.2, D-29).
-    const rejudgeRoles = ((job.payload as { policy?: { rejudge?: { targets?: { taskKey: string; roles: string[] }[] } } } | null)?.policy?.rejudge?.targets ?? [])
-      .find((target) => target.taskKey === task.task_key)?.roles ?? [];
+    const rejudge = (job.payload as { policy?: { rejudge?: { targets?: { taskKey: string; roles: string[] }[] } } } | null)?.policy?.rejudge;
+    const rejudgeRoles = (rejudge?.targets ?? []).find((target) => target.taskKey === task.task_key)?.roles ?? [];
     assertEditable(task);
     const before = await detailOf(client, task.task_key);
     const group = body.conflictGroup?.name ?? null;
@@ -154,6 +155,8 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
       const current = (await client.query<{ model_id: string; effort: string; reason: string; locked: boolean }>('select model_id,effort,reason,locked from task_grades where task=$1 and role=$2 for update', [task.id, role])).rows[0];
       // 팀장이 고정한 등급은 Planning 판단으로 바꾸지 않는다(G§7.1).
       if (current?.locked || (current?.model_id === grade.modelId && current.effort === grade.effort && current.reason === grade.reason)) continue;
+      // 역할을 지정한 재판단 job은 그 역할만 저장한다(Codex 리뷰 P1). 대상이 아닌 역할의 답은 같은 등급을 다시 말한 것일 뿐이다.
+      if (rejudge && !rejudgeRoles.includes(role)) continue;
       if (rejudgeRoles.includes(role)) {
         // 허용·매핑·최저선을 검사하고 이전→이후 등급을 「실행 등급」 이력에 남긴다(M2-08). 오류는 이 범위의 TaskError로 바꿔 답한다.
         try {
@@ -164,8 +167,16 @@ export function registerSplitRoutes(route: RouteFn, epochOf: (request: FastifyRe
         }
         continue;
       }
+      // 허용 밖 모델을 새로 저장하지 않는다(2026-12-03 reverify-stuck). 저장하면 실행이 MODEL_NOT_ALLOWED로 끝없이 거절된다.
+      // 모델·Effort를 그대로 두고 근거만 바꾸는 답만 막지 않는다. 그 등급은 재판단(rejudgeDisallowed)·claim 경고가 다룬다.
+      // 이때 effective_from은 그대로 둔다(Codex 리뷰 P1). 바꾸면 이미 맡긴 재판단 이력이 옛 것이 되어 같은 등급을 다시 유료 재판단에 맡긴다.
+      const sameGrade = current?.model_id === grade.modelId && current.effort === grade.effort;
+      const roleAgent = agentOf(role === 'dev' ? before.assigneeAgent : before.verifierAgent);
+      const problem = roleAgent && !sameGrade && allowedModelProblem(await allowedModels(client), roleAgent, grade.modelId);
+      if (problem) throw new TaskError('VALIDATION_FAILED', {}, [{ path: `grades.${role}.modelId`, rule: 'allowedModel', message: `${role === 'dev' ? '개발' : '검증'} 등급 — ${problem}` }]);
       await client.query(`insert into task_grades(project_id,task,role,model_id,effort,reason,locked,effective_from) values($1,$2,$3,$4,$5,$6,false,clock_timestamp())
-        on conflict (task,role) do update set model_id=excluded.model_id,effort=excluded.effort,reason=excluded.reason,effective_from=excluded.effective_from`,
+        on conflict (task,role) do update set model_id=excluded.model_id,effort=excluded.effort,reason=excluded.reason,
+          effective_from=case when task_grades.model_id=excluded.model_id and task_grades.effort=excluded.effort then task_grades.effective_from else excluded.effective_from end`,
       [projectId, task.id, role, grade.modelId, grade.effort, grade.reason]);
       await history({ kind: '등급', text: `${role} 등급 ${grade.modelId} ${grade.effort} — ${grade.reason}`, before: current ? `${current.model_id} ${current.effort}` : null, after: `${grade.modelId} ${grade.effort}`, ref: { field: `grades.${role}` } });
     }
