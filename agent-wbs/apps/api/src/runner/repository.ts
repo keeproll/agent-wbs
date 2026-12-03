@@ -326,7 +326,13 @@ export class RunnerRepository {
     await this.client.query('update task_attempts set model_id=$2,effort=$3,grade_adjust=$4 where id=$1', [a.id,model,effort,adjust]);
   }
   async alert(project: string | null, key: string, message: string, target: object = {}) {
-    const written = await this.client.query("insert into alerts(project_id,key,severity,target) values($1,$2,'warn',$3) on conflict do nothing", [project,key,{ ...target, message }]);
-    if (!written.rowCount && key.startsWith('retry:')) await repeatFailure(this.client, `fail|retry|${key.slice(6)}`);
+    // 같은 키가 열려 있으면 새 사유(target)로 갱신하고 확인을 푼다. 팀장이 확인한 경고가 열린 채 같은 사유가 다시 생기면
+    // 알림 목록(확인 안 한 것만)에서 빠진 채로 남아 화면 버튼이 사라졌다(2026-12-03 TASK-0001 rework-limit). policy·claim-wait·notify와 같은 방식.
+    const written = await this.client.query<{ id: string; inserted: boolean }>(`insert into alerts(project_id,key,severity,target) values($1,$2,'warn',$3)
+      on conflict (coalesce(project_id::text,'global'),key) where resolved_at is null do update set target=excluded.target,acknowledged_at=null
+      returning id,(xmax=0) inserted`, [project,key,{ ...target, message }]);
+    const row = written.rows[0];
+    if (row && !row.inserted && key.startsWith('retry:')) await repeatFailure(this.client, `fail|retry|${key.slice(6)}`);
+    if (row) deferChange(this.client, project, 'alert', { id: row.id });
   }
 }

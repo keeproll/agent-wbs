@@ -43,6 +43,18 @@ export function attempt(attemptKey: string, taskKey: string, kind: Attempt['kind
   };
 }
 
+/**
+ * 서버(execution/read.ts AUTO_RETRY)처럼 유효한 FAIL 판정의 QA·재검증 시도에도 autoRetry를 준다.
+ * 시험이 값을 직접 정했으면 그대로 둔다. 그 밖에는 이 Task의 rework-limit 경고가 있으면 멈춤(stopped), 없으면 자동 재작업 예정(scheduled).
+ * 무효 FAIL은 서버가 재작업을 만들지 않아 null이다.
+ */
+function withServerAutoRetry(a: Attempt, state: ExecState, key: string): Attempt {
+  if (a.autoRetry !== null || a.status === 'failed') return a;
+  const failed = (state.verifications[key] ?? []).some((v) => v.attemptId === a.id && v.result === 'FAIL' && !v.invalidated);
+  if (!failed) return a;
+  return { ...a, autoRetry: state.alerts.some((x) => x.key.startsWith('rework-limit:') && x.taskKey === key) ? 'stopped' : 'scheduled' };
+}
+
 export function verification(id: string, a: Attempt, result: Verification['result'], extra: Partial<Verification> = {}): Verification {
   return {
     // 저장 순번(seq)은 기본으로 그 시도 번호(검증은 시도 하나에 하나, 시도 순서대로 저장된다). 시험마다 덮어쓸 수 있다.
@@ -172,7 +184,7 @@ export async function execApi(page: Page, state: ExecState = demoState()): Promi
     const url = new URL(route.request().url());
     const key = taskOf(url, 3);
     const what = url.pathname.split('/')[4];
-    if (what === 'attempts') return json(route, 200, page1(state.attempts[key] ?? []));
+    if (what === 'attempts') return json(route, 200, page1((state.attempts[key] ?? []).map((a) => withServerAutoRetry(a, state, key))));
     if (what === 'verifications') return json(route, 200, page1(state.verifications[key] ?? []));
     if (what === 'messages') return json(route, 200, page1(state.messages[key] ?? []));
     const gate = state.gates[key];

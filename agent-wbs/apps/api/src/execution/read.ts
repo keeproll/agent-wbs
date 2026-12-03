@@ -43,12 +43,14 @@ const ATTEMPT_SUBAGENTS = `jsonb_build_object(
 const OPEN_JOB = "('queued','leased','started','reconcile')";
 /**
  * 실패 시도 뒤 서버의 다음 일(계약 Attempt.autoRetry). 서버가 실제로 한 일(새 job·인계·job 상태)만 보고 정한다.
+ * 실행 실패 시도와, 유효한 FAIL 판정을 보고한 QA·재검증 시도(결과 서비스가 같은 job에서 재작업으로 인계하거나 rework-limit으로 멈춘다)에 준다.
  * - scheduled: 이 시도의 job 보유가 새 job으로 인계됐고 그 job이 아직 열려 있다(runner/service.ts handover — 자동 재시도·자동 재작업).
  * - requested: 인계는 없지만 이 Task의 다른 실행 요청이 열려 있다(팀장 재실행 요청, runner/service.ts requestRun).
  * - deciding: 이 시도의 job이 아직 열려 있다. 실행 정리(releaseJob) 뒤 retryFailedAttempt가 정한다.
  * - stopped: 그 밖. 자동 재시도·재작업 한도(0 포함)에 닿아 서버가 멈췄다(경고 retry:·rework-limit:).
  */
-const AUTO_RETRY = `case when a.status<>'failed' then null
+const AUTO_RETRY = `case when a.status<>'failed' and not exists(select 1 from verifications v where v.attempt=a.id and v.result='FAIL'
+      and not exists(select 1 from verification_invalidations i where i.verification=v.id)) then null
     when exists(select 1 from execution_holds h join runner_jobs n on n.id=h.handed_to_job where h.job=a.job and n.state in ${OPEN_JOB}) then 'scheduled'
     when exists(select 1 from runner_jobs n where n.kind='attempt' and n.payload->>'taskKey'=t.task_key and n.id is distinct from a.job and n.state in ${OPEN_JOB}) then 'requested'
     when exists(select 1 from runner_jobs j where j.id=a.job and j.state in ${OPEN_JOB}) then 'deciding'
