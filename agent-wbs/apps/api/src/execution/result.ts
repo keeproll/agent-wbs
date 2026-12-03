@@ -7,6 +7,7 @@ import { enqueueIntegration, gateInput } from './gate.ts';
 import { deferChange } from '../changes/events.ts';
 import { repeatFailure } from '../notify/events.ts';
 import { checkPullRequest } from '../ci/pull-request.ts';
+import { deliveredByFiles, outputPathPattern } from './output-match.ts';
 
 export interface ResultReport {
   fence: number; summary: string; changedFiles: string[]; evidence: string[]; failure?: string; tokens?: number; pr?: number; prHead?: string;
@@ -75,6 +76,14 @@ export async function reportResult(client: PoolClient, attemptId: string, princi
       if (v.result === 'PASS') await client.query(`insert into defect_events(project_id,defect,kind,resolved_by_verification,detail)
         select $1,d.id,'resolved',$2,'{}' from defects d join verifications old on old.id=d.verification join task_attempts old_a on old_a.id=old.attempt
         where old_a.task=$3 and not exists(select 1 from defect_events e where e.defect=d.id and e.kind='resolved')`, [task.project_id,verification.id,task.id]);
+      // 경로가 없는 산출물(「DB 계약 대조 스크립트」 등)은 변경 파일로 대조할 수 없으므로 현재 근거의 검증 PASS를 제출로 본다(2026-12-03 owner 결정).
+      if (v.result === 'PASS') {
+        const outputs = (await client.query<{ id: string; name: string }>('select id,name from task_outputs where task=$1 and not delivered',[task.id])).rows;
+        for (const output of outputs) if (outputPathPattern(output.name) === null) {
+          await client.query('update task_outputs set delivered=true,delivered_attempt=$2 where id=$1',[output.id,a.id]);
+          await repo.historyEvent(task,'산출물 제출 — 검증 PASS로 확인',{ attemptId:a.id,verificationId:verification.id,name:output.name });
+        }
+      }
     }
     // 원본 registerQa처럼 PASS·BLOCKED에서 보고한 새 결함은 반영하지 않는다.
     for (const defect of v.result === 'FAIL' ? v.defects : []) {
@@ -92,7 +101,7 @@ export async function reportResult(client: PoolClient, attemptId: string, princi
     await client.query('update task_attempts set head_sha=$2 where id=$1', [a.id,head]);
     await client.query('update tasks set execution_head_sha=$2 where id=$1',[task.id,head]);
     const outputs = (await client.query<{ id: string; name: string }>('select id,name from task_outputs where task=$1 and not delivered',[task.id])).rows;
-    for (const output of outputs) if (body.changedFiles.some(path => path === output.name || output.name.includes('*') && path.startsWith(output.name.split('*')[0] ?? ''))) {
+    for (const output of outputs) if (deliveredByFiles(output.name,body.changedFiles)) {
       await client.query('update task_outputs set delivered=true,delivered_attempt=$2 where id=$1',[output.id,a.id]);
       await repo.historyEvent(task,'산출물 제출',{ attemptId:a.id,name:output.name });
     }
