@@ -219,17 +219,17 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     expect(n.text).toBe('v-A-2 BLOCKED — 차단 원인을 해결한 뒤 Codex QA를 요청합니다. BLOCKED는 자동으로 반복하지 않습니다.');
     expect(n.action).toEqual({ op: 'run', kind: 'qa', label: 'Codex QA 요청' });
   });
-  it('QA FAIL 뒤 재작업은 자동(카운터 표시)', () => {
+  it('QA FAIL 뒤 서버가 재작업을 넣었으면(scheduled) 자동(카운터 표시)', () => {
     const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
-    const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z');
+    const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z', { autoRetry: 'scheduled' });
     const v = vf(qa, 'FAIL');
     const n = nextStep({ ...base, flow: flowOf(T, [dev, qa], [v]), attempts: [dev, qa], verifications: [v] });
     expect(n.text).toBe('v-A-2 FAIL — 서버가 실패 항목을 Claude에게 전달하고 재작업을 새 시도로 자동 실행합니다 (자동 재작업 1/3회). 기존 검증 결과는 그대로 보존됩니다.');
     expect(n.action).toBeNull();
   });
-  it('재작업 한도 알림이 있으면 재작업 지시 작성 버튼(1회)', () => {
+  it('재작업 한도에 닿아 서버가 멈췄으면(stopped) 재작업 지시 작성 버튼(1회)', () => {
     const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
-    const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z');
+    const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z', { autoRetry: 'stopped' });
     const v = vf(qa, 'FAIL');
     const alerts = [{ key: 'rework-limit:uuid', text: '자동 재작업 한도를 넘었습니다.' }];
     const n = nextStep({ ...base, alerts, flow: flowOf(T, [dev, qa], [v]), attempts: [dev, qa], verifications: [v] });
@@ -251,10 +251,17 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     // 팀장 요청 대기 중이면 버튼 없음, 서버가 자동 재작업을 넣었으면 자동 문구.
     expect(step('requested')).toMatchObject({ action: null, text: 'v-A-2 FAIL — 재작업 요청이 접수되어 Runner 배정을 기다립니다. 기존 검증 결과는 그대로 보존됩니다.' });
     expect(step('scheduled', 3)).toMatchObject({ action: null, text: expect.stringContaining('자동 실행합니다 (자동 재작업 1/3회)') });
-    // 옛 서버(autoRetry 없음): 경고가 없어도 한도(0)에 닿았으면 「1/0회 자동 실행」 대신 버튼.
-    const old = step(null);
-    expect(old.action).toEqual({ op: 'rework', label: '재작업 지시 작성' });
-    expect(old.text).not.toContain('자동 실행합니다');
+  });
+  it('Codex 리뷰(PR #62): 무효 FAIL은 서버가 재작업을 만들지 않아 autoRetry가 없다 — 한도 0·경고 유무와 상관없이 재작업 버튼·자동 실행 문구 없음', () => {
+    // 서버는 무효 FAIL에서 Task를 QA·재검증 단계에 두고 재작업 요청(kind rework)을 거부한다. 화면이 FAIL 수·한도·경고로 짐작해 버튼을 만들면 안 된다.
+    const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
+    const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z', { autoRetry: null });
+    const v = { ...vf(qa, 'FAIL'), invalidated: true };
+    for (const alerts of [[], [{ key: 'rework-limit:uuid', text: '자동 재작업 한도를 넘었습니다.' }]]) {
+      const n = nextStep({ ...base, alerts, limits: { retry: 1, rework: 0 }, flow: flowOf(T, [dev, qa], [v]), attempts: [dev, qa], verifications: [v] });
+      expect(n.action).toBeNull();
+      expect(n.text).not.toContain('자동 실행합니다');
+    }
   });
   it('실행 실패: 서버가 자동 재시도를 넣었으면(scheduled) 버튼 없음, 멈췄으면(stopped) 재실행 버튼', () => {
     const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { failure: 'CLI 종료 코드 1' });
@@ -356,7 +363,7 @@ describe('검증 순서(리뷰 #7: API는 id 순서라 서버 저장 순번 seq�
     const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
     const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z');
     const rw = at('A-3', 'rework', 'completed', '2026-11-01T02:00:00Z');
-    const rv = at('A-4', 'reverify', 'completed', '2026-11-01T03:00:00Z');
+    const rv = at('A-4', 'reverify', 'completed', '2026-11-01T03:00:00Z', { autoRetry: 'stopped' });
     const old = { ...vf(qa, 'FAIL'), id: 'v-old', seq: 1, at: '2026-11-01T03:00:02.300Z' };
     const latest = { ...vf(rv, 'FAIL'), id: 'v-new', seq: 2, at: '2026-11-01T03:00:00.000Z' };
     const f = flowOf({ ...T, lifecycleStatus: 'rework' }, [rv, dev, rw, qa], [latest, old]);
