@@ -57,7 +57,7 @@ try {
       process.stdout.write('Runner 토큰을 폐기했습니다.\n');
       break;
     }
-    default: throw new JobsError('명령: unlock-login [--forget-devices] | devices list | devices revoke <기기 ID|all> | runner-token <ID> <공개키 파일> | revoke-runner(표준 입력) | jobs open | jobs reissue | grades list | grades set | grades unset | task-grades replace-model');
+    default: throw new JobsError('명령: unlock-login [--forget-devices] | devices list | devices revoke <기기 ID|all> | runner-token <ID> <공개키 파일> | revoke-runner(표준 입력) | jobs open | jobs reissue | grades list | grades set | grades unset | task-grades replace-model | task-grades rejudge-disallowed');
   }
 } catch (error) {
   process.stderr.write(error instanceof JobsError ? `${error.message}\n` : '관리 명령 실패: 명령·입력·DB 연결 상태를 확인하세요.\n');

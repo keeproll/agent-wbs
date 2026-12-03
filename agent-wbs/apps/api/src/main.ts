@@ -59,14 +59,16 @@ try {
   if (!isStopping() && config.lan && config.origin.startsWith('http:')) {
     app.log.warn('LAN 평문 HTTP에서는 같은 네트워크의 사용자가 PIN과 세션을 볼 수 있습니다. HTTPS를 사용하세요.');
   }
-  // 연결을 기다리는 동안 종료 신호를 받았으면 열지 않는다.
-  if (!isStopping()) await app.listen({ host: config.host, port: config.port });
   // 허용 해제 뒤에 남은 허용 밖 등급을 Planning 재판단에 맡긴다(2026-12-03 reverify-stuck). 실패해도 서버는 계속 연다.
+  // claim을 받기 전(listen 전)에 판단한다. 대량이면 job을 만들지 않고 팀장 경고로 보류한다(Codex 재리뷰).
   if (!isStopping()) {
     await startupRejudge(pool).then((result) => {
       if (result.targets) app.log.warn({ jobId: result.jobId, targets: result.targets }, '허용 모델이 아닌 등급을 Planning 재판단에 맡김');
+      if (result.held) app.log.warn({ grades: result.held }, '허용 해제된 모델 등급이 많아 자동 재판단을 보류함 — 팀장 결정 필요');
     }, (error: unknown) => { app.log.error({ err: error }, '허용 밖 등급 재판단 요청 실패'); });
   }
+  // 연결을 기다리는 동안 종료 신호를 받았으면 열지 않는다.
+  if (!isStopping()) await app.listen({ host: config.host, port: config.port });
 } catch (error) {
   // 종료 신호 때문에 중단된 것은 실패가 아니다.
   if (!isStopping()) {

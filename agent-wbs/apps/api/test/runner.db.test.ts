@@ -889,6 +889,106 @@ describe('runner 실제 PostgreSQL 검증', () => {
     expect(claimedReverify.json().job.payload.kind).toBe('reverify');
   });
 
+  // Codex 재리뷰 6: 최대 Effort 상한(high)을 넘는 xhigh 등급도 대체에 성공해, 대체 뒤 실행이 EFFORT_LIMIT로 거절됐다.
+  test('일괄 대체는 최대 Effort 상한을 넘는 등급이 있으면 dry-run·--apply 모두 거부하고 아무것도 바꾸지 않는다', async () => {
+    await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['high', 'xhigh', 'max'] }] });
+    await owner.query("update agent_models set allowed=(model_id='gpt-6.2-sol') where agent='Codex'");
+    const t = await task();
+    await owner.query("update task_grades set model_id='gpt-6.2-sol' where task=$1 and role='dev'", [t.id]);
+    await owner.query("update task_grades set effort='xhigh' where task=$1 and role='qa'", [t.id]);
+    const before = (await owner.query('select role::text,model_id,effort,reason from task_grades where task=$1 order by role', [t.id])).rows;
+    const saved = process.env.AWBS_AGENT_MAX_EFFORT;
+    process.env.AWBS_AGENT_MAX_EFFORT = 'high';
+    try {
+      for (const extra of [[], ['--apply']]) {
+        await expect(taskGradesCommand(pool, ['replace-model', '--agent', 'Codex', '--from', 'gpt-6.1-sol', '--to', 'gpt-6.2-sol', '--keep-effort', '--reason', '시험', ...extra], () => undefined))
+          .rejects.toThrow(`대체하면 실행할 수 없는 등급이 1개 있어 아무것도 바꾸지 않았습니다.\n${t.key} 검증 gpt-6.2-sol · xhigh: 최대 Effort 상한(high)을 넘습니다`);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.AWBS_AGENT_MAX_EFFORT; else process.env.AWBS_AGENT_MAX_EFFORT = saved;
+    }
+    expect((await owner.query('select role::text,model_id,effort,reason from task_grades where task=$1 order by role', [t.id])).rows).toEqual(before);
+    expect((await owner.query("select count(*)::int n from task_history where actor='시스템(owner 결정)'")).rows).toEqual([{ n: 0 }]);
+  });
+
+  /*
+   * Codex 재리뷰: 대체 명령보다 새 서버 기동이 먼저면 기동 점검이 104건을 곧바로 유료 재판단 job에 맡겼고, 그 job 때문에 대체 명령도 거부됐다.
+   * 고친 뒤: 자동 재판단 대상 Task가 많으면(AUTO_REJUDGE_MAX_TASKS 초과) 기동·claim 모두 job을 만들지 않고 팀장 경고로 결정을 받는다.
+   */
+  describe('대량 자동 재판단 보류', () => {
+    async function many(n: number) {
+      await post('models', { agent: 'Codex', models: [{ id: 'gpt-6.1-sol', label: '6.1', efforts: ['high', 'xhigh', 'max'] }, { id: 'gpt-6.2-sol', label: '6.2', efforts: ['high', 'xhigh', 'max'] }] });
+      await owner.query("update agent_models set allowed=true where model_id in ('gpt-6.1-sol','gpt-6.2-sol')");
+      const tasks = [];
+      for (let i = 0; i < n; i++) tasks.push(await task());
+      // 개발 등급은 허용 모델, 검증 등급만 허용 해제 모델(운영과 같은 모양).
+      await owner.query("update task_grades set model_id='gpt-6.2-sol' where role='dev'");
+      return tasks;
+    }
+    const estimates = async () => (await owner.query("select count(*)::int n from runner_jobs where kind='estimate'")).rows[0] as { n: number };
+    const hold = async () => (await owner.query("select severity,target from alerts where key='rejudge-hold:model_disallowed' and resolved_at is null")).rows as { severity: string; target: { message: string } }[];
+
+    test('기동이 대체 명령보다 먼저여도 재판단 job을 만들지 않고 경고로 결정을 받으며, claim도 job을 만들지 않고, 대체 명령은 막히지 않는다', async () => {
+      const tasks = await many(11);
+      const first = tasks[0];
+      if (!first) throw new Error('Task 없음');
+      // 첫 Task는 개발 등급도 허용 해제 모델이다(그 Task의 개발 job이 거절된다). 등급 12건·Task 11개.
+      await owner.query("update task_grades set model_id='gpt-6.1-sol' where task=$1 and role='dev'", [first.id]);
+      expect((await request(first.key)).statusCode).toBe(202);
+      await owner.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0, held: 12 });
+      expect(await estimates()).toEqual({ n: 0 });
+      const alerts = await hold();
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ severity: 'warn' });
+      expect(alerts[0]?.target.message).toBe('팀장 확인 필요 — 허용 해제된 모델 등급 12건(Task 11개)의 자동 재판단을 보류했습니다. 재판단하면 유료 호출이 약 13~26회 생깁니다. '
+        + '관리 명령으로 재판단(task-grades rejudge-disallowed --apply) 또는 같은 Agent 허용 모델로 대체(task-grades replace-model)를 선택하세요.');
+      // 다시 기동해도, claim이 와도 job을 만들지 않는다(claim은 Task 하나씩 부르므로 전체 수로 판단해야 한다).
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0, held: 12 });
+      for (let i = 0; i < 2; i++) expect((await claim()).statusCode).toBe(204);
+      expect(await estimates()).toEqual({ n: 0 });
+      expect(await hold()).toHaveLength(1);
+      const job = ((await owner.query("select id from runner_jobs where kind='attempt'")).rows[0] as { id: string }).id;
+      const wait = ((await owner.query('select target from alerts where key=$1 and resolved_at is null', [`claim-wait:${job}`])).rows[0] as { target: { message: string } }).target.message;
+      expect(wait).toContain('자동 재판단을 보류했습니다(허용 해제된 모델 등급이 많아 팀장 결정이 필요합니다). 경고 목록의 「자동 재판단 보류」를 확인하세요.');
+      expect(wait).not.toContain('맡겼습니다');
+      // 대체 명령은 막히지 않고, 끝나면 보류 경고가 닫히며 claim이 성공한다.
+      let out = '';
+      await taskGradesCommand(pool, ['replace-model', '--agent', 'Codex', '--from', 'gpt-6.1-sol', '--to', 'gpt-6.2-sol', '--keep-effort', '--reason', '설계 문서 예시', '--apply'], (text) => { out += text; });
+      expect(out).toContain('적용했습니다: 등급 12행 변경');
+      expect(await hold()).toHaveLength(0);
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+      const claimed = await claim();
+      expect(claimed.statusCode, claimed.body).toBe(200);
+      expect(await estimates()).toEqual({ n: 0 });
+    });
+
+    test('팀장이 재판단을 고르면 관리 명령이 보류를 풀고 job 하나에 모두 맡긴다(dry-run은 바꾸지 않음). 상한 이하면 자동으로 맡긴다', async () => {
+      await many(11);
+      await owner.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+      expect(await startupRejudge(pool)).toMatchObject({ held: 11 });
+      let dry = '';
+      await taskGradesCommand(pool, ['rejudge-disallowed'], (text) => { dry += text; });
+      expect(dry).toBe(['허용 해제된 모델 등급 중 재판단을 맡기지 않은 것: 11건(Task 11개)',
+        '재판단하면 Planning 재판단 job 1개, 유료 호출 약 13~26회(추정 2회 + Task마다 등급 판단 1회, 형식 수정 시 최대 2배)',
+        'dry-run: 맡기지 않았습니다. 맡기려면 같은 명령 끝에 --apply를 붙이세요.', ''].join('\n'));
+      expect(await estimates()).toEqual({ n: 0 });
+      let applied = '';
+      await taskGradesCommand(pool, ['rejudge-disallowed', '--apply'], (text) => { applied += text; });
+      expect(applied).toContain('맡겼습니다: Planning 재판단 job 1개(등급 11건).');
+      expect(await estimates()).toEqual({ n: 1 });
+      expect(await hold()).toHaveLength(0);
+      expect(await startupRejudge(pool)).toEqual({ jobId: null, targets: 0 });
+    });
+
+    test('자동 재판단 대상 Task가 상한(10개) 이하면 기존처럼 job 하나에 맡긴다', async () => {
+      await many(10);
+      await owner.query("update agent_models set allowed=false where model_id='gpt-6.1-sol'");
+      expect(await startupRejudge(pool)).toEqual({ jobId: expect.any(String), targets: 10 });
+      expect(await hold()).toHaveLength(0);
+    });
+  });
+
   // Codex 리뷰 P2: 재판단 요청을 만들지 못했는데도 「맡겼습니다」라고 안내했다.
   test('허용 해제 모델의 재판단 요청을 만들지 못하면 경고는 그렇게 말하고, claim은 계속 거절로 끝난다', async () => {
     const t = await task();

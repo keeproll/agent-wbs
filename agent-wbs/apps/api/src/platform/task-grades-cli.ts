@@ -1,7 +1,7 @@
 import type { Pool } from '@awbs/db';
 import { AGENTS, type Agent } from '@awbs/shared';
 import { ApiError } from '../changes/http.ts';
-import { replaceDisallowedModel, type ReplaceModelResult } from '../policy/service.ts';
+import { pendingDisallowed, rejudgeCalls, rejudgeDisallowed, rejudgeTaskCount, replaceDisallowedModel, type ReplaceModelResult } from '../policy/service.ts';
 import { inEpoch } from './transaction.ts';
 import { JobsError } from './jobs.ts';
 
@@ -18,6 +18,8 @@ import { JobsError } from './jobs.ts';
 const USAGE = [
   '명령: task-grades replace-model --agent <Claude|Codex> --from <허용 해제 모델> --to <허용 모델> --keep-effort --reason <사유> [--apply]',
   '      허용 해제 모델을 쓰는 Task 등급을 같은 Agent의 허용 모델로, Effort 그대로 바꿉니다(팀장 고정 등급은 건너뜀). 기본은 dry-run(바꾸지 않음).',
+  '      task-grades rejudge-disallowed [--apply]',
+  '      대량이라 보류된 자동 재판단을 팀장 결정으로 맡깁니다(유료). 기본은 dry-run(예상 호출 수만 보임).',
 ].join('\n');
 
 interface Parsed { agent: Agent; from: string; to: string; reason: string; apply: boolean }
@@ -74,7 +76,31 @@ function summary(rows: ReplaceModelResult['changed']): string {
   }).join(', ');
 }
 
-export async function taskGradesCommand(pool: Pool, args: readonly string[], write: (text: string) => void): Promise<ReplaceModelResult> {
+/**
+ * `task-grades rejudge-disallowed [--apply]`: 대량이라 자동으로 맡기지 않은(보류한) 허용 해제 모델 재판단을 팀장 결정으로 맡긴다(Codex 재리뷰).
+ * 기본은 dry-run(대상 수·예상 유료 호출 수만). --apply면 상한 없이 job 하나에 모두 싣는다(rejudgeDisallowed force).
+ */
+async function rejudgeCommand(pool: Pool, args: readonly string[], write: (text: string) => void): Promise<void> {
+  if (args.length > 1 || (args.length === 1 && args[0] !== '--apply')) throw new JobsError(USAGE);
+  const apply = args[0] === '--apply';
+  const state = (await pool.query<{ epoch: number; cleanup_status: string }>('select epoch,cleanup_status from system_state where id=1')).rows[0];
+  if (!state) throw new JobsError('system_state가 없습니다. 서버 초기화(seed)를 먼저 하세요.');
+  if (state.cleanup_status !== 'none') throw new JobsError('프로젝트 초기화 정리 중입니다. 정리가 끝난 뒤 다시 실행하세요.');
+  const result = await inEpoch(pool, state.epoch, async (client) => {
+    const pending = await pendingDisallowed(client);
+    const done = apply && pending.length ? await rejudgeDisallowed(client, { why: '팀장 결정(관리 명령) — 대량 자동 재판단 보류를 풀고 재판단', force: true }) : null;
+    return { grades: pending.length, tasks: rejudgeTaskCount(pending), done };
+  }, apply);
+  const calls = rejudgeCalls(result.tasks);
+  write(`허용 해제된 모델 등급 중 재판단을 맡기지 않은 것: ${String(result.grades)}건(Task ${String(result.tasks)}개)\n`);
+  if (!result.grades) { write('맡길 등급이 없습니다.\n'); return; }
+  write(`재판단하면 Planning 재판단 job 1개, 유료 호출 약 ${String(calls.min)}~${String(calls.max)}회(추정 2회 + Task마다 등급 판단 1회, 형식 수정 시 최대 2배)\n`);
+  if (result.done) write(`맡겼습니다: Planning 재판단 job 1개(등급 ${String(result.done.targets)}건).\n`);
+  else write('dry-run: 맡기지 않았습니다. 맡기려면 같은 명령 끝에 --apply를 붙이세요.\n');
+}
+
+export async function taskGradesCommand(pool: Pool, args: readonly string[], write: (text: string) => void): Promise<ReplaceModelResult | undefined> {
+  if (args[0] === 'rejudge-disallowed') { await rejudgeCommand(pool, args.slice(1), write); return undefined; }
   const parsed = parseTaskGrades(args);
   const state = (await pool.query<{ epoch: number; cleanup_status: string }>('select epoch,cleanup_status from system_state where id=1')).rows[0];
   if (!state) throw new JobsError('system_state가 없습니다. 서버 초기화(seed)를 먼저 하세요.');

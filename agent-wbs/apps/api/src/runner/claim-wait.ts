@@ -1,7 +1,7 @@
 import type { PoolClient } from '@awbs/db';
 import { roleOf, type AttemptKind } from '@awbs/shared';
 import { deferChange } from '../changes/events.ts';
-import { rejudgeAsked, rejudgeDisallowed } from '../policy/service.ts';
+import { rejudgeAsked, rejudgeDisallowed, rejudgeHeld } from '../policy/service.ts';
 import type { Job, RunnerRepository, Task } from './repository.ts';
 
 /*
@@ -131,7 +131,9 @@ export async function recordClaimRejection(repo: RunnerRepository, job: Job, tas
     // 재판단을 실제로 맡긴 기록이 없으면 「맡겼습니다」라고 말하지 않는다(Codex 리뷰 P2: 요청 생성 실패를 삼키고 맡겼다고 안내했다).
     // 같은 사유의 다음 claim도 이 기록으로 판단하므로 문장이 되돌아가지 않는다. 다음 서버 기동 점검이 맡기면 그때 문장이 바뀐다.
     const asked = stuck.includes('MODEL_NOT_ALLOWED') && task && role ? (await rejudgeAsked(client, [task.id])).has(`${task.id}:${role}`) : true;
-    const action = !asked
+    const action = !asked && await rejudgeHeld(client)
+      ? '자동 재판단을 보류했습니다(허용 해제된 모델 등급이 많아 팀장 결정이 필요합니다). 경고 목록의 「자동 재판단 보류」를 확인하세요.'
+      : !asked
       ? '자동 재판단을 요청하지 못했습니다. Task 실행 등급 또는 허용 모델 설정을 확인하세요.'
       : stuck.includes('MODEL_NOT_ALLOWED')
       ? 'Planning Agent에게 허용 모델로 등급 재판단을 맡겼습니다. 재판단이 끝나면 자동으로 이어 갑니다. 재판단이 실패하거나 급하면 Task 실행 등급을 허용 모델로 바꾸거나 설정의 허용 모델을 확인하세요.'

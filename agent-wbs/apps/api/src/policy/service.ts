@@ -1,13 +1,13 @@
 import { execPolicyToApi, type ExecPolicyRow, type PoolClient } from '@awbs/db';
 import {
-  belowFloor, DEFAULT_EXEC_POLICY, effortLevel, floorOf, gradeError,
+  belowFloor, DEFAULT_EXEC_POLICY, effortLevel, floorOf, gradeError, overEffortCap,
   type Agent, type AttemptKind, type ModelSettings, type ResolveResult, type TaskStatus,
 } from '@awbs/shared';
 import { canonicalJson, ChangeBatch, deferChange, iso } from '../changes/events.ts';
 import { ApiError, assertSameVersion, invalid, isUuid, json } from '../changes/http.ts';
 import { requestEstimate } from '../planning/estimate.ts';
 import { writeResumeRegrade } from './resume.ts';
-import { capPlanningGrade } from './effort-cap.ts';
+import { capPlanningGrade, effortCap } from './effort-cap.ts';
 import { DEFAULT_SUBAGENTS_ENABLED } from './subagents-enabled.ts';
 import { resolveGrade } from '../runner/service.ts';
 import { RunnerRepository } from '../runner/repository.ts';
@@ -306,20 +306,80 @@ export async function rejudgeAsked(client: Pick<PoolClient, 'query'>, taskIds: r
  *   재판단이 실패해 등급이 그대로면 claim 경고(「팀장 확인 필요」)로 팀장이 고친다.
  * - 대상 전체를 job 하나(estimate)에 싣는다. 서버 기동·초기 WBS 승인·claim 거절이 부른다.
  */
-export async function rejudgeDisallowed(client: PoolClient, options: { taskIds?: readonly string[]; why: string }): Promise<{ jobId: string | null; targets: number }> {
+export async function rejudgeDisallowed(client: PoolClient, options: { taskIds?: readonly string[]; why: string; force?: boolean }): Promise<{ jobId: string | null; targets: number; held?: number }> {
   // 허용 모델 저장(putModels)과 같은 행을 먼저 잡아 동시에 같은 등급을 두 번 맡기지 않는다.
   await appRow(client, true);
-  const { grades, catalogs } = await gradeState(client);
-  const scoped = options.taskIds ? grades.filter((g) => options.taskIds?.includes(g.taskId)) : grades;
-  const found = gradesToRejudge(scoped, catalogs, (await execRow(client)).floors).filter((item) => item.reason === 'MODEL_NOT_ALLOWED');
-  if (!found.length) return { jobId: null, targets: 0 };
-  const asked = await rejudgeAsked(client, [...new Set(found.map((item) => item.taskId))]);
-  const targets = found.filter((item) => !asked.has(`${item.taskId}:${item.role}`));
+  const pending = await pendingDisallowed(client);
+  // 대량이면 자동으로 맡기지 않는다(Codex 재리뷰). claim은 Task 하나씩 부르므로 범위가 아니라 전체 미요청 수로 판단한다.
+  if (!options.force && rejudgeTaskCount(pending) > AUTO_REJUDGE_MAX_TASKS) {
+    await holdRejudge(client, pending);
+    return { jobId: null, targets: 0, held: pending.length };
+  }
+  await releaseRejudgeHold(client);
+  const targets = options.taskIds ? pending.filter((item) => options.taskIds?.includes(item.taskId)) : pending;
   if (!targets.length) return { jobId: null, targets: 0 };
   const changes = new ChangeBatch();
   const jobId = await requestRejudge(client, changes, targets, 'model_disallowed', options.why, '시스템');
   await changes.emit(client);
   return { jobId, targets: targets.length };
+}
+
+/* ───────────── 대량 자동 재판단 보류(Codex 재리뷰 2026-12-03) ───────────── */
+
+/**
+ * 자동 재판단(서버 기동·claim 거절·초기 WBS 승인)이 한 번에 맡길 수 있는 Task 수의 상한. 넘으면 job을 만들지 않고 팀장 결정을 받는다.
+ * 왜 10: 재판단 job 하나의 유료 호출은 추정 2회 + Task마다 1회라, 10개면 12회(형식 수정까지 24회)로 평소 Planning 작업 한 번과 비슷한 규모다.
+ * 그보다 많으면 사고(운영: 설계 문서 예시 모델이 104건에 들어감)일 가능성이 커서, 106~212회 같은 지출을 사람 결정 없이 예약하지 않는다.
+ * 설정 값으로 두지 않는다: 안전 장치이고, 넘으면 관리 명령으로 명시적으로 진행할 수 있다.
+ * 팀장이 설정 화면에서 모델 허용을 해제하는 명시적 경로(putModels)는 이 상한을 쓰지 않는다(팀장 결정 자체이므로).
+ */
+export const AUTO_REJUDGE_MAX_TASKS = 10;
+export const REJUDGE_HOLD_KEY = 'rejudge-hold:model_disallowed';
+
+/** 허용 해제 모델을 쓰는데 아직 재판단을 맡기지 않은 등급(전체). */
+export async function pendingDisallowed(client: PoolClient): Promise<Rejudge[]> {
+  const { grades, catalogs } = await gradeState(client);
+  const found = gradesToRejudge(grades, catalogs, (await execRow(client)).floors).filter((item) => item.reason === 'MODEL_NOT_ALLOWED');
+  if (!found.length) return [];
+  const asked = await rejudgeAsked(client, [...new Set(found.map((item) => item.taskId))]);
+  return found.filter((item) => !asked.has(`${item.taskId}:${item.role}`));
+}
+
+export const rejudgeTaskCount = (items: readonly { taskId: string }[]) => new Set(items.map((item) => item.taskId)).size;
+
+/** 재판단 유료 호출 예상: 추정 2회(두 Agent) + Task마다 등급 판단 1회. 형식 수정이 붙으면 최대 2배. */
+export const rejudgeCalls = (tasks: number) => ({ min: 2 + tasks, max: 2 * (2 + tasks) });
+
+async function holdRejudge(client: PoolClient, pending: readonly Rejudge[]) {
+  const tasks = rejudgeTaskCount(pending);
+  const calls = rejudgeCalls(tasks);
+  const message = `팀장 확인 필요 — 허용 해제된 모델 등급 ${String(pending.length)}건(Task ${String(tasks)}개)의 자동 재판단을 보류했습니다. `
+    + `재판단하면 유료 호출이 약 ${String(calls.min)}~${String(calls.max)}회 생깁니다. `
+    + '관리 명령으로 재판단(task-grades rejudge-disallowed --apply) 또는 같은 Agent 허용 모델로 대체(task-grades replace-model)를 선택하세요.';
+  const project = (await client.query<{ project_id: string }>('select project_id from tasks where id=$1', [pending[0]?.taskId])).rows[0]?.project_id ?? null;
+  const open = (await client.query<{ id: string; target: { message?: string } | null }>(
+    'select id,target from alerts where project_id is not distinct from $1 and key=$2 and resolved_at is null for update', [project, REJUDGE_HOLD_KEY])).rows[0];
+  const target = JSON.stringify({ message, grades: pending.length, tasks, calls });
+  if (open) {
+    if (open.target?.message === message) return;
+    await client.query("update alerts set severity='warn',target=$2::jsonb,acknowledged_at=null where id=$1", [open.id, target]);
+    deferChange(client, project, 'alert', { id: open.id });
+    return;
+  }
+  const id = (await client.query<{ id: string }>("insert into alerts(project_id,key,severity,target) values($1,$2,'warn',$3::jsonb) on conflict do nothing returning id",
+    [project, REJUDGE_HOLD_KEY, target])).rows[0]?.id;
+  if (id) deferChange(client, project, 'alert', { id });
+}
+
+async function releaseRejudgeHold(client: Pick<PoolClient, 'query'>) {
+  const rows = (await client.query<{ id: string; project_id: string | null }>(
+    'update alerts set resolved_at=clock_timestamp() where key=$1 and resolved_at is null returning id,project_id', [REJUDGE_HOLD_KEY])).rows;
+  for (const row of rows) deferChange(client, row.project_id, 'alert', { id: row.id });
+}
+
+/** 대량 자동 재판단 보류 경고가 열려 있는지(claim 경고 문장이 쓴다). */
+export async function rejudgeHeld(client: Pick<PoolClient, 'query'>): Promise<boolean> {
+  return ((await client.query('select 1 from alerts where key=$1 and resolved_at is null limit 1', [REJUDGE_HOLD_KEY])).rowCount ?? 0) > 0;
 }
 
 /* ───────────── 허용 해제 모델의 1회 일괄 대체(owner 결정 2026-12-03) ───────────── */
@@ -371,10 +431,13 @@ export async function replaceDisallowedModel(client: PoolClient, input: ReplaceM
   if (open.length) throw refuse(`재판단·추정 job이 끝나지 않은 Task가 있습니다(${open.slice(0, 5).join(', ')}${open.length > 5 ? ` 외 ${String(open.length - 5)}개` : ''}). 끝난 뒤 다시 실행하세요.`, 'INVALID_TRANSITION');
 
   const floors = (await execRow(client)).floors;
+  const cap = effortCap();
   const problems = targets.flatMap((g) => {
     const grade = { modelId: input.to, effort: g.effort };
     const error = gradeError(catalogs[input.agent], grade);
     if (error) return [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: ${error === 'EFFORT_NOT_REPORTED' ? `${input.to}에서 보고된 Effort가 아닙니다` : `실행에 쓸 수 없는 등급입니다(${error})`}`];
+    // 최대 Effort 상한(B-5)을 넘으면 실행이 EFFORT_LIMIT로 거절된다(Codex 재리뷰). --keep-effort이므로 몰래 낮추지 않고 거부한다.
+    if (overEffortCap(input.agent, grade, cap)) return [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: 최대 Effort 상한(${cap})을 넘습니다`];
     const floor = floorOf(g.role, { primaryDomain: g.primaryDomain, relatedDomains: g.relatedDomains, devLevel: g.devLevel }, floors);
     return belowFloor(input.agent, { ...grade, locked: false }, floor) === false ? [] : [`${g.taskKey} ${g.role === 'dev' ? '개발' : '검증'} ${input.to} · ${g.effort}: 최저선 아래이거나 최저선을 판정할 수 없습니다`];
   });
@@ -408,6 +471,8 @@ export async function replaceDisallowedModel(client: PoolClient, input: ReplaceM
       JSON.stringify({ key: 'models', replace: 'owner_bulk', agent: input.agent, from: input.from, to: input.to, skippedLocked: skippedLocked.length })]);
   changes.add(project, 'settings', { key: 'models' });
   await changes.emit(client);
+  // 대체로 대량 보류 사유가 사라졌으면 보류 경고를 닫는다(남은 수가 상한 이하면 다음 기동·claim이 기존대로 맡긴다).
+  if (rejudgeTaskCount(await pendingDisallowed(client)) <= AUTO_REJUDGE_MAX_TASKS) await releaseRejudgeHold(client);
   return { changed: changed.map(view), skippedLocked: skippedLocked.map(view) };
 }
 
