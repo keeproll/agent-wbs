@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import assert from 'node:assert/strict';
-import { parsePipeline, PIPELINE_SKELETON } from '../../src/ci/pipeline.ts';
+import { parsePipeline, PIPELINE_FORMAT_GUIDE, PIPELINE_SKELETON } from '../../src/ci/pipeline.ts';
 
 test('문법 오류 문장에는 줄 번호와 우리 안내만 남기고 원문·영어·캐럿 줄을 넣지 않는다', () => {
   const secret = 'ghp_FAKE_PIPELINE_SYNTAX_SECRET';
@@ -67,4 +67,11 @@ test('야간 선택 필드의 잘못된 항목을 정확히 알려 주고, 다�
   night.screens.home.page = 'prototype/uiux/home.html';
   definition.stages.int = [{ name: 'smoke', argv: ['node', 'smoke.js'] }];
   expect(parsePipeline(JSON.stringify(definition))).toEqual(definition);
+});
+
+// 2026-12-03 TASK-0001 QA FAIL: Planning 명세가 형식 밖 요구(「대조 안 함은 통과 아님」·재시도·commit status를 키로 기입)를 만들었다.
+// Planning 초안·개발·QA가 함께 받는 형식 안내에 Runner의 단계 상태와 고정값을 적는다.
+test('형식 안내는 단계 상태(pass·fail·skip)와 「대조 안 함」 기록, Runner 고정값을 알린다', () => {
+  expect(PIPELINE_FORMAT_GUIDE).toContain('Runner의 단계 상태는 pass·fail·skip뿐이다. 앱·계약이 아직 없어 대조할 수 없는 단계는 종료 코드 0과 로그의 「대조 안 함 — 사유」로 남기며 pass로 기록된다. 대상이 생긴 뒤에도 실제 명령이 없으면 실패해야 한다.');
+  expect(PIPELINE_FORMAT_GUIDE).toContain('재시도 횟수, commit status 이름(agentwbs/task·int·night·deploy), 결과 보고 API, 근거 보관 기간, ④의 health·스크린샷 확인은 Runner 고정값이라 정의에 키로 넣지 않는다(주석만 가능).');
 });

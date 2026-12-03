@@ -236,6 +236,26 @@ describe('다음 작업(P exVM L6033 → owner Q-04 자동 진행)', () => {
     expect(n.action).toEqual({ op: 'rework', label: '재작업 지시 작성' });
     expect(n.text).toContain('자동 재작업 한도(3회)를 넘었습니다');
   });
+  it('운영 재현(2026-12-03 TASK-0001): QA FAIL 뒤 서버가 멈췄으면(stopped) 경고를 확인해도 재작업 지시 버튼, 「자동 실행」 문구 없음', () => {
+    const dev = at('A-1', 'dev', 'completed', '2026-11-01T00:00:00Z');
+    const step = (autoRetry: ExecAttempt['autoRetry'], rework = 0) => {
+      const qa = at('A-2', 'qa', 'completed', '2026-11-01T01:00:00Z', { autoRetry });
+      const v = vf(qa, 'FAIL');
+      return nextStep({ ...base, limits: { retry: 1, rework }, flow: flowOf(T, [dev, qa], [v]), attempts: [dev, qa], verifications: [v] });
+    };
+    // 경고는 확인되어 목록(alerts)에 없다.
+    const off = step('stopped');
+    expect(off.action).toEqual({ op: 'rework', label: '재작업 지시 작성' });
+    expect(off.text).toBe('v-A-2 FAIL — 자동 재작업이 꺼져 있어(설정 0회) 서버가 재작업을 자동으로 실행하지 않습니다. 실패 항목을 Claude에게 지시하고 재작업을 1회 실행할 수 있습니다. 기존 검증 결과는 그대로 보존됩니다.');
+    expect(step('stopped', 2).text).toContain('자동 재작업 한도(2회)를 넘었습니다.');
+    // 팀장 요청 대기 중이면 버튼 없음, 서버가 자동 재작업을 넣었으면 자동 문구.
+    expect(step('requested')).toMatchObject({ action: null, text: 'v-A-2 FAIL — 재작업 요청이 접수되어 Runner 배정을 기다립니다. 기존 검증 결과는 그대로 보존됩니다.' });
+    expect(step('scheduled', 3)).toMatchObject({ action: null, text: expect.stringContaining('자동 실행합니다 (자동 재작업 1/3회)') });
+    // 옛 서버(autoRetry 없음): 경고가 없어도 한도(0)에 닿았으면 「1/0회 자동 실행」 대신 버튼.
+    const old = step(null);
+    expect(old.action).toEqual({ op: 'rework', label: '재작업 지시 작성' });
+    expect(old.text).not.toContain('자동 실행합니다');
+  });
   it('실행 실패: 서버가 자동 재시도를 넣었으면(scheduled) 버튼 없음, 멈췄으면(stopped) 재실행 버튼', () => {
     const d1 = at('A-1', 'dev', 'failed', '2026-11-01T00:00:00Z', { failure: 'CLI 종료 코드 1' });
     const running = nextStep({ ...base, flow: flowOf(T, [d1], []), attempts: [d1], verifications: [] });

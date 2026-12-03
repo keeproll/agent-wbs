@@ -877,3 +877,49 @@ test('수동 재작업이 실행 실패하고 재작업 한도에 막히면 stop
     await owner.query('update exec_policy set auto_retry_limit=$1,auto_rework_limit=$2 where singleton',[policy.auto_retry_limit,policy.auto_rework_limit]);
   }
 });
+
+// 2026-12-03 운영 TASK-0001(ATT-0001-4): 팀장이 확인한 rework-limit 경고가 열린 채 2차 QA FAIL이 나면 경고가 다시 뜨지 않아
+// 화면의 「재작업 지시 작성」 버튼이 사라졌다. 같은 키가 다시 생기면 새 사유로 갱신하고 확인을 풀어 다시 보여야 한다.
+// QA FAIL 뒤 서버의 다음 일도 autoRetry로 알린다(한도 0이면 stopped — 화면이 「자동 실행합니다」라고 적지 않게).
+test('한도 0: 1차 FAIL → 경고 확인 → 팀장 재작업 → 2차 FAIL이면 rework-limit 경고가 다시 보이고 QA 시도는 stopped', async () => {
+  const policy = (await owner.query('select auto_retry_limit,auto_rework_limit from exec_policy where singleton')).rows[0] as { auto_retry_limit: number; auto_rework_limit: number };
+  const fail = (a: Running, text: string) => report(a,'FAIL',{ verification:{ ...result(a).verification,result:'FAIL',actual:text,defects:[{ text,blocking:true }] } });
+  const openAlerts = async () => ((await get('alerts')).json().items as { id: string; key: string; text: string }[]).filter(x => x.key.startsWith('rework-limit:'));
+  const autoRetry = async (key: string) => ((await get(`tasks/${key}/attempts`)).json().items as { kind: string; status: string; autoRetry: string | null; attemptNo: number }[])
+    .sort((x, y) => x.attemptNo - y.attemptNo).map((x) => [x.kind, x.autoRetry]);
+  try {
+    await owner.query('update exec_policy set auto_retry_limit=0,auto_rework_limit=0 where singleton');
+    const dev = await running();
+    await check(dev);
+    expect((await report(dev)).statusCode).toBe(201);
+    const qa = await next(dev);
+    expect(qa.kind).toBe('qa');
+    expect((await fail(qa,'1차 결함')).statusCode).toBe(201);
+    expect((await get(`tasks/${qa.key}`)).json()).toMatchObject({ lifecycleStatus:'rework' });
+    const first = await openAlerts();
+    expect(first).toHaveLength(1);
+    expect(await autoRetry(qa.key)).toEqual([['dev',null],['qa','stopped']]);
+    const ack = await app.inject({ method:'POST',url:`/api/alerts/${String(first[0]?.id)}/ack`,headers:lead() });
+    expect(ack.statusCode,ack.body).toBe(204);
+    expect(await openAlerts()).toHaveLength(0);
+    // 팀장 재작업 요청 → 요청 대기(requested) → 재작업 완료 → 서버 자동 재검증
+    const run = await app.inject({ method:'POST',url:`/api/tasks/${qa.key}/runs`,headers:lead(),payload:{ updatedAt:await version(qa.key),kind:'rework' } });
+    expect(run.statusCode,run.body).toBe(202);
+    expect((await autoRetry(qa.key)).at(-1)).toEqual(['qa','requested']);
+    const rework = await next(qa);
+    expect(rework.kind).toBe('rework');
+    await check(rework);
+    expect((await report(rework)).statusCode).toBe(201);
+    const reverify = await next(rework);
+    expect(reverify.kind).toBe('reverify');
+    expect((await fail(reverify,'2차 결함')).statusCode).toBe(201);
+    // 같은 키의 경고가 확인을 풀고 다시 보인다(새 사유로 갱신, 한 건).
+    const second = await openAlerts();
+    expect(second).toHaveLength(1);
+    expect(String(second[0]?.id)).toBe(String(first[0]?.id));
+    expect((await owner.query("select target->>'cause' cause from alerts where key like 'rework-limit:%'")).rows).toEqual([{ cause:reverify.attempt }]);
+    expect((await autoRetry(qa.key)).at(-1)).toEqual(['reverify','stopped']);
+  } finally {
+    await owner.query('update exec_policy set auto_retry_limit=$1,auto_rework_limit=$2 where singleton',[policy.auto_retry_limit,policy.auto_rework_limit]);
+  }
+});

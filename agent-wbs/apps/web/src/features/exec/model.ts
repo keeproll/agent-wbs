@@ -300,8 +300,14 @@ export function nextStep({ task, flow, attempts, verifications, alerts, reason, 
   if (stage === 'rework') {
     const c = attemptCounters(attempts, verifications);
     const fail = flow.lastV ? `${flow.lastV.id} FAIL — ` : '';
-    if (alerts.some((a) => a.key.startsWith('rework-limit:'))) {
-      return out(`${fail}자동 재작업 한도(${String(limits.rework)}회)를 넘었습니다. 실패 항목을 ${dev}에게 지시하고 재작업을 1회 실행할 수 있습니다. 기존 검증 결과는 그대로 보존됩니다.`,
+    // FAIL을 보고한 QA·재검증 시도의 autoRetry(서버가 실제로 한 일)를 먼저 따른다. 경고는 팀장이 확인하면 목록에서 빠지므로 그것만으로 정하지 않는다.
+    // 값이 없으면(옛 서버) 경고 또는 한도로 판단한다: 서버는 자동 재작업이 한도 이상이면 새 재작업을 만들지 않고, FAIL 수 = 자동 재작업 수 + 1이다(2026-12-03 TASK-0001 「1/0회」).
+    const judged = attempts.find((a) => a.id === flow.lastV?.attemptId)?.autoRetry ?? null;
+    if (judged === 'requested') return waiting(`${fail}재작업 요청이 접수되어 Runner 배정을 기다립니다. 기존 검증 결과는 그대로 보존됩니다.`);
+    const stopped = judged === 'stopped' || (judged === null && (alerts.some((a) => a.key.startsWith('rework-limit:')) || c.reworks > limits.rework));
+    if (stopped) {
+      const why = limits.rework <= 0 ? '자동 재작업이 꺼져 있어(설정 0회) 서버가 재작업을 자동으로 실행하지 않습니다.' : `자동 재작업 한도(${String(limits.rework)}회)를 넘었습니다.`;
+      return out(`${fail}${why} 실패 항목을 ${dev}에게 지시하고 재작업을 1회 실행할 수 있습니다. 기존 검증 결과는 그대로 보존됩니다.`,
         { op: 'rework', label: '재작업 지시 작성' }, reason);
     }
     return waiting(`${fail}서버가 실패 항목을 ${dev}에게 전달하고 재작업을 새 시도로 자동 실행합니다 (자동 재작업 ${String(c.reworks)}/${String(limits.rework)}회). 기존 검증 결과는 그대로 보존됩니다.`);
